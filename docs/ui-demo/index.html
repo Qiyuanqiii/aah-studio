@@ -1,0 +1,2357 @@
+<!doctype html>
+<html lang="zh-CN" data-phone-page="home">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <meta name="color-scheme" content="light" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 28 28'%3E%3Crect width='28' height='28' rx='7' fill='%235647c6'/%3E%3Cpath fill='white' d='M3 21 11 6h5L8 21zm9 0 6-11 6 11h-5l-1-3-2 3z'/%3E%3C/svg%3E"
+    />
+    <title>AAH Studio · 编程工作区</title>
+    <style>
+      /* OPPO Sans 4.0 is bundled unmodified. The license accompanies the font. */
+      @font-face {
+        font-family: "AAH OPPO Sans";
+        src:
+          local("OPPO Sans 4.0"),
+          url("fonts/OPPO%20Sans%204.0.ttf") format("truetype");
+        font-weight: 100 700;
+        font-display: swap;
+      }
+      :root {
+        --ink: #252534;
+        --muted: #646675;
+        --line: #e3e3ea;
+        --rail: #f5f5f9;
+        --violet: #5647c6;
+        --tint: #eae7fa;
+        --green: #18765c;
+        --display: "AAH OPPO Sans", "Segoe UI", "Microsoft YaHei", sans-serif;
+        --mono: "IBM Plex Mono", Consolas, monospace;
+        font: 14px/1.5 var(--display);
+        color: var(--ink);
+        background: #fff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+      }
+      button,
+      textarea,
+      input {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        border: 0;
+        background: none;
+        cursor: pointer;
+        padding: 0;
+      }
+      button:focus-visible,
+      textarea:focus-visible,
+      input:focus-visible,
+      summary:focus-visible {
+        outline: 3px solid #9288ea;
+        outline-offset: 2px;
+      }
+      button:disabled {
+        cursor: default;
+        opacity: 0.46;
+      }
+      svg.ico {
+        width: 18px;
+        height: 18px;
+        stroke: currentColor;
+        stroke-width: 1.65;
+        fill: none;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        flex: none;
+        vertical-align: middle;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      .shell {
+        height: 100vh;
+        height: 100dvh;
+        display: grid;
+        grid-template-columns: 242px minmax(0, 1fr);
+      }
+      .rail {
+        background: var(--rail);
+        border-right: 1px solid var(--line);
+        display: flex;
+        flex-direction: column;
+        padding: 24px 15px 15px;
+        min-height: 0;
+        z-index: 5;
+      }
+      .brand {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        padding: 0 8px;
+        font: 650 21px/1 var(--display);
+        letter-spacing: -1px;
+      }
+      .brand em {
+        font-style: normal;
+        font-weight: 440;
+        color: #696679;
+      }
+      .mark {
+        width: 33px;
+        height: 33px;
+        display: inline-grid;
+        place-items: center;
+        flex: none;
+        background: var(--violet);
+        border-radius: 10px;
+        color: #fff;
+      }
+      .mark svg {
+        width: 23px;
+        height: 23px;
+      }
+      .new {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        background: #282638;
+        color: #fff;
+        border-radius: 9px;
+        padding: 11px 14px;
+        margin: 28px 2px 25px;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .new:hover {
+        background: #39354d;
+      }
+      .leftgroup,
+      .row,
+      .thin,
+      .actions,
+      .fileid {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+      .railbody {
+        overflow: auto;
+        flex: 1;
+      }
+      .sectionlabel {
+        color: var(--muted);
+        font-size: 11px;
+        font-weight: 600;
+        margin: 0 11px 9px;
+        letter-spacing: 0.07em;
+      }
+      .project {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        text-align: left;
+        gap: 10px;
+        padding: 10px;
+        border-radius: 8px;
+        font-weight: 610;
+        font-size: 14px;
+      }
+      .project > .ico:last-child {
+        margin-left: auto;
+        width: 14px;
+      }
+      .project:hover,
+      .history button:hover,
+      .settings:hover {
+        background: #eaeaf0;
+      }
+      .projectbadge {
+        display: grid;
+        place-items: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        color: #5146a0;
+        background: #e6e1fa;
+      }
+      .projectbadge .ico {
+        width: 16px;
+        height: 16px;
+      }
+      .counter .projectbadge {
+        color: #486776;
+        background: #e1eaee;
+      }
+      .history {
+        margin: 1px 0 9px 23px;
+        padding-left: 12px;
+        border-left: 1px solid #d9d8e4;
+        display: grid;
+        gap: 3px;
+      }
+      .history button {
+        border-radius: 7px;
+        text-align: left;
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        padding: 8px 9px;
+        color: #676674;
+        font-size: 12px;
+      }
+      .history button.active {
+        background: #e6e2f6;
+        color: #45379b;
+        font-weight: 600;
+      }
+      .history .ico {
+        width: 14px;
+        height: 14px;
+      }
+      .railfoot {
+        border-top: 1px solid var(--line);
+        padding-top: 10px;
+      }
+      .settings {
+        width: 100%;
+        padding: 9px 7px;
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        text-align: left;
+        border-radius: 7px;
+        color: #535362;
+        font-size: 13px;
+      }
+      .device {
+        margin: 8px 6px 0;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding-top: 11px;
+        border-top: 1px solid var(--line);
+      }
+      .devicon {
+        display: grid;
+        place-items: center;
+        width: 33px;
+        height: 33px;
+        background: white;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+      }
+      .device strong {
+        display: block;
+        font-size: 12px;
+      }
+      .device small {
+        font: 10px/1.4 var(--mono);
+        color: var(--muted);
+      }
+      .workspace {
+        display: grid;
+        grid-template-rows: 54px minmax(0, 1fr);
+        min-width: 0;
+        min-height: 0;
+      }
+      .topbar {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        border-bottom: 1px solid var(--line);
+        padding: 0 29px;
+      }
+      .crumbs {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .crumbs .ico {
+        width: 15px;
+        height: 15px;
+      }
+      .crumbs strong {
+        color: var(--ink);
+        font-weight: 570;
+      }
+      .crumbs .slash {
+        color: #a4a4b2;
+      }
+      .demotag {
+        margin-left: auto;
+        font-size: 11px;
+        line-height: 1;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        color: #615d73;
+      }
+      .demotag:before {
+        content: "";
+        width: 7px;
+        height: 7px;
+        background: #a99cdb;
+        border-radius: 50%;
+      }
+      .mbtn {
+        display: none;
+      }
+      .screen {
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        position: relative;
+      }
+      .scroller {
+        overflow: auto;
+        overscroll-behavior: contain;
+        min-height: 0;
+        flex: 1;
+      }
+      .inner {
+        width: min(100%, 880px);
+        margin-inline: auto;
+        padding: 26px 44px 12px;
+      }
+      .headline {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        justify-content: space-between;
+      }
+      .headline h1 {
+        font-size: clamp(24px, 2.45vw, 34px);
+        line-height: 1.27;
+        letter-spacing: -0.04em;
+        font-weight: 680;
+      }
+      .iconbtn {
+        width: 36px;
+        height: 36px;
+        display: inline-grid;
+        place-items: center;
+        border-radius: 9px;
+      }
+      .iconbtn:hover {
+        background: var(--rail);
+      }
+      .tabs {
+        display: flex;
+        align-items: center;
+        gap: 21px;
+        border-bottom: 1px solid var(--line);
+        margin-top: 15px;
+      }
+      .tab {
+        position: relative;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 1px 12px;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .tab .ico {
+        width: 15px;
+        height: 15px;
+      }
+      .tab[aria-selected="true"] {
+        color: var(--violet);
+        font-weight: 640;
+      }
+      .tab[aria-selected="true"]:after {
+        content: "";
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: -1px;
+        height: 2px;
+        border-radius: 2px;
+        background: var(--violet);
+      }
+      .pane {
+        padding: 21px 0 7px;
+      }
+      .bubble {
+        margin-left: auto;
+        width: fit-content;
+        max-width: 88%;
+        background: #f1f0f6;
+        border-radius: 14px 14px 4px 14px;
+        padding: 12px 16px;
+        font-size: 14px;
+        line-height: 1.65;
+        overflow-wrap: anywhere;
+      }
+      .byline {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin: 18px 0 8px;
+        font-weight: 660;
+        font-size: 14px;
+      }
+      .byline .mark {
+        width: 24px;
+        height: 24px;
+        border-radius: 7px;
+      }
+      .byline .mark svg {
+        width: 17px;
+        height: 17px;
+      }
+      .assistantText {
+        font-size: 14px;
+        line-height: 1.7;
+        color: #393947;
+      }
+      .trace {
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        margin: 11px 0 13px;
+      }
+      .trace summary {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        padding: 8px 12px;
+        font-size: 12px;
+        cursor: pointer;
+        list-style: none;
+        color: #585867;
+      }
+      .trace summary::-webkit-details-marker {
+        display: none;
+      }
+      .trace summary .ico {
+        width: 15px;
+        height: 15px;
+      }
+      .trace summary .ok {
+        color: var(--green);
+      }
+      .trace summary .last {
+        margin-left: auto;
+      }
+      .trace[open] summary .last {
+        transform: rotate(180deg);
+      }
+      .trace ol {
+        border-top: 1px solid var(--line);
+        margin: 0;
+        padding: 10px 14px 10px 40px;
+        color: var(--muted);
+        line-height: 1.8;
+        font-size: 12px;
+      }
+      .artifact {
+        border: 1px solid #dcdbe5;
+        border-radius: 13px;
+        overflow: hidden;
+      }
+      .poster {
+        display: block;
+        position: relative;
+        isolation: isolate;
+        width: 100%;
+        height: 155px;
+        text-align: left;
+        background: #282143;
+        color: #eee9ff;
+        overflow: hidden;
+      }
+      .poster canvas {
+        display: block;
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+      }
+      .playpill {
+        position: absolute;
+        bottom: 15px;
+        left: 23px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        border: 1px solid #776e92;
+        background: #352d50;
+        border-radius: 15px;
+        padding: 3px 10px;
+        color: #f4f0fc;
+        font-size: 11px;
+      }
+      .playpill .ico {
+        width: 12px;
+        height: 12px;
+      }
+      .poster:hover .playpill {
+        background: #51446e;
+      }
+      .artifactfoot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 9px;
+        padding: 11px 15px;
+      }
+      .fileicon {
+        display: grid;
+        place-items: center;
+        width: 33px;
+        height: 35px;
+        background: #f0eef9;
+        color: #6554bb;
+        border-radius: 7px;
+      }
+      .fileid strong {
+        display: block;
+        font: 600 13px/1.5 var(--display);
+        overflow-wrap: anywhere;
+      }
+      .fileid small {
+        display: block;
+        color: var(--muted);
+        font-size: 11px;
+      }
+      .textbtn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 4px;
+        color: var(--violet);
+        font-size: 12px;
+        font-weight: 600;
+        padding: 8px 4px;
+      }
+      .textbtn .ico {
+        width: 14px;
+        height: 14px;
+      }
+      .dock {
+        width: min(100%, 880px);
+        margin: 0 auto;
+        padding: 9px 44px max(16px, env(safe-area-inset-bottom));
+        background: white;
+      }
+      .composer {
+        border: 1px solid #cfcdd9;
+        box-shadow: 0 2px 8px #29233f09;
+        border-radius: 14px;
+        padding: 10px 12px 8px;
+      }
+      .composer:focus-within {
+        border-color: #8e82db;
+      }
+      .composer textarea {
+        outline: none;
+        resize: none;
+        border: 0;
+        background: none;
+        padding: 1px 2px 4px;
+        width: 100%;
+        height: 31px;
+        line-height: 1.55;
+        display: block;
+        font-size: 14px;
+      }
+      .composer textarea:focus-visible {
+        outline: none;
+      }
+      .composebar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .modelbtn {
+        color: #676579;
+        display: flex;
+        align-items: center;
+        gap: 5px;
+        padding: 4px 5px;
+        border-radius: 6px;
+        font-size: 11px;
+      }
+      .modelbtn:hover {
+        background: var(--rail);
+      }
+      .modelbtn .ico {
+        width: 14px;
+        height: 14px;
+      }
+      .send {
+        margin-left: auto;
+        width: 32px;
+        height: 32px;
+        border-radius: 9px;
+        color: #fff;
+        background: var(--violet);
+        display: grid;
+        place-items: center;
+      }
+      .send:disabled {
+        background: #e9e6f8;
+        color: #766ba8;
+        opacity: 1;
+      }
+      .note {
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.7;
+      }
+      .empty {
+        padding: 34px 0 20px;
+        color: var(--muted);
+      }
+      .listbutton {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        width: 100%;
+        text-align: left;
+        padding: 12px 6px;
+        border-bottom: 1px solid var(--line);
+      }
+      .listbutton:hover {
+        background: var(--rail);
+      }
+      .listbutton span {
+        flex: 1;
+        overflow-wrap: anywhere;
+      }
+      .listbutton small {
+        color: var(--muted);
+        font-family: var(--mono);
+      }
+      .pane h2 {
+        font-size: 19px;
+        margin: 0 0 9px;
+      }
+      .pane h3 {
+        font-size: 14px;
+      }
+      .filehead {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 10px;
+      }
+      .code {
+        overflow: auto;
+        border-radius: 10px;
+        background: #f6f6fa;
+        padding: 14px;
+        font: 12px/1.75 var(--mono);
+        tab-size: 4;
+        max-height: 50vh;
+      }
+      .buildrow {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 13px 0;
+        border-bottom: 1px solid var(--line);
+      }
+      .buildrow > span:first-child {
+        color: var(--green);
+      }
+      .buildrow .value {
+        margin-left: auto;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .dialog {
+        border: 1px solid var(--line);
+        border-radius: 17px;
+        padding: 22px;
+        width: min(420px, calc(100% - 28px));
+        color: var(--ink);
+        background: white;
+        max-height: 90dvh;
+        overflow: auto;
+        box-shadow: 0 15px 88px #18152f38;
+      }
+      .dialog::backdrop {
+        background: #211f3659;
+      }
+      .dialogheader {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 14px;
+      }
+      .dialogheader h2 {
+        font-size: 19px;
+      }
+      .dialog label {
+        display: block;
+        margin: 13px 0;
+      }
+      .dialog label span {
+        display: block;
+        margin-bottom: 4px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .dialog input {
+        border: 1px solid #cecdda;
+        border-radius: 7px;
+        padding: 8px 10px;
+        width: 100%;
+      }
+      .primary,
+      .secondary {
+        border-radius: 8px;
+        padding: 8px 14px;
+        font-size: 13px;
+      }
+      .primary {
+        background: var(--violet);
+        color: white;
+      }
+      .secondary {
+        background: var(--rail);
+      }
+      .dialog .actions {
+        justify-content: flex-end;
+        margin-top: 15px;
+      }
+      .gameboard {
+        width: 100%;
+        max-height: 39dvh;
+        aspect-ratio: 16/10;
+        object-fit: contain;
+        background: #282143;
+        border-radius: 10px;
+        display: block;
+        touch-action: none;
+        image-rendering: pixelated;
+      }
+      .gameinfo,
+      .gamecontrols {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+        justify-content: space-between;
+        margin: 10px 0;
+      }
+      .gamecontrols button {
+        width: 42px;
+        height: 38px;
+        background: var(--rail);
+        border-radius: 7px;
+      }
+      .gamecontrols {
+        justify-content: center;
+      }
+      .scrim {
+        display: none;
+      }
+      .railclose {
+        display: none;
+      }
+      .drafts {
+        display: grid;
+        gap: 8px;
+        margin-top: 16px;
+      }
+      .draftnote {
+        font-size: 11px;
+        color: var(--muted);
+        text-align: right;
+      }
+      .counterpreview {
+        min-height: 132px;
+        display: grid;
+        place-items: center;
+        background: #e1f0f0;
+        color: #264b52;
+      }
+      .counterpreview b {
+        font: 600 38px var(--display);
+      }
+      @media (min-width: 1480px) {
+        .shell {
+          grid-template-columns: 264px minmax(0, 1fr);
+        }
+        .inner,
+        .dock {
+          width: min(100%, 960px);
+        }
+        .poster {
+          height: 185px;
+        }
+      }
+      @media (max-width: 1050px) {
+        .shell {
+          grid-template-columns: 204px minmax(0, 1fr);
+        }
+        .inner,
+        .dock {
+          padding-left: 27px;
+          padding-right: 27px;
+        }
+        .rail {
+          padding-left: 10px;
+          padding-right: 10px;
+        }
+        .topbar {
+          padding-inline: 23px;
+        }
+      }
+      @media (max-width: 740px) {
+        .shell {
+          display: block;
+        }
+        .workspace {
+          height: 100%;
+          grid-template-rows: 49px minmax(0, 1fr);
+        }
+        .rail {
+          display: none;
+          position: fixed;
+          inset: 0 auto 0 0;
+          width: min(285px, 85vw);
+          padding: 20px 15px;
+        }
+        .drawn .rail {
+          display: flex;
+        }
+        .drawn .scrim {
+          display: block;
+          position: fixed;
+          inset: 0;
+          background: #20203755;
+          z-index: 4;
+        }
+        .mbtn,
+        .railclose {
+          display: inline-grid;
+        }
+        .railclose {
+          margin-left: auto;
+        }
+        .topbar {
+          padding: 0 13px 0 8px;
+          gap: 6px;
+        }
+        .crumbs {
+          gap: 7px;
+        }
+        .crumbs > .ico {
+          display: none;
+        }
+        .inner {
+          padding: 17px 17px 9px;
+        }
+        .dock {
+          padding: 6px 13px max(10px, env(safe-area-inset-bottom));
+        }
+        .headline h1 {
+          font-size: 25px;
+        }
+        .tabs {
+          margin-top: 10px;
+        }
+        .tab {
+          padding-bottom: 10px;
+        }
+        .pane {
+          padding-top: 16px;
+        }
+        .bubble {
+          max-width: 94%;
+          font-size: 13px;
+          padding: 10px 13px;
+        }
+        .byline {
+          margin-top: 15px;
+        }
+        .assistantText {
+          font-size: 13px;
+        }
+        .poster {
+          height: 134px;
+        }
+        .playpill {
+          left: 15px;
+          bottom: 12px;
+        }
+        .artifactfoot {
+          padding: 9px 10px;
+        }
+        .fileid {
+          gap: 7px;
+        }
+        .fileid strong {
+          font-size: 12px;
+        }
+        .trace {
+          margin: 10px 0;
+        }
+        .composer textarea {
+          font-size: 16px;
+          height: 32px;
+        }
+        .tabs {
+          gap: 20px;
+        }
+        .device {
+          padding-bottom: env(safe-area-inset-bottom);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          scroll-behavior: auto !important;
+        }
+      }
+      .iconbtn.mbtn,
+      .iconbtn.railclose {
+        display: none;
+      }
+      .related {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px 8px;
+        margin-top: 13px;
+        color: var(--muted);
+        font-size: 11px;
+      }
+      .sourcechip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        min-height: 30px;
+        padding: 3px 8px;
+        border: 1px solid var(--line);
+        border-radius: 6px;
+        font: 11px var(--mono);
+        color: #4c475f;
+      }
+      .sourcechip:hover {
+        border-color: #a99fd3;
+        background: #f6f4fc;
+      }
+      .sourcechip .ico {
+        width: 13px;
+        height: 13px;
+        color: #8272b7;
+      }
+      @media (max-width: 740px) {
+        .iconbtn.mbtn,
+        .iconbtn.railclose {
+          display: inline-grid;
+        }
+        .crumbs svg.ico {
+          display: none;
+        }
+        .sourcechip {
+          min-height: 34px;
+        }
+        .tab {
+          min-height: 42px;
+        }
+        .iconbtn {
+          min-width: 40px;
+          min-height: 40px;
+        }
+        .textbtn {
+          min-height: 40px;
+        }
+        .send {
+          width: 36px;
+          height: 36px;
+        }
+      }
+      .phone-only {
+        display: none;
+      }
+      .font-credit {
+        display: block;
+        margin: 16px 0 0;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .font-credit a {
+        color: inherit;
+      }
+      @media (max-width: 740px) {
+        .workspace {
+          --paper: #f8f8f7;
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-rows: auto minmax(0, 1fr) auto;
+          background: var(--paper);
+        }
+        .topbar {
+          border: 0;
+          justify-content: space-between;
+          padding: max(14px, env(safe-area-inset-top)) 17px 8px;
+        }
+        .topbar .demotag,
+        .topbar .crumbs {
+          display: none;
+        }
+        .topbar .round {
+          display: inline-grid;
+          width: 46px;
+          height: 46px;
+          place-items: center;
+          border-radius: 50%;
+          color: #242423;
+          background: white;
+          box-shadow: 0 2px 16px #29292107;
+        }
+        .round .ico {
+          width: 21px;
+          height: 21px;
+          stroke-width: 2;
+        }
+        .phone-nav {
+          display: flex;
+          align-items: center;
+          justify-content: space-evenly;
+          padding: 4px 14px max(10px, env(safe-area-inset-bottom));
+          gap: 10px;
+        }
+        .phone-nav button {
+          min-width: 60px;
+          width: 25%;
+          max-width: 102px;
+          height: 46px;
+          border-radius: 24px;
+          color: #6a6a67;
+        }
+        .phone-nav button[aria-current="page"] {
+          color: #191918;
+          background: #ebebe8;
+        }
+        .phone-nav .ico {
+          width: 22px;
+          height: 22px;
+          stroke-width: 1.9;
+        }
+        .phone-nav [data-page="home"][aria-current="page"] .ico {
+          fill: currentColor;
+        }
+        html:not([data-phone-page="detail"]) .screen {
+          display: none;
+        }
+        [data-phone-page="home"] .phone-home {
+          display: grid;
+          grid-template-columns: minmax(0, 1fr);
+          grid-template-rows: minmax(0, 1fr) auto;
+          min-height: 0;
+        }
+        .home-stage {
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: safe center;
+          overflow-y: auto;
+          padding: 24px 16px 16px;
+        }
+        .home-stage h1 {
+          font-size: 23px;
+          line-height: 1.5;
+          font-weight: 530;
+          letter-spacing: 0.035em;
+        }
+        .home-stage > p {
+          margin-top: 4px;
+          font-size: 17px;
+          color: #777872;
+          letter-spacing: 0.025em;
+          text-align: center;
+        }
+        .resume-card {
+          width: min(100%, 420px);
+          display: flex;
+          align-items: center;
+          gap: 13px;
+          text-align: left;
+          margin: 24px 0 10px;
+          padding: 14px 15px;
+          border-radius: 22px;
+          background: white;
+          box-shadow:
+            0 6px 0 -3px #fff,
+            0 7px 0 -3px #e8e8e5,
+            0 3px 20px #38382a0b;
+        }
+        .game-tile {
+          width: 44px;
+          height: 44px;
+          flex: none;
+          border-radius: 13px;
+        }
+        .counter-tile {
+          display: grid;
+          place-items: center;
+          width: 44px;
+          height: 44px;
+          border-radius: 13px;
+          background: #dce9e8;
+          color: #285551;
+          font-size: 18px;
+          font-weight: 580;
+        }
+        .resume-copy {
+          min-width: 0;
+          flex: 1;
+        }
+        .resume-copy strong {
+          display: block;
+          font-size: 16px;
+          font-weight: 560;
+        }
+        .resume-copy small {
+          display: block;
+          margin-top: 3px;
+          color: #74746f;
+          font-size: 12px;
+        }
+        .resume-card > .ico {
+          width: 14px;
+          color: #858581;
+        }
+        .home-compose {
+          margin: 6px 16px 8px;
+          border-radius: 32px;
+          background: #fff;
+          display: flex;
+          align-items: center;
+          padding: 4px 7px;
+          box-shadow: 0 2px 16px #2525160a;
+          border: 1px solid #eeeee9;
+        }
+        .home-compose:focus-within {
+          border-color: #bcbbb4;
+        }
+        .home-compose input {
+          border: 0;
+          outline: none;
+          background: transparent;
+          flex: 1;
+          min-width: 0;
+          font-size: 16px;
+          padding: 7px 3px;
+          text-align: center;
+        }
+        .home-compose input:focus,
+        .home-compose input:not(:placeholder-shown) {
+          text-align: left;
+        }
+        .home-compose button {
+          display: grid;
+          place-items: center;
+          width: 44px;
+          height: 44px;
+          border-radius: 50%;
+        }
+        .home-compose button[type="submit"]:enabled {
+          background: #252523;
+          color: white;
+        }
+        .home-compose button:disabled {
+          opacity: 0.42;
+        }
+        [data-phone-page="threads"] .phone-library,
+        [data-phone-page="projects"] .phone-library {
+          display: block;
+          overflow: auto;
+          padding: 22px 20px;
+        }
+        .phone-library h1 {
+          font-size: 25px;
+          font-weight: 600;
+          margin-bottom: 20px;
+        }
+        .phone-library h2 {
+          font-size: 13px;
+          font-weight: 530;
+          color: var(--muted);
+          margin: 20px 0 3px;
+        }
+        .phone-library .listbutton,
+        .phone-actions .listbutton {
+          min-height: 49px;
+        }
+        [data-phone-page="detail"] .screen {
+          background: #fff;
+        }
+        [data-phone-page="detail"] .topbar .crumbs {
+          display: flex;
+        }
+        [data-phone-page="detail"] .topbar .crumbs > :not(strong) {
+          display: none;
+        }
+        [data-phone-page="detail"] .dock {
+          padding-bottom: 8px;
+        }
+        #dialog:has(.phone-actions) {
+          width: 100%;
+          max-width: 520px;
+          margin: auto auto 0;
+          border-radius: 24px 24px 0 0;
+          padding-bottom: max(20px, env(safe-area-inset-bottom));
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <button class="scrim" aria-label="关闭工程列表"></button>
+      <aside class="rail" aria-label="工作区导航">
+        <div class="brand">
+          <span class="mark"></span><span>AAH <em>Studio</em></span
+          ><button
+            class="iconbtn railclose"
+            aria-label="关闭导航"
+            data-icon="close"
+          ></button>
+        </div>
+        <button class="new" id="newTask">
+          <span class="leftgroup"><i data-icon="pen"></i>新任务</span
+          ><i data-icon="plus"></i>
+        </button>
+        <div class="railbody">
+          <p class="sectionlabel">工程</p>
+          <nav id="projects"></nav>
+        </div>
+        <div class="railfoot">
+          <button class="settings" id="settings">
+            <i data-icon="sliders"></i>模型设置
+          </button>
+          <div class="device">
+            <span class="devicon"><i data-icon="tablet"></i></span>
+            <div>
+              <strong>REDMI K Pad</strong><small>Android 17 · arm64</small>
+            </div>
+          </div>
+        </div>
+      </aside>
+      <main class="workspace">
+        <header class="topbar">
+          <button
+            class="iconbtn mbtn round"
+            aria-label="打开工程列表"
+            data-icon="menu"
+          ></button>
+          <div class="crumbs">
+            <i data-icon="panels"></i><span>工作区</span
+            ><span class="slash">/</span><strong id="projectName"></strong>
+          </div>
+          <span class="demotag">交互原型</span>
+          <button
+            class="phone-only round"
+            id="phoneSettings"
+            aria-label="模型与字体设置"
+            data-icon="tune"
+          ></button>
+        </header>
+        <section class="phone-home phone-only" aria-label="首页">
+          <div class="home-stage">
+            <h1 id="hello">你好</h1>
+            <p>今天想写点什么？</p>
+            <button class="resume-card" id="resumeProject">
+              <svg aria-hidden="true" class="game-tile" viewBox="0 0 48 48">
+                <rect width="48" height="48" rx="12" fill="#302e43" />
+                <path
+                  d="M8 33h8V18h13v9h8v-9"
+                  fill="none"
+                  stroke="#1e1e2b"
+                  stroke-width="6"
+                  transform="translate(0 2)"
+                />
+                <path
+                  d="M8 33h8V18h13v9h8v-9"
+                  fill="none"
+                  stroke="#c7b6f2"
+                  stroke-width="6"
+                />
+                <path d="M34 15h6v6h-6z" fill="#eee6ff" />
+                <path d="M38 16h1.5v1.5H38z" fill="#302e43" />
+                <path d="M35 7h4v4h-4z" fill="#ffac77" />
+              </svg>
+              <span class="counter-tile" hidden aria-hidden="true">+1</span>
+              <span class="resume-copy"
+                ><strong>继续 Pocket Snake</strong
+                ><small>贪吃蛇游戏 · 10 项测试通过</small></span
+              >
+              <i data-icon="right"></i>
+            </button>
+          </div>
+          <form class="home-compose" id="homeCompose">
+            <button
+              type="button"
+              id="homeActions"
+              aria-label="工程操作"
+              data-icon="plus"
+            ></button>
+            <input
+              id="homePrompt"
+              aria-label="新任务指令"
+              placeholder="给 AAH 一条指令"
+              maxlength="3500"
+              autocomplete="off"
+            />
+            <button
+              type="submit"
+              id="homeSend"
+              aria-label="保存任务草稿"
+              disabled
+              data-icon="up"
+            ></button>
+          </form>
+        </section>
+        <section
+          class="phone-library phone-only"
+          id="phoneLibrary"
+          aria-label="工作区列表"
+        ></section>
+        <div class="screen">
+          <div class="scroller">
+            <div class="inner">
+              <div class="headline"><h1 id="taskTitle"></h1></div>
+              <div class="tabs" aria-label="工程视图" role="tablist"></div>
+              <section class="pane" id="pane" role="tabpanel"></section>
+            </div>
+          </div>
+          <div class="dock">
+            <form class="composer" id="compose">
+              <textarea
+                id="prompt"
+                aria-label="任务指令"
+                placeholder="给这个工程一条指令…"
+                rows="1"
+                maxlength="3500"
+              ></textarea>
+              <div class="composebar">
+                <button type="button" class="modelbtn" id="modelbtn">
+                  <i data-icon="model"></i
+                  ><span id="modelLabel">DeepSeek V4.1 Flash</span
+                  ><i data-icon="down"></i></button
+                ><button
+                  class="send"
+                  id="send"
+                  aria-label="保存任务草稿"
+                  title="保存任务草稿"
+                  disabled
+                  data-icon="up"
+                ></button>
+              </div>
+            </form>
+          </div>
+        </div>
+        <nav class="phone-nav phone-only" aria-label="手机导航">
+          <button
+            data-page="home"
+            aria-label="首页"
+            aria-current="page"
+            data-icon="home"
+          ></button>
+          <button
+            data-page="threads"
+            aria-label="会话"
+            data-icon="threads"
+          ></button>
+          <button
+            data-page="projects"
+            aria-label="工程"
+            data-icon="grid"
+          ></button>
+        </nav>
+      </main>
+    </div>
+    <dialog class="dialog" id="dialog">
+      <div class="dialogheader">
+        <h2 id="dialogTitle"></h2>
+        <button
+          class="iconbtn"
+          id="closeDialog"
+          aria-label="关闭"
+          data-icon="close"
+        ></button>
+      </div>
+      <div id="dialogBody"></div>
+    </dialog>
+    <script id="sources" type="application/json">
+      {
+        "snake": {
+          "src/main/kotlin/com/aah/pocketsnake/GameBoard.kt": "package com.aah.pocketsnake\n\nimport androidx.compose.foundation.Canvas\nimport androidx.compose.foundation.background\nimport androidx.compose.foundation.layout.Box\nimport androidx.compose.foundation.layout.BoxWithConstraints\nimport androidx.compose.foundation.layout.Column\nimport androidx.compose.foundation.layout.Spacer\nimport androidx.compose.foundation.layout.fillMaxSize\nimport androidx.compose.foundation.layout.height\nimport androidx.compose.foundation.layout.width\nimport androidx.compose.foundation.shape.RoundedCornerShape\nimport androidx.compose.foundation.text.BasicText\nimport androidx.compose.runtime.Composable\nimport androidx.compose.ui.Alignment\nimport androidx.compose.ui.Modifier\nimport androidx.compose.ui.draw.clip\nimport androidx.compose.ui.geometry.CornerRadius\nimport androidx.compose.ui.geometry.Offset\nimport androidx.compose.ui.geometry.Size\nimport androidx.compose.ui.graphics.Color\nimport androidx.compose.ui.graphics.drawscope.Stroke\nimport androidx.compose.ui.text.font.FontWeight\nimport androidx.compose.ui.unit.Dp\nimport androidx.compose.ui.unit.dp\nimport androidx.compose.ui.unit.min\nimport kotlin.math.min\n\n@Composable\nfun BoardArea(\n    state: SnakeState,\n    columns: Int,\n    rows: Int,\n    modifier: Modifier,\n) {\n    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {\n        val aspect = columns.toFloat() / rows.toFloat()\n        val boardWidth: Dp = min(maxWidth, maxHeight * aspect)\n        val boardHeight: Dp = boardWidth / aspect\n\n        Box(\n            modifier = Modifier\n                .width(boardWidth)\n                .height(boardHeight)\n                .clip(RoundedCornerShape(20.dp))\n                .background(Panel),\n        ) {\n            GameBoard(\n                state = state,\n                columns = columns,\n                rows = rows,\n                modifier = Modifier.fillMaxSize(),\n            )\n            if (state.status != GameStatus.PLAYING) {\n                BoardOverlay(state)\n            }\n        }\n    }\n}\n\n@Composable\nprivate fun BoardOverlay(state: SnakeState) {\n    val title = when (state.status) {\n        GameStatus.READY -> \"READY?\"\n        GameStatus.PAUSED -> \"PAUSED\"\n        GameStatus.GAME_OVER -> \"GAME OVER\"\n        GameStatus.PLAYING -> \"\"\n    }\n    val subtitle = when (state.status) {\n        GameStatus.READY -> \"Press START to play\"\n        GameStatus.PAUSED -> \"Press RESUME to continue\"\n        GameStatus.GAME_OVER -> \"Press START or RESTART\"\n        GameStatus.PLAYING -> \"\"\n    }\n    Box(\n        modifier = Modifier\n            .fillMaxSize()\n            .background(Color(0xBB09130D)),\n        contentAlignment = Alignment.Center,\n    ) {\n        Column(horizontalAlignment = Alignment.CenterHorizontally) {\n            BasicText(\n                text = title,\n                style = monoStyle(\n                    color = if (state.status == GameStatus.GAME_OVER) FoodRed else Accent,\n                    size = 30,\n                    weight = FontWeight.Black,\n                    spacing = 2,\n                ),\n            )\n            Spacer(Modifier.height(8.dp))\n            BasicText(text = subtitle, style = monoStyle(Muted, 13))\n        }\n    }\n}\n\n@Composable\nprivate fun GameBoard(\n    state: SnakeState,\n    columns: Int,\n    rows: Int,\n    modifier: Modifier,\n) {\n    Canvas(modifier) {\n        val cellWidth = size.width / columns\n        val cellHeight = size.height / rows\n        val cellSize = min(cellWidth, cellHeight)\n\n        drawRect(Panel)\n        for (x in 1 until columns) {\n            drawLine(\n                color = GridLine,\n                start = Offset(x * cellWidth, 0f),\n                end = Offset(x * cellWidth, size.height),\n                strokeWidth = 1f,\n            )\n        }\n        for (y in 1 until rows) {\n            drawLine(\n                color = GridLine,\n                start = Offset(0f, y * cellHeight),\n                end = Offset(size.width, y * cellHeight),\n                strokeWidth = 1f,\n            )\n        }\n\n        state.snake.forEachIndexed { index, cell ->\n            val inset = cellSize * 0.11f\n            drawRoundRect(\n                color = if (index == 0) SnakeHead else SnakeGreen,\n                topLeft = Offset(\n                    cell.x * cellWidth + inset,\n                    cell.y * cellHeight + inset,\n                ),\n                size = Size(cellWidth - inset * 2, cellHeight - inset * 2),\n                cornerRadius = CornerRadius(cellSize * 0.22f),\n            )\n            if (index == 0) {\n                val eyeRadius = cellSize * 0.07f\n                val eyeY = cell.y * cellHeight + cellHeight * 0.38f\n                drawCircle(\n                    color = Panel,\n                    radius = eyeRadius,\n                    center = Offset(cell.x * cellWidth + cellWidth * 0.36f, eyeY),\n                )\n                drawCircle(\n                    color = Panel,\n                    radius = eyeRadius,\n                    center = Offset(cell.x * cellWidth + cellWidth * 0.64f, eyeY),\n                )\n            }\n        }\n\n        val foodCenter = Offset(\n            (state.food.x + 0.5f) * cellWidth,\n            (state.food.y + 0.54f) * cellHeight,\n        )\n        drawCircle(FoodRed, cellSize * 0.3f, foodCenter)\n        drawRoundRect(\n            color = LeafGreen,\n            topLeft = Offset(\n                foodCenter.x + cellSize * 0.06f,\n                foodCenter.y - cellSize * 0.45f,\n            ),\n            size = Size(cellSize * 0.28f, cellSize * 0.13f),\n            cornerRadius = CornerRadius(cellSize * 0.06f),\n        )\n        drawRoundRect(\n            color = BoardEdge,\n            cornerRadius = CornerRadius(20.dp.toPx()),\n            style = Stroke(width = 2.dp.toPx()),\n        )\n    }\n}\n",
+          "src/main/kotlin/com/aah/pocketsnake/MainActivity.kt": "package com.aah.pocketsnake\n\nimport android.os.Bundle\nimport androidx.activity.ComponentActivity\nimport androidx.activity.compose.setContent\nimport androidx.compose.foundation.background\nimport androidx.compose.foundation.layout.Arrangement\nimport androidx.compose.foundation.layout.Column\nimport androidx.compose.foundation.layout.Row\nimport androidx.compose.foundation.layout.Spacer\nimport androidx.compose.foundation.layout.fillMaxSize\nimport androidx.compose.foundation.layout.fillMaxWidth\nimport androidx.compose.foundation.layout.height\nimport androidx.compose.foundation.layout.padding\nimport androidx.compose.foundation.layout.systemBarsPadding\nimport androidx.compose.foundation.text.BasicText\nimport androidx.compose.runtime.Composable\nimport androidx.compose.runtime.LaunchedEffect\nimport androidx.compose.runtime.getValue\nimport androidx.compose.runtime.mutableStateOf\nimport androidx.compose.runtime.remember\nimport androidx.compose.runtime.setValue\nimport androidx.compose.ui.Alignment\nimport androidx.compose.ui.Modifier\nimport androidx.compose.ui.text.font.FontWeight\nimport androidx.compose.ui.unit.dp\nimport kotlinx.coroutines.delay\n\nclass MainActivity : ComponentActivity() {\n    override fun onCreate(savedInstanceState: Bundle?) {\n        super.onCreate(savedInstanceState)\n        setContent { PocketSnakeApp() }\n    }\n}\n\n@Composable\nfun PocketSnakeApp() {\n    val game = remember { SnakeGame() }\n    var state by remember { mutableStateOf(game.state) }\n\n    LaunchedEffect(state.status) {\n        while (state.status == GameStatus.PLAYING) {\n            delay(165)\n            if (state.status == GameStatus.PLAYING) {\n                game.step()\n                state = game.state\n            }\n        }\n    }\n\n    Column(\n        modifier = Modifier\n            .fillMaxSize()\n            .background(Background)\n            .systemBarsPadding()\n            .padding(horizontal = 22.dp, vertical = 14.dp),\n        horizontalAlignment = Alignment.CenterHorizontally,\n    ) {\n        Header(status = state.status, score = state.score)\n        Spacer(Modifier.height(12.dp))\n        BoardArea(\n            state = state,\n            columns = game.columns,\n            rows = game.rows,\n            modifier = Modifier\n                .weight(1f)\n                .fillMaxWidth(),\n        )\n        Spacer(Modifier.height(12.dp))\n        DirectionPad(\n            onDirection = {\n                game.turn(it)\n                state = game.state\n            },\n        )\n        Spacer(Modifier.height(12.dp))\n        ActionButtons(\n            status = state.status,\n            onStart = {\n                game.start()\n                state = game.state\n            },\n            onPause = {\n                game.togglePause()\n                state = game.state\n            },\n            onRestart = {\n                game.restart()\n                state = game.state\n            },\n        )\n    }\n}\n\n@Composable\nprivate fun Header(status: GameStatus, score: Int) {\n    Row(\n        modifier = Modifier.fillMaxWidth(),\n        horizontalArrangement = Arrangement.SpaceBetween,\n        verticalAlignment = Alignment.CenterVertically,\n    ) {\n        Column {\n            BasicText(\n                text = \"POCKET SNAKE\",\n                style = monoStyle(\n                    color = SnakeGreen,\n                    size = 25,\n                    weight = FontWeight.Black,\n                    spacing = 1,\n                ),\n            )\n            BasicText(\n                text = when (status) {\n                    GameStatus.READY -> \"READY TO HUNT\"\n                    GameStatus.PLAYING -> \"HUNTING\"\n                    GameStatus.PAUSED -> \"PAUSED\"\n                    GameStatus.GAME_OVER -> \"GAME OVER\"\n                },\n                style = monoStyle(\n                    color = if (status == GameStatus.GAME_OVER) FoodRed else Muted,\n                    size = 12,\n                    spacing = 1,\n                ),\n            )\n        }\n        Column(horizontalAlignment = Alignment.End) {\n            BasicText(text = \"SCORE\", style = monoStyle(Muted, 11))\n            BasicText(\n                text = \"%04d\".format(score),\n                style = monoStyle(\n                    color = Accent,\n                    size = 28,\n                    weight = FontWeight.Black,\n                ),\n            )\n        }\n    }\n}\n",
+          "src/main/kotlin/com/aah/pocketsnake/SnakeControls.kt": "package com.aah.pocketsnake\n\nimport androidx.compose.foundation.background\nimport androidx.compose.foundation.clickable\nimport androidx.compose.foundation.layout.Arrangement\nimport androidx.compose.foundation.layout.Box\nimport androidx.compose.foundation.layout.Column\nimport androidx.compose.foundation.layout.Row\nimport androidx.compose.foundation.layout.fillMaxWidth\nimport androidx.compose.foundation.layout.height\nimport androidx.compose.foundation.layout.padding\nimport androidx.compose.foundation.layout.size\nimport androidx.compose.foundation.layout.widthIn\nimport androidx.compose.foundation.shape.RoundedCornerShape\nimport androidx.compose.foundation.text.BasicText\nimport androidx.compose.runtime.Composable\nimport androidx.compose.ui.Alignment\nimport androidx.compose.ui.Modifier\nimport androidx.compose.ui.draw.clip\nimport androidx.compose.ui.semantics.Role\nimport androidx.compose.ui.semantics.contentDescription\nimport androidx.compose.ui.semantics.role\nimport androidx.compose.ui.semantics.semantics\nimport androidx.compose.ui.text.font.FontWeight\nimport androidx.compose.ui.text.style.TextAlign\nimport androidx.compose.ui.unit.dp\nimport androidx.compose.ui.unit.sp\n\n@Composable\nfun DirectionPad(onDirection: (Direction) -> Unit) {\n    Column(horizontalAlignment = Alignment.CenterHorizontally) {\n        DirectionButton(\"▲\", \"Move up\", Direction.UP, onDirection)\n        Row(\n            horizontalArrangement = Arrangement.spacedBy(8.dp),\n            verticalAlignment = Alignment.CenterVertically,\n        ) {\n            DirectionButton(\"◀\", \"Move left\", Direction.LEFT, onDirection)\n            DirectionButton(\"▼\", \"Move down\", Direction.DOWN, onDirection)\n            DirectionButton(\"▶\", \"Move right\", Direction.RIGHT, onDirection)\n        }\n    }\n}\n\n@Composable\nprivate fun DirectionButton(\n    arrow: String,\n    label: String,\n    direction: Direction,\n    onDirection: (Direction) -> Unit,\n) {\n    Box(\n        modifier = Modifier\n            .size(62.dp)\n            .clip(RoundedCornerShape(16.dp))\n            .background(ButtonFace)\n            .clickable { onDirection(direction) }\n            .semantics {\n                contentDescription = label\n                role = Role.Button\n            },\n        contentAlignment = Alignment.Center,\n    ) {\n        BasicText(\n            text = arrow,\n            style = monoStyle(\n                color = SnakeGreen,\n                size = 25,\n                weight = FontWeight.Black,\n            ).copy(textAlign = TextAlign.Center),\n        )\n    }\n}\n\n@Composable\nfun ActionButtons(\n    status: GameStatus,\n    onStart: () -> Unit,\n    onPause: () -> Unit,\n    onRestart: () -> Unit,\n) {\n    Row(\n        modifier = Modifier.fillMaxWidth(),\n        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),\n    ) {\n        ActionButton(\n            label = \"START\",\n            accent = true,\n            modifier = Modifier.widthIn(min = 96.dp),\n            onClick = onStart,\n        )\n        ActionButton(\n            label = if (status == GameStatus.PAUSED) \"RESUME\" else \"PAUSE\",\n            accent = false,\n            modifier = Modifier.widthIn(min = 96.dp),\n            onClick = onPause,\n        )\n        ActionButton(\n            label = \"RESTART\",\n            accent = false,\n            modifier = Modifier.widthIn(min = 104.dp),\n            onClick = onRestart,\n        )\n    }\n}\n\n@Composable\nprivate fun ActionButton(\n    label: String,\n    accent: Boolean,\n    modifier: Modifier,\n    onClick: () -> Unit,\n) {\n    Box(\n        modifier = modifier\n            .height(54.dp)\n            .clip(RoundedCornerShape(16.dp))\n            .background(if (accent) Accent else ButtonFace)\n            .clickable(onClick = onClick)\n            .semantics {\n                contentDescription = label\n                role = Role.Button\n            }\n            .padding(horizontal = 20.dp),\n        contentAlignment = Alignment.Center,\n    ) {\n        BasicText(\n            text = label,\n            style = monoStyle(\n                color = if (accent) Background else SnakeGreen,\n                size = 14,\n                weight = FontWeight.Black,\n                spacing = 1,\n            ),\n        )\n    }\n}\n",
+          "src/main/kotlin/com/aah/pocketsnake/SnakeGame.kt": "package com.aah.pocketsnake\n\nimport kotlin.random.Random\n\ndata class Cell(val x: Int, val y: Int)\n\nenum class Direction(val dx: Int, val dy: Int) {\n    UP(0, -1),\n    DOWN(0, 1),\n    LEFT(-1, 0),\n    RIGHT(1, 0);\n\n    fun isOpposite(other: Direction): Boolean =\n        dx + other.dx == 0 && dy + other.dy == 0\n}\n\nenum class GameStatus { READY, PLAYING, PAUSED, GAME_OVER }\n\ndata class SnakeState(\n    val snake: List\u003cCell>,\n    val food: Cell,\n    val direction: Direction,\n    val status: GameStatus,\n    val score: Int,\n    val turnAcceptedThisTick: Boolean = false,\n)\n\nobject SnakeRules {\n    fun canTurn(state: SnakeState, next: Direction): Boolean =\n        state.status != GameStatus.GAME_OVER &&\n            !state.turnAcceptedThisTick &&\n            next != state.direction &&\n            !next.isOpposite(state.direction)\n\n    fun turn(state: SnakeState, next: Direction): SnakeState {\n        if (!canTurn(state, next)) return state\n        return state.copy(\n            direction = next,\n            turnAcceptedThisTick = true,\n        )\n    }\n\n    fun step(\n        state: SnakeState,\n        columns: Int,\n        rows: Int,\n        nextFood: (List\u003cCell>) -> Cell?,\n    ): SnakeState {\n        if (state.status != GameStatus.PLAYING) return state\n\n        val head = state.snake.first()\n        val newHead = Cell(head.x + state.direction.dx, head.y + state.direction.dy)\n        val hitWall = newHead.x !in 0 until columns || newHead.y !in 0 until rows\n        val eatsFood = newHead == state.food\n        val bodyToCheck = if (eatsFood) state.snake else state.snake.dropLast(1)\n\n        if (hitWall || newHead in bodyToCheck) {\n            return state.copy(\n                status = GameStatus.GAME_OVER,\n                turnAcceptedThisTick = false,\n            )\n        }\n\n        val newSnake = if (eatsFood) {\n            listOf(newHead) + state.snake\n        } else {\n            listOf(newHead) + state.snake.dropLast(1)\n        }\n        val newFood = if (eatsFood) nextFood(newSnake) else state.food\n        return state.copy(\n            snake = newSnake,\n            food = newFood ?: state.food,\n            status = if (newFood == null && eatsFood) GameStatus.GAME_OVER else GameStatus.PLAYING,\n            score = if (eatsFood) state.score + 10 else state.score,\n            turnAcceptedThisTick = false,\n        )\n    }\n}\n\nclass SnakeGame(\n    val columns: Int = 16,\n    val rows: Int = 20,\n    private val random: Random = Random.Default,\n) {\n    var state: SnakeState = newGame()\n        private set\n\n    fun newGame(): SnakeState {\n        val center = Cell(columns / 2, rows / 2)\n        val snake = listOf(\n            center,\n            Cell(center.x - 1, center.y),\n            Cell(center.x - 2, center.y),\n        )\n        state = SnakeState(\n            snake = snake,\n            food = randomFreeCell(snake) ?: center,\n            direction = Direction.RIGHT,\n            status = GameStatus.READY,\n            score = 0,\n        )\n        return state\n    }\n\n    fun start() {\n        state = when (state.status) {\n            GameStatus.READY, GameStatus.PAUSED ->\n                state.copy(status = GameStatus.PLAYING)\n            GameStatus.GAME_OVER -> newGame().copy(status = GameStatus.PLAYING)\n            GameStatus.PLAYING -> state\n        }\n    }\n\n    fun togglePause() {\n        state = when (state.status) {\n            GameStatus.PLAYING -> state.copy(status = GameStatus.PAUSED)\n            GameStatus.PAUSED, GameStatus.READY ->\n                state.copy(status = GameStatus.PLAYING)\n            GameStatus.GAME_OVER -> state\n        }\n    }\n\n    fun restart() {\n        state = newGame()\n    }\n\n    fun turn(next: Direction): Boolean {\n        val accepted = SnakeRules.canTurn(state, next)\n        state = SnakeRules.turn(state, next)\n        return accepted\n    }\n\n    fun step(): SnakeState {\n        state = SnakeRules.step(state, columns, rows, ::randomFreeCell)\n        return state\n    }\n\n    private fun randomFreeCell(occupied: List\u003cCell>): Cell? {\n        val free = buildList {\n            for (y in 0 until rows) {\n                for (x in 0 until columns) {\n                    val cell = Cell(x, y)\n                    if (cell !in occupied) add(cell)\n                }\n            }\n        }\n        return if (free.isEmpty()) null else free[random.nextInt(free.size)]\n    }\n}\n",
+          "src/main/kotlin/com/aah/pocketsnake/SnakeTheme.kt": "package com.aah.pocketsnake\n\nimport androidx.compose.ui.graphics.Color\nimport androidx.compose.ui.text.TextStyle\nimport androidx.compose.ui.text.font.FontFamily\nimport androidx.compose.ui.text.font.FontWeight\nimport androidx.compose.ui.unit.sp\n\nval Background = Color(0xFF09130D)\nval Panel = Color(0xFF132219)\nval GridLine = Color(0xFF20382A)\nval BoardEdge = Color(0xFF31543E)\nval SnakeGreen = Color(0xFF77E39A)\nval SnakeHead = Color(0xFFB8F5C8)\nval FoodRed = Color(0xFFFF5B62)\nval LeafGreen = Color(0xFF9CEB7C)\nval Accent = Color(0xFFFFD166)\nval Muted = Color(0xFF9DB6A6)\nval ButtonFace = Color(0xFF20372A)\n\nfun monoStyle(\n    color: Color,\n    size: Int,\n    weight: FontWeight = FontWeight.Bold,\n    spacing: Int = 0,\n) = TextStyle(\n    color = color,\n    fontSize = size.sp,\n    fontWeight = weight,\n    fontFamily = FontFamily.Monospace,\n    letterSpacing = spacing.sp,\n)\n",
+          "src/test/kotlin/com/aah/pocketsnake/SnakeGameTest.kt": "package com.aah.pocketsnake\n\nimport kotlin.random.Random\nimport org.junit.Assert.assertEquals\nimport org.junit.Assert.assertFalse\nimport org.junit.Assert.assertNotEquals\nimport org.junit.Assert.assertTrue\nimport org.junit.Test\n\nclass SnakeGameTest {\n    private fun playingState(\n        snake: List\u003cCell>,\n        food: Cell,\n        direction: Direction,\n        score: Int = 0,\n    ) = SnakeState(snake, food, direction, GameStatus.PLAYING, score)\n\n    @Test\n    fun newGameStartsReadyWithThreeSegmentsAndZeroScore() {\n        val game = SnakeGame(random = Random(4))\n\n        assertEquals(GameStatus.READY, game.state.status)\n        assertEquals(3, game.state.snake.size)\n        assertEquals(0, game.state.score)\n        assertEquals(Direction.RIGHT, game.state.direction)\n        assertFalse(game.state.food in game.state.snake)\n    }\n\n    @Test\n    fun stepMovesHeadAndKeepsLengthAfterStart() {\n        val game = SnakeGame(random = Random(1))\n        val oldHead = game.state.snake.first()\n        game.start()\n\n        val moved = game.step()\n\n        assertEquals(Cell(oldHead.x + 1, oldHead.y), moved.snake.first())\n        assertEquals(3, moved.snake.size)\n        assertEquals(0, moved.score)\n        assertEquals(GameStatus.PLAYING, moved.status)\n    }\n\n    @Test\n    fun eatingFoodGrowsSnakeAndAddsTenPoints() {\n        val state = playingState(\n            snake = listOf(Cell(2, 2), Cell(1, 2), Cell(0, 2)),\n            food = Cell(3, 2),\n            direction = Direction.RIGHT,\n        )\n\n        val result = SnakeRules.step(state, 8, 8) { Cell(7, 7) }\n\n        assertEquals(4, result.snake.size)\n        assertEquals(Cell(3, 2), result.snake.first())\n        assertEquals(10, result.score)\n        assertEquals(Cell(7, 7), result.food)\n        assertEquals(GameStatus.PLAYING, result.status)\n    }\n\n    @Test\n    fun hittingWallEndsGame() {\n        val state = playingState(\n            snake = listOf(Cell(0, 0), Cell(1, 0), Cell(2, 0)),\n            food = Cell(4, 4),\n            direction = Direction.LEFT,\n        )\n\n        val result = SnakeRules.step(state, 8, 8) { Cell(7, 7) }\n\n        assertEquals(GameStatus.GAME_OVER, result.status)\n    }\n\n    @Test\n    fun hittingOwnBodyEndsGame() {\n        val state = playingState(\n            snake = listOf(Cell(2, 2), Cell(2, 3), Cell(1, 3), Cell(1, 2)),\n            food = Cell(7, 7),\n            direction = Direction.DOWN,\n        )\n\n        val result = SnakeRules.step(state, 8, 8) { Cell(7, 7) }\n\n        assertEquals(GameStatus.GAME_OVER, result.status)\n    }\n\n    @Test\n    fun reverseTurnIsRejected() {\n        val game = SnakeGame(random = Random(2))\n        game.start()\n\n        assertFalse(game.turn(Direction.LEFT))\n        assertEquals(Direction.RIGHT, game.state.direction)\n\n        assertTrue(game.turn(Direction.UP))\n        assertEquals(Direction.UP, game.state.direction)\n    }\n\n    @Test\n    fun rapidUpThenLeftBeforeMovementTickCannotReverseIntoNeck() {\n        val game = SnakeGame(random = Random(6))\n        game.start()\n        val headBeforeTurn = game.state.snake.first()\n        val neck = game.state.snake[1]\n\n        assertTrue(game.turn(Direction.UP))\n        assertFalse(game.turn(Direction.LEFT))\n        assertEquals(Direction.UP, game.state.direction)\n\n        val moved = game.step()\n\n        assertEquals(Cell(headBeforeTurn.x, headBeforeTurn.y - 1), moved.snake.first())\n        assertNotEquals(neck, moved.snake.first())\n        assertEquals(GameStatus.PLAYING, moved.status)\n    }\n\n    @Test\n    fun pausingStopsMovementAndResumingAllowsIt() {\n        val game = SnakeGame(random = Random(3))\n        game.start()\n        val headBeforePause = game.state.snake.first()\n\n        game.togglePause()\n        assertEquals(GameStatus.PAUSED, game.state.status)\n        val pausedState = game.step()\n        assertEquals(GameStatus.PAUSED, pausedState.status)\n        assertEquals(headBeforePause, pausedState.snake.first())\n\n        game.togglePause()\n        assertEquals(GameStatus.PLAYING, game.state.status)\n        assertNotEquals(headBeforePause, game.step().snake.first())\n    }\n\n    @Test\n    fun restartClearsScoreAndReturnsToReady() {\n        val game = SnakeGame(random = Random(5))\n        game.start()\n        game.step()\n\n        game.restart()\n\n        assertEquals(GameStatus.READY, game.state.status)\n        assertEquals(0, game.state.score)\n        assertEquals(3, game.state.snake.size)\n        assertEquals(Direction.RIGHT, game.state.direction)\n    }\n\n    @Test\n    fun foodCanBePlacedOnEveryNonSnakeCell() {\n        val game = SnakeGame(columns = 6, rows = 5, random = Random(8))\n\n        repeat(20) {\n            game.restart()\n            assertTrue(game.state.food.x in 0 until game.columns)\n            assertTrue(game.state.food.y in 0 until game.rows)\n            assertFalse(game.state.food in game.state.snake)\n        }\n    }\n}\n",
+          "src/main/AndroidManifest.xml": "\u003cmanifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n    \u003capplication android:label=\"@string/app_name\" android:theme=\"@android:style/Theme.Material.Light.NoActionBar\">\n        \u003cactivity android:name=\".MainActivity\" android:exported=\"true\">\n            \u003cintent-filter>\n                \u003caction android:name=\"android.intent.action.MAIN\" />\n                \u003ccategory android:name=\"android.intent.category.LAUNCHER\" />\n            \u003c/intent-filter>\n        \u003c/activity>\n    \u003c/application>\n\u003c/manifest>\n",
+          "build.gradle.kts": "plugins {\n    id(\"com.android.application\")\n    id(\"org.jetbrains.kotlin.plugin.compose\")\n}\nandroid {\n    namespace = \"com.aah.pocketsnake\"\n    compileSdk = 36\n    defaultConfig {\n        applicationId = \"com.aah.pocketsnake\"\n        minSdk = 30\n        targetSdk = 36\n        versionCode = 1\n        versionName = \"1.0\"\n    }\n    buildFeatures { compose = true }\n}\ndependencies {\n    implementation(platform(\"androidx.compose:compose-bom:2026.03.00\"))\n    implementation(\"androidx.activity:activity-compose:1.13.0\")\n    implementation(\"androidx.compose.foundation:foundation\")\n    testImplementation(\"junit:junit:4.13.2\")\n}\n"
+        },
+        "counter": {
+          "src/main/kotlin/dev/aah/sample/counter/Counter.kt": "package dev.aah.sample.counter\n\nfun nextCount(current: Int): Int = current + 1\n",
+          "src/main/kotlin/dev/aah/sample/counter/MainActivity.kt": "package dev.aah.sample.counter\n\nimport android.os.Bundle\nimport androidx.activity.ComponentActivity\nimport androidx.activity.compose.setContent\nimport androidx.compose.foundation.clickable\nimport androidx.compose.foundation.layout.Box\nimport androidx.compose.foundation.layout.fillMaxSize\nimport androidx.compose.foundation.layout.padding\nimport androidx.compose.foundation.text.BasicText\nimport androidx.compose.runtime.getValue\nimport androidx.compose.runtime.mutableIntStateOf\nimport androidx.compose.runtime.remember\nimport androidx.compose.runtime.setValue\nimport androidx.compose.ui.Alignment\nimport androidx.compose.ui.Modifier\nimport androidx.compose.ui.res.stringResource\nimport androidx.compose.ui.semantics.Role\nimport androidx.compose.ui.text.TextStyle\nimport androidx.compose.ui.unit.dp\nimport androidx.compose.ui.unit.sp\n\nclass MainActivity : ComponentActivity() {\n    override fun onCreate(savedInstanceState: Bundle?) {\n        super.onCreate(savedInstanceState)\n        setContent {\n            var count by remember { mutableIntStateOf(0) }\n            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {\n                BasicText(\n                    stringResource(R.string.count_caption, count),\n                    modifier = Modifier.clickable(role = Role.Button) { count = nextCount(count) }.padding(32.dp),\n                    style = TextStyle(fontSize = 32.sp),\n                )\n            }\n        }\n    }\n}\n",
+          "src/test/kotlin/dev/aah/sample/counter/CounterTest.kt": "package dev.aah.sample.counter\n\nimport org.junit.Assert.assertTrue\nimport org.junit.Test\n\nclass CounterTest {\n    @Test fun increasesTheCount() {\n        assertTrue(nextCount(0) > 0)\n    }\n}\n",
+          "src/main/AndroidManifest.xml": "\u003cmanifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n    \u003capplication android:label=\"@string/app_name\" android:theme=\"@android:style/Theme.Material.Light.NoActionBar\">\n        \u003cactivity android:name=\".MainActivity\" android:exported=\"true\">\n            \u003cintent-filter>\n                \u003caction android:name=\"android.intent.action.MAIN\" />\n                \u003ccategory android:name=\"android.intent.category.LAUNCHER\" />\n            \u003c/intent-filter>\n        \u003c/activity>\n    \u003c/application>\n\u003c/manifest>\n",
+          "build.gradle.kts": "plugins {\n    id(\"com.android.application\")\n    id(\"org.jetbrains.kotlin.plugin.compose\")\n}\nandroid {\n    namespace = \"dev.aah.sample.counter\"\n    compileSdk = 36\n    defaultConfig {\n        applicationId = \"dev.aah.sample.counter\"\n        minSdk = 30\n        targetSdk = 36\n        versionCode = 1\n        versionName = \"1.0\"\n    }\n    buildFeatures { compose = true }\n}\ndependencies {\n    implementation(platform(\"androidx.compose:compose-bom:2026.03.00\"))\n    implementation(\"androidx.activity:activity-compose:1.13.0\")\n    implementation(\"androidx.compose.foundation:foundation\")\n    testImplementation(\"junit:junit:4.13.2\")\n}\n"
+        }
+      }
+    </script>
+    <script>
+      const $ = (selector, root = document) => root.querySelector(selector);
+      const paths = {
+        plus: "M12 5v14M5 12h14",
+        close: "m6 6 12 12M18 6 6 18",
+        up: "M12 19V5m-6 6 6-6 6 6",
+        right: "m9 6 6 6-6 6",
+        down: "m6 9 6 6 6-6",
+        menu: "M3 8h18M3 15h12",
+        home: "M3.5 10.5 12 3l8.5 7.5V20h-6v-5h-5v5h-6z",
+        threads:
+          "M4 5h13a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7l-5 3v-3H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm17 5v7a2 2 0 0 1-2 2h-1v2l-4-2",
+        grid: "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z",
+        tune: "M4 10v4m5-9v14m6-17v20m5-14v8",
+        pen: "M14 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-8m-10 5 2-.5 10-10-2-2-10 10-.5 2.5z",
+        folder:
+          "M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+        chat: "M20 14a3 3 0 0 1-3 3H9l-5 3V7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3z",
+        panels: "M3 5h18v14H3zM9 5v14",
+        tablet:
+          "M5 3h14a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zm6 15h2",
+        sliders: "M4 7h5m5 0h6M4 17h11m4 0h1M9 4v6m6 4v6",
+        model: "m12 3 8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9",
+        box: "m12 3 8 4v10l-8 4-8-4V7zM4 7l8 4 8-4M12 11v10M8 5l8 4",
+        code: "m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 16",
+        check: "m5 12 4 4 10-10",
+        circle: "M21 12a9 9 0 1 1-3-6.7M8 11l3 3 8-8",
+        play: "m8 4 12 8-12 8z",
+        file: "M6 3h8l4 4v14H6zM14 3v5h4",
+        back: "m15 6-6 6 6 6",
+        stack: "m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5",
+      };
+      function icon(name, cls = "") {
+        return (
+          '<svg aria-hidden="true" viewBox="0 0 24 24" class="ico ' +
+          cls +
+          '"><path d="' +
+          paths[name] +
+          '"/></svg>'
+        );
+      }
+      const logo =
+        '<svg aria-hidden="true" viewBox="0 0 28 28"><path fill="currentColor" d="M2 21 10.5 6h5.4L7.4 21zm9.2 0 6.3-11.1L24 21h-5.1l-1.5-2.7-1.5 2.7z"/></svg>';
+      document
+        .querySelectorAll("[data-icon]")
+        .forEach((el) => (el.innerHTML = icon(el.dataset.icon)));
+      $(".brand .mark").innerHTML = logo;
+      const files = JSON.parse($("#sources").textContent);
+      const projects = {
+        snake: {
+          name: "Pocket Snake",
+          tasks: ["制作贪吃蛇游戏", "修复连续转向"],
+          artifact: "pocket-snake-debug.apk",
+          pkg: "com.aah.pocketsnake",
+          prompts: [
+            "做一个能在平板上玩的贪吃蛇，带方向键、计分和重新开始。",
+            "快速连按两个方向键时，蛇会在同一格内掉头。修复它并添加回归测试。",
+          ],
+          replies: [
+            "游戏已在平板上构建完成。方向控制、碰撞判定和重新开始都已通过测试。",
+            "现在每个移动周期只接受一次转向。新加的回归用例与原有测试均已通过。",
+          ],
+          build: "10 项测试通过",
+          size: "5.85 MiB",
+          tools: [
+            "读取并编辑 Kotlin 工程文件",
+            "运行隔离 JUnit，10 项通过",
+            "生成 DEX，签名并校验 APK",
+          ],
+        },
+        counter: {
+          name: "Compose Counter",
+          tasks: ["构建计数器"],
+          artifact: "counter-debug.apk",
+          pkg: "dev.aah.sample.counter",
+          prompts: ["构建这个 Compose 计数器，再验证按一下按钮后的数值。"],
+          replies: ["计数器已完成构建，点击按钮后的数值已在平板上核验。"],
+          build: "测试通过",
+          size: "Debug",
+          tools: [
+            "读取 Compose 工程",
+            "编译并运行工程测试",
+            "签名 APK，核验按钮点击",
+          ],
+        },
+      };
+      function readLocal(key, fallback) {
+        try {
+          return JSON.parse(localStorage.getItem(key)) ?? fallback;
+        } catch {
+          return fallback;
+        }
+      }
+      function saveLocal(key, value) {
+        try {
+          localStorage.setItem(key, JSON.stringify(value));
+        } catch {
+          /* Session state remains available. */
+        }
+      }
+      function esc(value) {
+        return String(value).replace(
+          /[&<>"']/g,
+          (c) =>
+            ({
+              "&": "&amp;",
+              "<": "&lt;",
+              ">": "&gt;",
+              '"': "&quot;",
+              "'": "&#39;",
+            })[c],
+        );
+      }
+      let project = "snake",
+        task = 0,
+        tab = "chat",
+        currentFile = null,
+        drafting = false,
+        draftId = null;
+      let drafts = readLocal("aah-demo-drafts", []),
+        model = readLocal("aah-demo-model", {
+          label: "DeepSeek V4.1 Flash",
+          url: "https://api.deepseek.com",
+          id: "deepseek-flash",
+        });
+      const scroll = $(".scroller"),
+        pane = $("#pane"),
+        modal = $("#dialog");
+      const tabs = {
+        chat: ["chat", "会话"],
+        files: ["code", "文件"],
+        build: ["box", "构建"],
+      };
+      function showDrawer(open) {
+        document.body.classList.toggle("drawn", open);
+        $(".workspace").inert = open;
+        $(".mbtn").setAttribute("aria-expanded", String(open));
+        if (open) $(".railclose").focus();
+      }
+      function nav() {
+        $("#projects").innerHTML = Object.entries(projects)
+          .map(([id, p]) => {
+            const active = id === project;
+            const tasks = p.tasks
+              .map((title, i) => [String(i), title])
+              .concat(
+                drafts
+                  .filter((d) => d.project === id)
+                  .map((d) => [d.id, d.text]),
+              );
+            return (
+              '<button class="project ' +
+              (id === "counter" ? "counter" : "") +
+              '" data-project="' +
+              id +
+              '" aria-expanded="' +
+              active +
+              '"><span class="projectbadge">' +
+              icon("folder") +
+              "</span>" +
+              p.name +
+              icon(active ? "down" : "right") +
+              "</button>" +
+              (active
+                ? '<div class="history">' +
+                  tasks
+                    .map(
+                      ([key, title]) =>
+                        '<button data-thread="' +
+                        esc(key) +
+                        '" class="' +
+                        ((!drafting && String(task) === key) || draftId === key
+                          ? "active"
+                          : "") +
+                        '">' +
+                        icon("chat") +
+                        esc(
+                          title.length > 15 ? title.slice(0, 15) + "…" : title,
+                        ) +
+                        "</button>",
+                    )
+                    .join("") +
+                  "</div>"
+                : "")
+            );
+          })
+          .join("");
+      }
+      function setPhonePage(page) {
+        document.documentElement.dataset.phonePage = page;
+        document
+          .querySelectorAll(".phone-nav [data-page]")
+          .forEach((button) => {
+            if (
+              button.dataset.page === (page === "detail" ? "threads" : page)
+            ) {
+              button.setAttribute("aria-current", "page");
+            } else {
+              button.removeAttribute("aria-current");
+            }
+          });
+        if (page === "home") {
+          const hour = new Date().getHours();
+          $("#hello").textContent =
+            hour < 6
+              ? "夜深了"
+              : hour < 11
+                ? "早上好"
+                : hour < 14
+                  ? "中午好"
+                  : hour < 18
+                    ? "下午好"
+                    : "晚上好";
+          const p = projects[project];
+          $(".resume-copy strong").textContent = "继续 " + p.name;
+          const draft = drafts.find((item) => item.id === draftId);
+          $(".resume-copy small").textContent = draft
+            ? "任务草稿 · " + draft.text.slice(0, 16)
+            : p.tasks[task] + " · " + p.build;
+          $(".game-tile").toggleAttribute("hidden", project !== "snake");
+          $(".counter-tile").hidden = project !== "counter";
+        }
+        if (page !== "threads" && page !== "projects") return;
+        const browsingThreads = page === "threads";
+        const rows = Object.entries(projects).map(([id, p]) => {
+          if (!browsingThreads) {
+            return (
+              '<button class="listbutton" data-open="' +
+              id +
+              '">' +
+              icon("folder") +
+              "<span>" +
+              p.name +
+              "</span>" +
+              icon("right") +
+              "</button>"
+            );
+          }
+          const items = p.tasks
+            .map((text, i) => ({ id: String(i), text }))
+            .concat(drafts.filter((d) => d.project === id));
+          return (
+            "<h2>" +
+            p.name +
+            "</h2>" +
+            items
+              .map(
+                (d) =>
+                  '<button class="listbutton" data-open="' +
+                  id +
+                  '" data-thread="' +
+                  esc(d.id) +
+                  '">' +
+                  icon("chat") +
+                  "<span>" +
+                  esc(d.text) +
+                  "</span>" +
+                  icon("right") +
+                  "</button>",
+              )
+              .join("")
+          );
+        });
+        $("#phoneLibrary").innerHTML =
+          "<h1>" +
+          (browsingThreads ? "会话" : "工程") +
+          "</h1>" +
+          rows.join("");
+      }
+      function openProject(id, key = "0", view = "chat") {
+        project = id;
+        drafting = key.startsWith("d-");
+        draftId = drafting ? key : null;
+        task = drafting ? 0 : Number(key);
+        tab = view;
+        currentFile = null;
+        $("#prompt").value = "";
+        $("#send").disabled = true;
+        showDrawer(false);
+        setPhonePage("detail");
+        render();
+      }
+      function render() {
+        const p = projects[project],
+          d = drafts.find((item) => item.id === draftId);
+        nav();
+        $("#projectName").textContent = p.name;
+        $("#taskTitle").textContent = drafting
+          ? d
+            ? "任务草稿"
+            : "新任务"
+          : p.tasks[task];
+        $(".tabs").innerHTML = Object.entries(tabs)
+          .map(
+            ([key, [glyph, label]]) =>
+              '<button class="tab" type="button" role="tab" data-tab="' +
+              key +
+              '" aria-selected="' +
+              (key === tab) +
+              '">' +
+              icon(glyph) +
+              label +
+              "</button>",
+          )
+          .join("");
+        $(".dock").hidden = tab !== "chat";
+        $("#modelLabel").textContent = model.label;
+        scroll.scrollTop = 0;
+        if (tab === "chat" && drafting) {
+          pane.innerHTML = d
+            ? '<div class="bubble">' +
+              esc(d.text) +
+              '</div><p class="draftnote">已保存到原型草稿</p>'
+            : '<p class="empty">想在 ' + p.name + " 里做什么？</p>";
+          $("#prompt").placeholder = d ? "修改这条任务草稿…" : "描述新任务…";
+          return;
+        }
+        $("#prompt").placeholder = "给这个工程一条指令…";
+        if (tab === "files") {
+          renderFiles();
+          return;
+        }
+        if (tab === "build") {
+          renderBuild();
+          return;
+        }
+        const poster =
+          project === "snake"
+            ? '<button class="poster" id="poster" aria-label="打开 Pocket Snake 网页试玩"><canvas aria-hidden="true"></canvas><span class="playpill">' +
+              icon("play") +
+              "试玩预览</span></button>"
+            : '<div class="counterpreview"><button aria-label="计数加一" id="counter"><b>0</b><br>点击计数</button></div>';
+        pane.innerHTML =
+          '<div class="bubble">' +
+          esc(p.prompts[task]) +
+          '</div><div class="byline"><span class="mark">' +
+          logo +
+          '</span>AAH</div><p class="assistantText">' +
+          p.replies[task] +
+          "</p>" +
+          '<details class="trace"><summary><span class="ok">' +
+          icon("circle") +
+          '</span>执行记录<span aria-hidden="true">·</span>' +
+          p.build +
+          icon("down", "last") +
+          "</summary><ol>" +
+          p.tools.map((t) => "<li>" + t + "</li>").join("") +
+          "</ol></details>" +
+          '<div class="artifact">' +
+          poster +
+          '<div class="artifactfoot"><div class="fileid"><span class="fileicon">' +
+          icon("box") +
+          "</span><div><strong>" +
+          p.artifact +
+          "</strong><small>" +
+          p.size +
+          ' · 已签名</small></div></div><button class="textbtn" id="artifactLink">查看产物' +
+          icon("right") +
+          "</button></div></div>";
+        if ($("#poster")) {
+          drawPoster();
+          $("#poster").onclick = openGame;
+        }
+        if ($("#counter"))
+          $("#counter").onclick = () => {
+            const n = $("#counter b");
+            n.textContent = Number(n.textContent) + 1;
+          };
+        $("#artifactLink").onclick = () => {
+          tab = "build";
+          render();
+        };
+        const names =
+          project === "snake"
+            ? ["SnakeGame.kt", "SnakeGameTest.kt"]
+            : ["MainActivity.kt"];
+        const related = Object.keys(files[project]).filter((path) =>
+          names.includes(path.split("/").pop()),
+        );
+        pane.insertAdjacentHTML(
+          "beforeend",
+          '<div class="related">相关源码 ' +
+            related
+              .map(
+                (path) =>
+                  '<button class="sourcechip" data-path="' +
+                  esc(path) +
+                  '">' +
+                  icon("code") +
+                  esc(path.split("/").pop()) +
+                  "</button>",
+              )
+              .join("") +
+            "</div>",
+        );
+      }
+      function renderBuild() {
+        const p = projects[project];
+        pane.innerHTML =
+          '<h2>调试构建</h2><p class="note">' +
+          esc(p.pkg) +
+          "</p>" +
+          [
+            [p.build, "JUnit"],
+            ["DEX 已生成", "Android"],
+            ["签名已校验", "APK"],
+          ]
+            .map(
+              ([a, b]) =>
+                '<div class="buildrow"><span>' +
+                icon("check") +
+                "</span>" +
+                a +
+                '<span class="value">' +
+                b +
+                "</span></div>",
+            )
+            .join("") +
+          '<div class="buildrow"><span>' +
+          icon("box") +
+          "</span><strong>" +
+          p.artifact +
+          '</strong><span class="value">' +
+          p.size +
+          "</span></div>";
+      }
+      function renderFiles() {
+        const source = files[project];
+        if (currentFile && Object.hasOwn(source, currentFile)) {
+          pane.innerHTML =
+            '<div class="filehead"><button class="iconbtn" id="fileBack" aria-label="返回文件列表">' +
+            icon("back") +
+            "</button><h3>" +
+            esc(currentFile.split("/").pop()) +
+            '</h3></div><p class="note">' +
+            esc(currentFile) +
+            '</p><pre class="code"><code></code></pre>';
+          $("code", pane).textContent = source[currentFile];
+          $("#fileBack").onclick = () => {
+            currentFile = null;
+            renderFiles();
+          };
+          return;
+        }
+        pane.innerHTML =
+          "<h2>工程文件</h2>" +
+          Object.keys(source)
+            .map(
+              (path) =>
+                '<button class="listbutton" data-path="' +
+                esc(path) +
+                '">' +
+                icon("file") +
+                "<span>" +
+                esc(path.split("/").pop()) +
+                "</span><small>" +
+                source[path].trimEnd().split("\n").length +
+                " 行</small>" +
+                icon("right") +
+                "</button>",
+            )
+            .join("");
+      }
+      function dialog(title, body) {
+        $("#dialogTitle").textContent = title;
+        $("#dialogBody").innerHTML = body;
+        modal.showModal();
+      }
+      function openSettings() {
+        dialog(
+          "模型与字体",
+          '<p class="note">修改仅保存在此原型中。</p><form id="modelForm"><label><span>显示名称</span><input name="label" required maxlength="48"></label><label><span>Base URL</span><input name="url" type="url" required></label><label><span>模型 ID</span><input name="id" required maxlength="100"></label><p class="font-credit">界面使用 OPPO Sans 4.0　<a href="fonts/OPPO%20Sans%204.0%20License%20Notice.txt" target="_blank" rel="noopener">字体授权</a></p><div class="actions"><button class="primary">保存</button></div></form>',
+        );
+        const form = $("#modelForm");
+        for (const k of ["label", "url", "id"])
+          form.elements[k].value = model[k];
+        form.onsubmit = (e) => {
+          e.preventDefault();
+          model = Object.fromEntries(new FormData(form));
+          saveLocal("aah-demo-model", model);
+          $("#modelLabel").textContent = model.label;
+          modal.close();
+        };
+      }
+      $("#settings").onclick = () => {
+        showDrawer(false);
+        openSettings();
+      };
+      $("#modelbtn").onclick = openSettings;
+      $("#phoneSettings").onclick = openSettings;
+      $(".phone-nav").onclick = (e) => {
+        const button = e.target.closest("[data-page]");
+        if (button) setPhonePage(button.dataset.page);
+      };
+      $("#phoneLibrary").onclick = (e) => {
+        const button = e.target.closest("[data-open]");
+        if (button)
+          openProject(
+            button.dataset.open,
+            button.dataset.thread ?? "0",
+            button.hasAttribute("data-thread") ? "chat" : "files",
+          );
+      };
+      $("#resumeProject").onclick = () =>
+        openProject(project, draftId ?? String(task));
+      $("#homePrompt").oninput = (e) => {
+        $("#homeSend").disabled = !e.target.value.trim();
+      };
+      $("#homeCompose").onsubmit = (e) => {
+        e.preventDefault();
+        const text = $("#homePrompt").value.trim();
+        if (!text) return;
+        saveDraft(text, null);
+        $("#homePrompt").value = "";
+        $("#homeSend").disabled = true;
+      };
+      $("#homeActions").onclick = () => {
+        const choices = [
+          ["chat", "pen", "新任务"],
+          ["files", "code", "查看工程文件"],
+          ["build", "box", "查看构建产物"],
+        ];
+        dialog(
+          projects[project].name,
+          '<div class="phone-actions">' +
+            choices
+              .map(
+                ([view, glyph, label]) =>
+                  '<button class="listbutton" data-view="' +
+                  view +
+                  '">' +
+                  icon(glyph) +
+                  "<span>" +
+                  label +
+                  "</span>" +
+                  icon("right") +
+                  "</button>",
+              )
+              .join("") +
+            "</div>",
+        );
+        $(".phone-actions").onclick = (e) => {
+          const button = e.target.closest("[data-view]");
+          if (!button) return;
+          modal.close();
+          if (button.dataset.view === "chat") $("#homePrompt").focus();
+          else openProject(project, String(task), button.dataset.view);
+        };
+      };
+      $("#closeDialog").onclick = () => modal.close();
+      modal.onclick = (e) => {
+        if (e.target === modal) {
+          const r = modal.getBoundingClientRect();
+          if (
+            e.clientX < r.left ||
+            e.clientY < r.top ||
+            e.clientX > r.right ||
+            e.clientY > r.bottom
+          )
+            modal.close();
+        }
+      };
+      $(".mbtn").onclick = () => showDrawer(true);
+      for (const el of [$(".scrim"), $(".railclose")])
+        el.onclick = () => {
+          showDrawer(false);
+          $(".mbtn").focus();
+        };
+      $("#newTask").onclick = () => {
+        setPhonePage("detail");
+        drafting = true;
+        draftId = null;
+        tab = "chat";
+        showDrawer(false);
+        $("#prompt").value = "";
+        $("#send").disabled = true;
+        render();
+        $("#prompt").focus();
+      };
+      $("#projects").onclick = (e) => {
+        const proj = e.target.closest("[data-project]"),
+          thread = e.target.closest("[data-thread]");
+        if (proj) openProject(proj.dataset.project);
+        if (thread) openProject(project, thread.dataset.thread);
+      };
+      $(".tabs").onclick = (e) => {
+        const t = e.target.closest("[data-tab]");
+        if (t) {
+          tab = t.dataset.tab;
+          render();
+        }
+      };
+      $(".tabs").onkeydown = (e) => {
+        const order = Object.keys(tabs);
+        if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+        e.preventDefault();
+        tab =
+          order[(order.indexOf(tab) + (e.key === "ArrowRight" ? 1 : 2)) % 3];
+        render();
+        $(".tab[aria-selected=true]").focus();
+      };
+      pane.addEventListener("click", (e) => {
+        const file = e.target.closest("[data-path]");
+        if (file) {
+          currentFile = file.dataset.path;
+          tab = "files";
+          render();
+        }
+      });
+      $("#prompt").oninput = (e) => {
+        $("#send").disabled = !e.target.value.trim();
+      };
+      $("#prompt").onkeydown = (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+          $("#compose").requestSubmit();
+          e.preventDefault();
+        }
+      };
+      $("#compose").onsubmit = (e) => {
+        e.preventDefault();
+        const text = $("#prompt").value.trim();
+        if (!text) return;
+        saveDraft(text, draftId);
+      };
+      function saveDraft(text, existingId) {
+        let d = drafts.find((item) => item.id === existingId);
+        if (d) d.text = text;
+        else {
+          d = { project, id: "d-" + Date.now().toString(36), text };
+          drafts.push(d);
+        }
+        saveLocal("aah-demo-drafts", drafts);
+        openProject(project, d.id);
+      }
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && document.body.classList.contains("drawn")) {
+          showDrawer(false);
+          $(".mbtn").focus();
+        }
+      });
+      const alphabet = {
+        P: ["11110", "11001", "11001", "11110", "11000", "11000", "11000"],
+        O: ["01110", "11001", "11001", "11001", "11001", "11001", "01110"],
+        C: ["01111", "11000", "11000", "11000", "11000", "11000", "01111"],
+        K: ["11001", "11010", "11100", "11100", "11110", "11011", "11001"],
+        E: ["11111", "11000", "11000", "11110", "11000", "11000", "11111"],
+        T: ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
+        S: ["01111", "11000", "11000", "01110", "00011", "00011", "11110"],
+        N: ["11001", "11001", "11101", "11101", "11011", "11011", "11001"],
+        A: ["01110", "11001", "11001", "11111", "11001", "11001", "11001"],
+      };
+      function pixelWord(ctx, word, x, y, s, color) {
+        ctx.fillStyle = color;
+        [...word].forEach((letter, i) =>
+          alphabet[letter].forEach((bits, row) =>
+            [...bits].forEach((b, col) => {
+              if (b === "1")
+                ctx.fillRect(x + (i * 6 + col) * s, y + row * s, s, s);
+            }),
+          ),
+        );
+      }
+      function drawPoster() {
+        const canvas = $("#poster canvas");
+        if (!canvas) return;
+        const w = canvas.clientWidth,
+          h = canvas.clientHeight,
+          dpr = window.devicePixelRatio || 1;
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+        const g = canvas.getContext("2d");
+        g.scale(dpr, dpr);
+        g.fillStyle = "#29223f";
+        g.fillRect(0, 0, w, h);
+        const step = Math.round(h * 0.09);
+        g.fillStyle = "#443953";
+        for (let x = 5; x < w; x += step)
+          for (let y = 4; y < h; y += step) g.fillRect(x, y, 1.5, 1.5);
+        const s = Math.min(
+          Math.max(3, Math.floor((w * 0.46 - 12) / 35)),
+          Math.floor((h - 48) / 16),
+        );
+        const left = w < 420 ? 15 : 23,
+          top = Math.max(12, Math.round((h - 36 - 16 * s) / 2));
+        pixelWord(g, "POCKET", left, top, s, "#f0ebff");
+        pixelWord(g, "SNAKE", left, top + 8 * s, s, "#cbbaff");
+        // The illustration uses the same square geometry as the playable board.
+        const cell = Math.min(
+          Math.floor((w * 0.51) / 12),
+          Math.round(h * 0.11),
+        );
+        const tail =
+          w > 560
+            ? [
+                [-6, 3],
+                [-5, 3],
+                [-4, 3],
+                [-4, 4],
+                [-3, 4],
+                [-2, 4],
+                [-1, 4],
+              ]
+            : [];
+        const cells = tail.concat([
+          [0, 4],
+          [1, 4],
+          [2, 4],
+          [2, 3],
+          [2, 2],
+          [2, 1],
+          [3, 1],
+          [4, 1],
+          [5, 1],
+          [5, 2],
+          [5, 3],
+          [6, 3],
+          [7, 3],
+          [8, 3],
+          [8, 2],
+          [8, 1],
+          [9, 1],
+        ]);
+        const x0 = w - Math.round((w < 500 ? 12.6 : 13.8) * cell),
+          y0 = Math.round((h - 6 * cell) / 2);
+        for (const [i, [x, y]] of cells.entries()) {
+          const px = x0 + x * cell,
+            py = y0 + y * cell;
+          g.fillStyle = "#161224";
+          g.fillRect(px + 2, py + 4, cell - 1, cell);
+          g.fillStyle =
+            i === cells.length - 1
+              ? "#e0d4ff"
+              : i % 3 === 0
+                ? "#ad96e2"
+                : "#c0a9ee";
+          g.fillRect(px, py, cell - 1, cell - 1);
+          g.fillStyle = "#dfceff";
+          g.fillRect(px, py, cell - 1, 2);
+          if (i === cells.length - 1) {
+            g.fillStyle = "#dfceff";
+            g.fillRect(px - 1, py - 2, cell + 3, cell + 3);
+            g.fillStyle = "#2a2240";
+            g.fillRect(
+              px + cell * 0.59,
+              py + cell * 0.14,
+              cell * 0.23,
+              cell * 0.23,
+            );
+            g.fillStyle = "#f4ae90";
+            g.fillRect(px + cell + 2, py + cell * 0.62, cell * 0.28, 2);
+          }
+        }
+        const fx = x0 + 11 * cell,
+          fy = y0 + cell;
+        g.fillStyle = "#f7976d";
+        g.fillRect(fx, fy + cell * 0.25, cell * 0.8, cell * 0.57);
+        g.fillRect(fx + cell * 0.16, fy + cell * 0.08, cell * 0.48, cell * 0.9);
+        g.fillStyle = "#e8c9b2";
+        g.fillRect(fx + cell * 0.5, fy - cell * 0.15, cell * 0.18, cell * 0.24);
+      }
+      let timer = null,
+        gameKey = null;
+      function stopGame() {
+        clearInterval(timer);
+        timer = null;
+        if (gameKey) document.removeEventListener("keydown", gameKey);
+        gameKey = null;
+      }
+      modal.addEventListener("close", stopGame);
+      function openGame() {
+        dialog(
+          "Pocket Snake · 网页试玩",
+          '<canvas class="gameboard" id="game" width="320" height="200" aria-label="贪吃蛇棋盘"></canvas><div class="gameinfo"><span id="score"></span><button class="primary" id="go"></button></div><div class="gamecontrols" aria-label="方向键">' +
+            [
+              ["左", "←"],
+              ["上", "↑"],
+              ["下", "↓"],
+              ["右", "→"],
+            ]
+              .map(
+                ([label, glyph], i) =>
+                  '<button data-dir="' +
+                  i +
+                  '" aria-label="向' +
+                  label +
+                  '">' +
+                  glyph +
+                  "</button>",
+              )
+              .join("") +
+            "</div>",
+        );
+        const cvs = $("#game"),
+          g = cvs.getContext("2d"),
+          directions = [
+            [-1, 0],
+            [0, -1],
+            [0, 1],
+            [1, 0],
+          ],
+          cols = 16,
+          rows = 10,
+          cell = 20;
+        let snake, food, dir, queued, phase, score;
+        function reset() {
+          snake = [
+            [5, 5],
+            [4, 5],
+            [3, 5],
+          ];
+          food = [10, 5];
+          dir = 3;
+          queued = null;
+          phase = "ready";
+          score = 0;
+          draw();
+        }
+        function draw() {
+          g.fillStyle = "#28223e";
+          g.fillRect(0, 0, 320, 200);
+          g.fillStyle = "#50445b";
+          for (let x = 0; x < cols; x++)
+            for (let y = 0; y < rows; y++)
+              g.fillRect(x * cell + 9, y * cell + 9, 2, 2);
+          if (food) {
+            g.fillStyle = "#fb9e73";
+            g.fillRect(food[0] * cell + 4, food[1] * cell + 4, 12, 12);
+          }
+          snake.forEach(([x, y], i) => {
+            g.fillStyle = i ? "#b9a2e1" : "#e6d8ff";
+            g.fillRect(x * cell + 1, y * cell + 1, 18, 18);
+          });
+          g.fillStyle = "#28223e";
+          g.fillRect(
+            snake[0][0] * cell + 8 + directions[dir][0] * 5,
+            snake[0][1] * cell + 8 + directions[dir][1] * 5,
+            4,
+            4,
+          );
+          const names = {
+            ready: "开始",
+            playing: "暂停",
+            paused: "继续",
+            end: "重新开始",
+          };
+          $("#go").textContent = names[phase];
+          $("#score").textContent =
+            (phase === "end" ? "游戏结束 · " : "") + "得分 " + score;
+        }
+        function tick() {
+          if (phase !== "playing") return;
+          if (queued !== null) dir = queued;
+          queued = null;
+          const [dx, dy] = directions[dir],
+            n = [snake[0][0] + dx, snake[0][1] + dy];
+          const eat = n[0] === food[0] && n[1] === food[1],
+            body = eat ? snake : snake.slice(0, -1);
+          if (
+            n[0] < 0 ||
+            n[1] < 0 ||
+            n[0] >= cols ||
+            n[1] >= rows ||
+            body.some((p) => p[0] === n[0] && p[1] === n[1])
+          ) {
+            phase = "end";
+            draw();
+            return;
+          }
+          snake.unshift(n);
+          if (!eat) snake.pop();
+          else {
+            score++;
+            const free = [];
+            for (let x = 0; x < cols; x++)
+              for (let y = 0; y < rows; y++)
+                if (!snake.some((p) => p[0] === x && p[1] === y))
+                  free.push([x, y]);
+            food = free[Math.floor(Math.random() * free.length)];
+            if (!food) phase = "end";
+          }
+          draw();
+        }
+        function turn(n) {
+          if (
+            phase !== "playing" ||
+            queued !== null ||
+            n === dir ||
+            dir + n === 3
+          )
+            return;
+          queued = n;
+        }
+        function play() {
+          if (phase === "end") reset();
+          phase = phase === "playing" ? "paused" : "playing";
+          draw();
+        }
+        $("#go").onclick = play;
+        $(".gamecontrols").onclick = (e) => {
+          const b = e.target.closest("[data-dir]");
+          if (b) turn(Number(b.dataset.dir));
+        };
+        gameKey = (e) => {
+          const n = ["ArrowLeft", "ArrowUp", "ArrowDown", "ArrowRight"].indexOf(
+            e.key,
+          );
+          if (n >= 0) {
+            e.preventDefault();
+            turn(n);
+          }
+        };
+        document.addEventListener("keydown", gameKey);
+        let start;
+        cvs.onpointerdown = (e) => {
+          start = [e.clientX, e.clientY];
+          cvs.setPointerCapture(e.pointerId);
+        };
+        cvs.onpointerup = (e) => {
+          if (!start) return;
+          const x = e.clientX - start[0],
+            y = e.clientY - start[1];
+          start = null;
+          if (Math.max(Math.abs(x), Math.abs(y)) > 10)
+            turn(Math.abs(x) > Math.abs(y) ? (x > 0 ? 3 : 0) : y > 0 ? 2 : 1);
+        };
+        reset();
+        timer = setInterval(tick, 260);
+      }
+      window.addEventListener("resize", () => {
+        if (window.innerWidth > 740 && $(".workspace").inert) showDrawer(false);
+        drawPoster();
+      });
+      setPhonePage("home");
+      render();
+    </script>
+  </body>
+</html>

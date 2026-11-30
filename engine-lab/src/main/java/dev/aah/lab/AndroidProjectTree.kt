@@ -1,0 +1,930 @@
+package dev.aah.lab
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.database.Cursor
+import android.net.Uri
+import android.os.Process
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.file.Files
+import java.util.concurrent.CancellationException
+
+internal data class ProjectFile(val path: String, val size: Long?, val directory: Boolean = false)
+internal data class ProjectFilePage(val files: List<ProjectFile>, val after: String? = null)
+
+internal data class ProjectFileChange(val path: String, val before: String?, val after: String) {
+    val summary: String
+        get() {
+            if (before == after) return "$path · 内容未变"
+            val previousLines = before?.lines().orEmpty()
+            val updatedLines = after.lines()
+            val commonLength = minOf(previousLines.size, updatedLines.size)
+            var start = 0
+            while (start < commonLength && previousLines[start] == updatedLines[start]) start++
+            var suffix = 0
+            while (suffix < commonLength - start &&
+                previousLines[previousLines.lastIndex - suffix] == updatedLines[updatedLines.lastIndex - suffix]
+            ) suffix++
+            if (previousLines.size == start && updatedLines.size == start) return "$path · 已更新换行格式"
+            return buildString {
+                append(path).append(" · 第 ").append(start + 1).append(" 行")
+                val previousEnd = previousLines.size - suffix
+                val updatedEnd = updatedLines.size - suffix
+                val offset = if (previousEnd == start + 1 && updatedEnd == start + 1 &&
+                    maxOf(previousLines[start].length, updatedLines[start].length) > 160
+                ) {
+                    (previousLines[start].commonPrefixWith(updatedLines[start]).length - 40).coerceAtLeast(0)
+                } else 0
+                appendChangedLines(previousLines, start, previousEnd, "-", offset)
+                appendChangedLines(updatedLines, start, updatedEnd, "+", offset)
+            }
+        }
+
+    private fun StringBuilder.appendChangedLines(lines: List<String>, start: Int, end: Int, prefix: String, offset: Int) {
+        for (index in start until minOf(end, start + 3)) {
+            val line = lines[index]
+            append('\n').append(prefix).append(' ')
+            if (offset > 0) append('…')
+            append(line, offset, minOf(line.length, offset + 160))
+            if (line.length > offset + 160) append('…')
+        }
+        if (end - start > 3) append('\n').append(prefix).append(" …")
+    }
+}
+
+internal class ProjectBuildSnapshot(val root: File) : AutoCloseable {
+    override fun close() {
+        if (root.exists() && !root.deleteRecursively()) throw IOException("无法删除临时构建目录")
+    }
+}
+
+internal open class ProjectAccessException(message: String, cause: Throwable? = null) : IOException(message, cause)
+private class ProjectFileLimitException(path: String) : ProjectAccessException("$path 超过项目文件读取上限")
+
+/** Reads Android project files through the directory selected with ACTION_OPEN_DOCUMENT_TREE. */
+internal class AndroidProjectTree @JvmOverloads constructor(context: Context, val uri: Uri, private val changes: ProjectChangeJournal.Edit? = null) {
+    private val appContext = context.applicationContext
+    private val resolver = appContext.contentResolver
+
+    val journalKey = ProjectChangeJournal.projectKey(uri)
+
+    init {
+        require(changes == null || changes.project == journalKey)
+    }
+
+    private var modules: Set<String> = setOf("app")
+    private val treeId = DocumentsContract.getTreeDocumentId(uri)
+    private val isDocumentInTree = uri.pathSegments.getOrNull(2) == "document"
+    private val grantUri = if (isDocumentInTree) DocumentsContract.buildTreeDocumentUri(checkNotNull(uri.authority), treeId) else uri
+    private val rootId = if (isDocumentInTree) DocumentsContract.getDocumentId(uri) else treeId
+
+    fun checkAccess() {
+        access(refreshModules = false) { requireRootDirectory() }
+    }
+
+    fun checkWorkspaceAccess() = access(write = true, refreshModules = false) {
+        requireWorkspaceDirectory()
+    }
+
+    @JvmOverloads fun createChildProject(
+        directoryName: String,
+        applicationId: String,
+        appName: String,
+        changesForChild: ((Uri) -> ProjectChangeJournal.Edit)? = null,
+    ): Pair<AndroidProjectTree, String> =
+        access(write = true, refreshModules = false) {
+            require(validName(directoryName) && directoryName.isNotBlank()) { "请输入一个有效的直接子目录名称" }
+            requireWorkspaceDirectory()
+            val template = ComposeProjectTemplate(applicationId, appName)
+            createDocuments { creation ->
+                val directory = creation.addDirectory(rootId, directoryName)
+                val childUri = documentUri(directory.id)
+                val child = AndroidProjectTree(appContext, childUri, changesForChild?.invoke(childUri))
+                child.writeTemplate(template, creation)
+                child to template.summary
+            }
+        }
+
+    fun initializeProject(applicationId: String, appName: String): String = access(write = true, refreshModules = false) {
+        val template = ComposeProjectTemplate(applicationId, appName)
+        createDocuments { writeTemplate(template, it) }
+        template.summary
+    }
+
+    private fun writeTemplate(template: ComposeProjectTemplate, creation: ProjectCreation) {
+        requireRootDirectory()
+        if (children(rootId).isNotEmpty()) throw ProjectAccessException("初始化工程需要空目录，请选择另一个目录")
+        val files = template.files.map { (path, content) ->
+            requireFilePath(path)
+            Triple(path, content, textBytes(content, path))
+        }
+        val directories = mutableMapOf<String, String>()
+        for ((path, content, bytes) in files) {
+            var parentId = rootId
+            var parentPath = ""
+            val parts = path.split('/')
+            for (directory in parts.dropLast(1)) {
+                parentPath = if (parentPath.isEmpty()) directory else "$parentPath/$directory"
+                parentId = directories.getOrPut(parentPath) {
+                    creation.addDirectory(parentId, directory, this, parentPath, onlyNewSiblings = true).id
+                }
+            }
+            creation.addFile(this, parentId, path, content, bytes, onlyNewSiblings = true)
+        }
+    }
+
+    fun createProjectDirectory(path: String): String = access(write = true) {
+        requirePath(path)
+        require(ProjectRepositoryContext.allowsDirectory(path)) { "此目录受保护，无法创建 $path" }
+        val scoped = scopedPath(path)
+        require(scoped == "app/src" || scoped == "app/src/main" || scoped == "app/src/test" ||
+            scoped.startsWith("app/src/main/") || scoped.startsWith("app/src/test/")) {
+            "请在现有模块的 src/main 或 src/test 内创建目录"
+        }
+        val parts = path.split('/')
+        val module = child(rootId, parts.first())?.takeIf { it.directory }
+            ?: throw ProjectAccessException("找不到模块目录 ${parts.first()}")
+        createDocuments { creation ->
+            var parent = module.id
+            for (index in 1..parts.lastIndex) {
+                val name = parts[index]
+                val existing = child(parent, name)
+                if (existing != null && (index == parts.lastIndex || !existing.directory)) {
+                    throw ProjectAccessException("已存在 ${parts.take(index + 1).joinToString("/")}")
+                }
+                parent = (existing ?: creation.addDirectory(parent, name, this, parts.take(index + 1).joinToString("/"))).id
+            }
+        }
+        "已创建目录 $path"
+    }
+
+    private fun requireRootDirectory(): Entry = findDocument(rootId)?.takeIf { it.directory }
+        ?: throw ProjectAccessException("所选目录已移动或删除，请重新选择")
+
+    private fun requireWorkspaceDirectory() {
+        if (requireRootDirectory().flags and Document.FLAG_DIR_SUPPORTS_CREATE == 0) {
+            throw ProjectAccessException("无法在所选工作区创建工程目录")
+        }
+    }
+
+    fun listFiles(path: String = ""): List<ProjectFile> = access {
+        if (path.isNotEmpty()) requirePath(path)
+        val document = if (path.isEmpty()) {
+            findDocument(rootId) ?: throw ProjectAccessException("所选项目目录已移动或删除，请重新选择")
+        } else requireDocument(path)
+        val files = mutableListOf<ProjectFile>()
+        walk(path, document) { relative, file ->
+            if (!file.directory) files += ProjectFile(relative, file.size)
+        }
+        files.sortedBy(ProjectFile::path)
+    }
+
+    fun readFile(path: String): String = access {
+        requireFilePath(path)
+        readText(requireDocument(path), path)
+    }
+
+    fun listRepositoryFiles(directory: String, after: String): ProjectFilePage =
+        listRepositoryPage(directory, after, limit = 192, recursive = true)
+
+    fun browseRepository(directory: String, after: String): ProjectFilePage =
+        listRepositoryPage(directory, after, limit = 96, recursive = false)
+
+    private fun listRepositoryPage(directory: String, after: String, limit: Int, recursive: Boolean): ProjectFilePage =
+        access(refreshModules = false) {
+            val root = repositoryDirectory(directory)
+            if (after.isNotEmpty()) requireRepositoryAfter(directory, after)
+            val files = mutableListOf<ProjectFile>()
+            var scanned = 0
+            var outputChars = 0
+            var last = after
+            for ((path, file) in repositoryEntries(directory, root, after, recursive = recursive)) {
+                if (files.size == limit || scanned == 192 || outputChars + path.length + 1 > 12_000) {
+                    return@access ProjectFilePage(files, last)
+                }
+                if (file.directory || isRepositoryText(file, path)) {
+                    files += ProjectFile(path, file.size, file.directory)
+                    outputChars += path.length + 1
+                }
+                scanned++
+                last = path
+            }
+            ProjectFilePage(files)
+        }
+
+    fun searchRepository(query: String, directory: String, after: ProjectSearchCursor?): ProjectSearchPage =
+        access(refreshModules = false) {
+            val root = repositoryDirectory(directory)
+            if (after != null) requireRepositoryAfter(directory, after.path)
+            val search = ProjectTextSearch(query)
+            var scanned = 0
+            for ((path, file) in repositoryEntries(directory, root, after?.path.orEmpty(), includeAfter = true)) {
+                if (search.full || scanned == 192) {
+                    return@access ProjectSearchPage(search.matches, ProjectSearchCursor(path, ProjectTextPosition()))
+                }
+                val cursor = ProjectTextReader(openFile(file, path)).use { reader ->
+                    search.scan(path, reader, after?.takeIf { it.path == path })
+                }
+                if (cursor != null) return@access ProjectSearchPage(search.matches, cursor)
+                scanned++
+            }
+            ProjectSearchPage(search.matches, null)
+        }
+
+    fun readRepositoryPage(path: String, first: ProjectTextPosition, maxChars: Int, maxLines: Int): ProjectTextPage =
+        access(refreshModules = false) {
+            readRepositoryPage(repositoryFile(path), path, first, maxChars, maxLines)
+        }
+
+    fun openEditorFile(path: String, first: ProjectTextPosition?): ProjectEditorDocument = access(refreshModules = false) {
+        val file = repositoryFile(path)
+        val writable = first == null && file.flags and Document.FLAG_SUPPORTS_WRITE != 0 &&
+            file.size?.let { it <= MAX_TEXT_BYTES } != false && hasWriteGrant() &&
+            try {
+                refreshProjectModules()
+                inProjectScope(path) && !isProjectDir(path)
+            } catch (_: IOException) {
+                false
+            }
+        if (writable) {
+            try {
+                return@access ProjectEditorDocument(ProjectTextPage(readText(file, path)), editable = true)
+            } catch (_: ProjectFileLimitException) {
+                // A provider can omit a document's size or return an outdated size.
+            }
+        }
+        ProjectEditorDocument(readRepositoryPage(file, path, first ?: ProjectTextPosition(), 12_000, 250))
+    }
+
+    private fun readRepositoryPage(
+        file: Entry,
+        path: String,
+        first: ProjectTextPosition,
+        maxChars: Int,
+        maxLines: Int,
+    ): ProjectTextPage = try {
+        ProjectTextReader(openFile(file, path)).use { it.readPage(first, maxChars, maxLines) }
+    } catch (error: CharacterCodingException) {
+        throw ProjectAccessException("$path 须为 UTF-8 文本", error)
+    } catch (error: ProjectTextFormatException) {
+        throw ProjectAccessException("$path 须为 UTF-8 文本", error)
+    }
+
+    private fun isRepositoryText(file: Entry, path: String): Boolean = try {
+        ProjectTextReader(openFile(file, path)).use { it.readPage(ProjectTextPosition(), 4096, 4096) }
+        true
+    } catch (_: CharacterCodingException) {
+        false
+    } catch (_: ProjectTextFormatException) {
+        false
+    }
+
+    private fun repositoryDirectory(path: String): Entry {
+        require(path.isEmpty() || isValidPath(path) && ProjectRepositoryContext.allowsDirectory(path)) {
+            "请使用选定工程内可读取的目录路径"
+        }
+        if (path.isEmpty()) return requireRootDirectory()
+        return resolve(path, bounded = false)?.takeIf { it.directory }
+            ?: throw ProjectAccessException("找不到目录 $path")
+    }
+
+    private fun repositoryFile(path: String): Entry {
+        require(isValidPath(path) && ProjectRepositoryContext.allowsFile(path)) { "请使用选定工程内可读取的文件路径" }
+        return resolve(path, bounded = false)?.takeUnless { it.directory }
+            ?: throw ProjectAccessException("找不到文件 $path")
+    }
+
+    private fun requireRepositoryAfter(directory: String, path: String) {
+        require(isValidPath(path) && ProjectRepositoryContext.allowsDirectory(path) &&
+            (directory.isEmpty() || path.startsWith("$directory/"))) { "续页位置无效" }
+    }
+
+    private fun repositoryEntries(
+        directory: String,
+        root: Entry,
+        after: String,
+        includeAfter: Boolean = false,
+        recursive: Boolean = true,
+    ) =
+        sequence<Pair<String, Entry>> {
+            val ancestors = mutableSetOf<String>()
+            suspend fun SequenceScope<Pair<String, Entry>>.visit(path: String, entry: Entry) {
+                if (!ancestors.add(entry.id)) throw ProjectAccessException("项目目录包含循环引用 $path")
+                val prefix = if (path.isEmpty()) "" else "$path/"
+                val names = mutableSetOf<String>()
+                val children = children(entry.id, bounded = false)
+                for (child in children.sortedBy { if (recursive && it.directory) "${it.name}/" else it.name }) {
+                    checkInterrupted()
+                    val relative = prefix + child.name
+                    val allowed = if (child.directory) ProjectRepositoryContext.allowsDirectory(relative)
+                        else ProjectRepositoryContext.allowsFile(relative)
+                    if (!allowed || child.flags and Document.FLAG_VIRTUAL_DOCUMENT != 0) continue
+                    require(validName(child.name) && isValidPath(relative)) { "项目中包含无效文件路径 $relative" }
+                    if (!names.add(child.name)) throw ProjectAccessException("目录存在重名项目 $relative")
+                    if (recursive && child.directory) {
+                        val descendantPrefix = "$relative/"
+                        if (after < descendantPrefix || after.startsWith(descendantPrefix)) visit(relative, child)
+                    } else if (relative > after || includeAfter && relative == after) {
+                        yield(relative to child)
+                    }
+                }
+                ancestors.remove(entry.id)
+            }
+            visit(directory, root)
+        }
+
+    fun writeFile(path: String, content: String, protectFileClearing: Boolean = false): ProjectFileChange =
+        writeFile(path, content, createOnly = false, protectFileClearing = protectFileClearing)
+
+    fun createFile(path: String, content: String): ProjectFileChange = writeFile(path, content, createOnly = true)
+
+    private fun writeFile(path: String, content: String, createOnly: Boolean, protectFileClearing: Boolean = false): ProjectFileChange = access(write = true) {
+        requireFilePath(path)
+        val bytes = textBytes(content, path)
+        val existing = resolve(path)
+        if (createOnly && existing != null) throw ProjectAccessException("此文件已存在 $path")
+        val before = existing?.let { readText(it, path) }
+        if (protectFileClearing) checkFileClearing(path, before, content)
+        save(path, existing, before, content, bytes)
+    }
+
+    fun replaceInFile(path: String, oldText: String, newText: String, protectFileClearing: Boolean = false): ProjectFileChange = access(write = true) {
+        requireFilePath(path)
+        require(oldText.isNotEmpty()) { "请提供要替换的原文" }
+        val file = requireDocument(path)
+        val before = readText(file, path)
+        val offset = before.indexOf(oldText)
+        require(offset >= 0 && offset == before.lastIndexOf(oldText)) { "原文必须在 $path 中唯一匹配" }
+        val after = before.replaceRange(offset, offset + oldText.length, newText)
+        if (protectFileClearing) checkFileClearing(path, before, after)
+        save(path, file, before, after, textBytes(after, path))
+    }
+
+    fun undoChanges(journal: ProjectChangeJournal, taskId: String): ProjectChangeJournal.UndoResult =
+        access(write = true, refreshModules = false) {
+            requireRootDirectory()
+            journal.undo(journalKey, taskId, journalTarget)
+        }
+
+    private val journalTarget = object : ProjectChangeJournal.Target {
+        override fun image(path: String): ProjectChangeJournal.Image? = journalEntry(path)?.let { journalImage(it, path) }
+
+        override fun childNames(path: String): List<String> = children(requireNotNull(journalEntry(path)).id).map(Entry::name)
+
+        override fun restore(path: String, expected: ProjectChangeJournal.Image, original: ProjectChangeJournal.Image?) {
+            val entry = journalEntry(path)
+            if (entry == null || journalImage(entry, path) != expected) {
+                throw ProjectAccessException("文件在撤销期间发生变化")
+            }
+            if (original == null) {
+                if (entry.directory && children(entry.id).isNotEmpty()) {
+                    throw ProjectAccessException("目录在撤销期间出现了新内容")
+                }
+                delete(entry)
+                if (journalEntry(path) != null) throw ProjectAccessException("无法确认项目已删除")
+            } else {
+                requireWritable(entry, path)
+                writeVerified(entry, path, textBytes(requireNotNull(original.text), path))
+            }
+        }
+    }
+
+    private fun journalEntry(path: String): Entry? {
+        // Recorded paths were validated when edited. Restoring settings can change which modules are declared.
+        val parts = path.split('/')
+        require(path.length <= 1024 && parts.size <= 40 && parts.all(::validName)) { "项目更改路径无效 $path" }
+        return resolve(path)
+    }
+
+    private fun journalImage(entry: Entry, path: String) =
+        ProjectChangeJournal.Image(entry.id, if (entry.directory) null else readText(entry, path))
+
+    fun hasGradleWrapper(): Boolean = access(refreshModules = false) {
+        resolve("gradle/wrapper/gradle-wrapper.properties")?.directory == false
+    }
+
+    fun hasAppModule(): Boolean = access(refreshModules = false) {
+        child(rootId, "app", bounded = false)?.directory == true
+    }
+
+    fun canCreateAppFiles(): Boolean = hasWriteGrant() && hasAppModule()
+
+    fun gitStatus(includeIgnored: Boolean = false): String = access(refreshModules = false) {
+        fun Entry.gitEntry() = GitStatusEntry(id, name, directory, size)
+        ProjectGitStatus(
+            cacheDirectory = appContext.cacheDir,
+            list = { directory -> children(directory.id).map { it.gitEntry() } },
+            open = { file ->
+                resolver.openInputStream(documentUri(file.id))
+                    ?: throw ProjectAccessException("无法读取 Git 工作区文件 ${file.name}")
+            },
+            checkCancelled = ::checkInterrupted,
+        ).read(requireRootDirectory().gitEntry(), includeIgnored)
+    }
+
+    /** The build worker receives project inputs through a single-use URI, never the SAF tree grant. */
+    fun writeGradleArchive(output: File) = access(refreshModules = false) {
+        var count = 0
+        var total = 0L
+        val seenDirectories = mutableSetOf<String>()
+        java.util.zip.ZipOutputStream(output.outputStream().buffered()).use { zip ->
+            fun addDirectory(id: String, prefix: String) {
+                check(seenDirectories.add(id)) { "工程包含重复引用的目录" }
+                val names = mutableSetOf<String>()
+                for (child in children(id)) {
+                    checkInterrupted()
+                    val name = child.name
+                    if (name.startsWith(".env") || name in GRADLE_ARCHIVE_EXCLUDES
+                        || name.endsWith(".keystore", true) || name.endsWith(".jks", true)) continue
+                    require(validName(name) && names.add(name)) { "工程包含无效或重复文件名" }
+                    check(++count <= MAX_ENTRIES) { "工程超过 $MAX_ENTRIES 个文件及目录" }
+                    val path = prefix + name
+                    check(path.length <= 1024) { "工程路径过长" }
+                    if (child.directory) addDirectory(child.id, "$path/") else {
+                        zip.putNextEntry(java.util.zip.ZipEntry(path))
+                        total += copyFile(child, path, minOf(MAX_SNAPSHOT_FILE_BYTES, MAX_SNAPSHOT_BYTES - total), zip)
+                        zip.closeEntry()
+                    }
+                }
+            }
+            addDirectory(rootId, "")
+        }
+    }
+
+    fun createBuildSnapshot(): ProjectBuildSnapshot = access {
+        val source = findDocument(rootId) ?: throw ProjectAccessException("所选项目目录已移动或删除，请重新选择")
+        if (!source.directory || child(rootId, "app")?.directory != true) {
+            throw ProjectAccessException("项目缺少 app 模块")
+        }
+        val snapshot = ProjectBuildSnapshot(Files.createTempDirectory(appContext.cacheDir.toPath(), "android-project-").toFile())
+        var totalBytes = 0L
+        try {
+            walk("", source) { path, document ->
+                if (path.isNotEmpty()) {
+                    val staged = snapshot.root.toPath().resolve(path).normalize()
+                    check(staged.startsWith(snapshot.root.toPath())) { "临时构建路径无效 $path" }
+                    if (document.directory) {
+                        Files.createDirectories(staged)
+                    } else {
+                        val fileLimit = minOf(MAX_SNAPSHOT_FILE_BYTES, MAX_SNAPSHOT_BYTES - totalBytes)
+                        totalBytes += Files.newOutputStream(staged).use { output ->
+                            copyFile(document, path, fileLimit, output)
+                        }
+                    }
+                }
+            }
+            snapshot
+        } catch (error: Throwable) {
+            try {
+                snapshot.close()
+            } catch (cleanupError: IOException) {
+                error.addSuppressed(cleanupError)
+            }
+            throw error
+        }
+    }
+
+    private fun save(
+        path: String,
+        existing: Entry?,
+        before: String?,
+        after: String,
+        bytes: ByteArray,
+    ): ProjectFileChange {
+        if (before == after) return ProjectFileChange(path, before, after)
+        if (existing != null) {
+            val original = requireNotNull(before)
+            recordChange(path, ProjectChangeJournal.Image(existing.id, original), ProjectChangeJournal.Image(existing.id, after)) {
+                writeExisting(existing, path, original, bytes)
+            }
+        } else {
+            createDocuments { creation ->
+                val parts = path.split('/')
+                var parent = rootId
+                for ((index, name) in parts.dropLast(1).withIndex()) {
+                    val parentPath = parts.take(index + 1).joinToString("/")
+                    val current = child(parent, name)
+                    if (current == null && parentPath == "app") throw ProjectAccessException("找不到 $parentPath")
+                    if (current != null && !current.directory) throw ProjectAccessException("$parentPath 应为目录")
+                    parent = (current ?: creation.addDirectory(parent, name, this, parentPath)).id
+                }
+                creation.addFile(this, parent, path, after, bytes)
+            }
+        }
+        return ProjectFileChange(path, before, after)
+    }
+
+    private fun recordChange(
+        path: String,
+        before: ProjectChangeJournal.Image?,
+        after: ProjectChangeJournal.Image,
+        action: ((String) -> Unit) -> Unit,
+    ) {
+        if (changes == null) action { } else changes.record(path, before, after, journalTarget, action)
+    }
+
+    private fun requireWritable(file: Entry, path: String) {
+        if (file.flags and Document.FLAG_SUPPORTS_WRITE == 0) {
+            throw ProjectAccessException("文档提供程序将 $path 标记为只读")
+        }
+    }
+
+    private fun writeExisting(file: Entry, path: String, before: String, bytes: ByteArray) {
+        requireWritable(file, path)
+        try {
+            writeVerified(file, path, bytes)
+        } catch (error: Exception) {
+            try {
+                val original = before.toByteArray(Charsets.UTF_8)
+                if (!readBytes(file, path, cancellable = false).contentEquals(original)) {
+                    writeVerified(file, path, original)
+                }
+            } catch (restoreError: Exception) {
+                error.addSuppressed(restoreError)
+                throw ProjectAccessException("保存 $path 失败，无法确认原内容是否已经恢复", error)
+            }
+            throw error
+        }
+    }
+
+    private fun writeVerified(file: Entry, path: String, bytes: ByteArray) {
+        // SAF does not expose an atomic replacement operation. Verify the provider saved every byte.
+        (resolver.openOutputStream(documentUri(file.id), "wt") ?: throw ProjectAccessException("无法写入 $path"))
+            .use { it.write(bytes) }
+        if (!readBytes(file, path, cancellable = false).contentEquals(bytes)) {
+            throw ProjectAccessException("写入内容校验失败 $path")
+        }
+    }
+
+    private fun readText(file: Entry, path: String): String {
+        val bytes = readBytes(file, path)
+        val text = try {
+            Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
+        } catch (error: CharacterCodingException) {
+            throw ProjectAccessException("$path 须为 UTF-8 文本", error)
+        }
+        if (!isText(text)) throw ProjectAccessException("$path 须为 UTF-8 文本")
+        return text
+    }
+
+    private fun readBytes(file: Entry, path: String, cancellable: Boolean = true): ByteArray {
+        val output = ByteArrayOutputStream()
+        copyFile(file, path, MAX_TEXT_BYTES, output, cancellable)
+        return output.toByteArray()
+    }
+
+    private fun copyFile(file: Entry, path: String, limit: Long, output: OutputStream, cancellable: Boolean = true): Long {
+        return openFile(file, path).use {
+            val buffer = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                if (cancellable) checkInterrupted()
+                val read = it.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > limit) throw ProjectFileLimitException(path)
+                output.write(buffer, 0, read)
+            }
+            total
+        }
+    }
+
+    private fun openFile(file: Entry, path: String): InputStream {
+        check(!file.directory) { "$path 是目录" }
+        if (file.flags and Document.FLAG_VIRTUAL_DOCUMENT != 0) {
+            throw ProjectAccessException("$path 是虚拟文档，无法读取原始文件")
+        }
+        return resolver.openInputStream(documentUri(file.id)) ?: throw ProjectAccessException("无法读取 $path")
+    }
+
+    private fun requireDocument(path: String): Entry = resolve(path) ?: throw ProjectAccessException("找不到 $path")
+
+    private fun resolve(path: String, bounded: Boolean = true): Entry? {
+        if (path.isEmpty()) return findDocument(rootId)
+        val parts = path.split('/')
+        var parent = rootId
+        for ((index, name) in parts.withIndex()) {
+            val entry = child(parent, name, bounded) ?: return null
+            if (index == parts.lastIndex) return entry
+            if (!entry.directory) throw ProjectAccessException("$name 应为目录")
+            parent = entry.id
+        }
+        return null
+    }
+
+    private fun child(parent: String, name: String, bounded: Boolean = true): Entry? {
+        return scanChildren(parent) { cursor ->
+            var count = 0
+            var match: Entry? = null
+            while (cursor.moveToNext()) {
+                checkInterrupted()
+                if (bounded) require(count++ < MAX_ENTRIES) { "单个目录超过 $MAX_ENTRIES 个项目" }
+                if (cursor.getString(1) != name) continue
+                if (match != null) throw ProjectAccessException("目录存在重名项目 $name")
+                match = cursor.entry()
+            }
+            match
+        }
+    }
+
+    private inline fun <T> createDocuments(action: (ProjectCreation) -> T): T {
+        val creation = ProjectCreation()
+        try {
+            val result = action(creation)
+            checkInterrupted()
+            return result
+        } catch (error: Exception) {
+            creation.rollback(error)
+            throw error
+        }
+    }
+
+    private inner class ProjectCreation {
+        private val created = mutableListOf<CreatedDocument>()
+        private val createdIds = mutableSetOf<String>()
+
+        fun addDirectory(
+            parentId: String,
+            name: String,
+            owner: AndroidProjectTree = this@AndroidProjectTree,
+            path: String? = null,
+            onlyNewSiblings: Boolean = false,
+        ): Entry {
+            if (path == null) return add(parentId, name, Document.MIME_TYPE_DIR, onlyNewSiblings)
+            lateinit var entry: Entry
+            owner.recordChange(path, null, ProjectChangeJournal.Image(null, null)) { identified ->
+                entry = add(parentId, name, Document.MIME_TYPE_DIR, onlyNewSiblings, owner.changes, path, identified = identified)
+            }
+            return entry
+        }
+
+        fun addFile(owner: AndroidProjectTree, parentId: String, path: String, content: String, bytes: ByteArray, onlyNewSiblings: Boolean = false) {
+            owner.recordChange(path, null, ProjectChangeJournal.Image(null, content)) { identified ->
+                val entry = add(parentId, path.substringAfterLast('/'), "application/octet-stream", onlyNewSiblings,
+                    owner.changes, path, bytes, identified)
+                owner.writeVerified(entry, path, bytes)
+            }
+        }
+
+        private fun add(
+            parentId: String,
+            name: String,
+            mimeType: String,
+            onlyNewSiblings: Boolean,
+            ownerChanges: ProjectChangeJournal.Edit? = null,
+            path: String? = null,
+            bytes: ByteArray? = null,
+            identified: (String) -> Unit = {},
+        ): Entry {
+            checkInterrupted()
+            val siblings = children(parentId)
+            if (siblings.any { it.name == name }) throw ProjectAccessException("此项目已存在 $name")
+            if (onlyNewSiblings && siblings.any { it.id !in createdIds }) {
+                throw ProjectAccessException("初始化期间目录内容发生变化，请选择空目录后重试")
+            }
+            val id = createDocument(parentId, name, mimeType)
+            if (id == rootId || siblings.any { it.id == id } || !createdIds.add(id)) {
+                throw ProjectAccessException("文档提供程序返回了已存在的项目 $name")
+            }
+            created += CreatedDocument(parentId, id, name, ownerChanges, path, bytes)
+            identified(id)
+            val entry = child(parentId, name)
+            if (entry == null || entry.id != id || entry.directory != (mimeType == Document.MIME_TYPE_DIR)) {
+                throw ProjectAccessException("文档提供程序无法按原名称新建 $name")
+            }
+            return entry
+        }
+
+        fun rollback(error: Exception) {
+            val retained = mutableListOf<String>()
+            for (document in created.asReversed()) {
+                try {
+                    val entry = children(document.parentId, cancellable = false).firstOrNull { it.id == document.id }
+                    if (entry != null) {
+                        if (entry.directory && children(entry.id, cancellable = false).isNotEmpty()) {
+                            retained += document.name
+                            continue
+                        }
+                        if (!entry.directory && document.changes != null) {
+                            val current = readBytes(entry, requireNotNull(document.path), cancellable = false)
+                            if (current.isNotEmpty() && !current.contentEquals(document.bytes)) {
+                                retained += document.name
+                                continue
+                            }
+                        }
+                        delete(entry)
+                    }
+                    document.changes?.rolledBack(requireNotNull(document.path), document.id)
+                } catch (cleanupError: Exception) {
+                    error.addSuppressed(cleanupError)
+                    retained += document.name
+                }
+            }
+            if (retained.isNotEmpty()) {
+                throw ProjectAccessException("创建未完成，无法清理部分新建项：${retained.joinToString()}", error)
+            }
+        }
+    }
+
+    private data class CreatedDocument(
+        val parentId: String,
+        val id: String,
+        val name: String,
+        val changes: ProjectChangeJournal.Edit?,
+        val path: String?,
+        val bytes: ByteArray?,
+    )
+
+    private fun createDocument(parentId: String, name: String, mimeType: String): String {
+        val parent = findDocument(parentId) ?: throw ProjectAccessException("父目录已移动或删除")
+        if (!parent.directory || parent.flags and Document.FLAG_DIR_SUPPORTS_CREATE == 0) {
+            throw ProjectAccessException("无法在 ${parent.name} 创建 $name")
+        }
+        val created = DocumentsContract.createDocument(resolver, documentUri(parentId), mimeType, name)
+            ?: throw ProjectAccessException("无法创建 $name")
+        return DocumentsContract.getDocumentId(created)
+    }
+
+    private fun delete(entry: Entry) {
+        if (!DocumentsContract.deleteDocument(resolver, documentUri(entry.id))) {
+            throw ProjectAccessException("无法清理未完成写入的文件 ${entry.name}")
+        }
+    }
+
+    private fun walk(
+        path: String,
+        document: Entry,
+        visit: (String, Entry) -> Unit,
+    ) {
+        var visited = 0
+        val ancestors = mutableSetOf<String>()
+        fun walkEntry(relative: String, entry: Entry) {
+            require(++visited <= MAX_ENTRIES) { "所选范围超过 $MAX_ENTRIES 个目录及文件，请指定更小的路径" }
+            checkInterrupted()
+            if (relative.isNotEmpty()) {
+                requirePath(relative)
+            }
+            if (isProjectDir(relative) && !entry.directory) throw ProjectAccessException("$relative 应为目录")
+            if (isConfigFile(relative) && entry.directory) throw ProjectAccessException("$relative 应为文件")
+            visit(relative, entry)
+            if (!entry.directory) return
+            if (!ancestors.add(entry.id)) throw ProjectAccessException("项目目录包含循环引用 $relative")
+            val names = mutableSetOf<String>()
+            for (child in children(entry.id)) {
+                val childPath = if (relative.isEmpty()) child.name else "$relative/${child.name}"
+                if (!inProjectScope(childPath)) continue
+                require(validName(child.name)) { "项目中包含无效文件名" }
+                if (!names.add(child.name)) throw ProjectAccessException("目录存在重名项目 $childPath")
+                walkEntry(childPath, child)
+            }
+            ancestors.remove(entry.id)
+        }
+        walkEntry(path, document)
+    }
+
+    private fun children(id: String, cancellable: Boolean = true, bounded: Boolean = true): List<Entry> {
+        return scanChildren(id) { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    if (cancellable) checkInterrupted()
+                    if (bounded) require(size < MAX_ENTRIES) { "单个目录超过 $MAX_ENTRIES 个项目" }
+                    add(cursor.entry())
+                }
+            }
+        }
+    }
+
+    private inline fun <T> scanChildren(id: String, read: (Cursor) -> T): T =
+        query(DocumentsContract.buildChildDocumentsUriUsingTree(grantUri, id), read)
+
+    private fun findDocument(id: String): Entry? = query(documentUri(id)) { cursor ->
+        if (cursor.moveToFirst()) cursor.entry() else null
+    }
+
+    private fun documentUri(id: String): Uri = DocumentsContract.buildDocumentUriUsingTree(grantUri, id)
+
+    private inline fun <T> query(target: Uri, read: (Cursor) -> T): T =
+        (resolver.query(target, COLUMNS, null, null, null)
+            ?: throw ProjectAccessException("无法打开项目目录或文件，请检查其是否可用")).use { cursor ->
+            val result = read(cursor)
+            if (cursor.extras.getBoolean(DocumentsContract.EXTRA_LOADING)) {
+                throw ProjectAccessException("文档提供程序正在加载项目，请稍后重试")
+            }
+            result
+        }
+
+    private fun Cursor.entry() = Entry(
+        id = getString(0) ?: throw ProjectAccessException("文档提供程序返回无效的文件标识"),
+        name = getString(1) ?: throw ProjectAccessException("文档提供程序返回无效的文件名"),
+        directory = getString(2) == Document.MIME_TYPE_DIR,
+        flags = getInt(3),
+        size = if (isNull(4)) null else getLong(4).takeIf { it >= 0 },
+    )
+
+    private inline fun <T> access(
+        write: Boolean = false,
+        refreshModules: Boolean = true,
+        action: () -> T,
+    ): T = synchronized(projectLock) {
+        try {
+            checkInterrupted()
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0
+            if (appContext.checkUriPermission(grantUri, Process.myPid(), Process.myUid(), flags) != PackageManager.PERMISSION_GRANTED) {
+                throw ProjectAccessException("项目目录授权已失效或权限不足，请重新选择目录")
+            }
+            if (refreshModules) refreshProjectModules()
+            action()
+        } catch (error: SecurityException) {
+            throw ProjectAccessException("项目目录授权已失效或权限不足，请重新选择目录", error)
+        }
+    }
+
+    private fun refreshProjectModules() {
+        val settingsPath = "settings.gradle.kts"
+        val script = child(rootId, settingsPath)?.takeUnless { it.directory }?.let { readText(it, settingsPath) }
+        // Keep the app and the settings editable even when the user is repairing invalid Gradle syntax.
+        modules = if (script == null) setOf("app") else try { readGradleSettings(script).modules }
+        catch (_: IllegalArgumentException) { setOf("app") }
+        catch (_: IllegalStateException) { setOf("app") }
+    }
+
+    private fun hasWriteGrant(): Boolean = appContext.checkUriPermission(
+        grantUri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+    ) == PackageManager.PERMISSION_GRANTED
+
+    private data class Entry(val id: String, val name: String, val directory: Boolean, val flags: Int, val size: Long?)
+
+    private fun scopedPath(path: String): String {
+        val module = path.substringBefore('/')
+        if (module !in modules) return path
+        return "app" + path.removePrefix(module)
+    }
+
+    private fun isProjectDir(path: String) = scopedPath(path) in setOf("app", "app/src", "app/src/main", "app/src/test", "gradle")
+
+    private fun isConfigFile(path: String) = scopedPath(path).let { it in CONFIG_FILES || GRADLE_SCRIPT.matches(it) }
+
+    private fun inProjectScope(path: String) = isProjectDir(path) || isConfigFile(path) ||
+        scopedPath(path).let { it.startsWith("app/src/main/") || it.startsWith("app/src/test/") }
+
+    private fun isValidPath(path: String): Boolean {
+        val parts = path.split('/')
+        return path.length <= 1024 && parts.size <= 40 && parts.all(::validName)
+    }
+
+    private fun requirePath(path: String) {
+        require(isValidPath(path) && inProjectScope(path)) { "请使用已声明模块的 src/main、src/test 或工程 Gradle 配置路径" }
+    }
+
+    private fun requireFilePath(path: String) {
+        requirePath(path)
+        require(!isProjectDir(path)) { "$path 是目录" }
+        require(ProjectRepositoryContext.allowsDirectory(path)) { "此文件受保护，无法打开 $path" }
+    }
+
+
+    private companion object {
+        val projectLock = Any()
+        const val MAX_TEXT_BYTES = 1024L * 1024
+        const val MAX_SNAPSHOT_BYTES = 64L * 1024 * 1024
+        const val MAX_SNAPSHOT_FILE_BYTES = 16L * 1024 * 1024
+        const val MAX_ENTRIES = 4096
+        private val GRADLE_ARCHIVE_EXCLUDES = setOf(
+            ".git", ".gradle", ".kotlin", ".idea", ".ssh", ".aws", "build", "out", "node_modules",
+            "local.properties", "signing.properties", "keystore.properties", "secrets.properties",
+        )
+        val CONFIG_FILES = setOf("gradle.properties", "app/gradle.properties", "app/proguard-rules.pro", "gradle/libs.versions.toml")
+        val GRADLE_SCRIPT = Regex("(?:app/)?[^/]+\\.gradle\\.kts")
+        val COLUMNS = arrayOf(
+            Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE,
+            Document.COLUMN_FLAGS, Document.COLUMN_SIZE,
+        )
+
+        fun validName(name: String) = name.length in 1..255 && name != "." && name != ".." &&
+            name.none { it == '/' || it == '\\' || it == ':' || it.isISOControl() }
+
+        fun isText(text: String) = text.none { it.isISOControl() && it !in "\t\r\n\u000C" }
+
+        fun textBytes(text: String, path: String): ByteArray {
+            require(text.length <= MAX_TEXT_BYTES && isText(text) && Charsets.UTF_8.newEncoder().canEncode(text)) {
+                "$path 须为不超过 1 MiB 的 UTF-8 文本"
+            }
+            return text.toByteArray(Charsets.UTF_8).also {
+                require(it.size <= MAX_TEXT_BYTES) { "$path 超过 1 MiB" }
+            }
+        }
+
+        fun checkInterrupted() {
+            if (Thread.currentThread().isInterrupted) throw CancellationException("项目操作已取消")
+        }
+    }
+}

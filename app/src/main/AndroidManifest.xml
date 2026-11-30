@@ -1,0 +1,25 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <permission android:name="dev.aah.permission.BIND_GRADLE_BUILD" android:protectionLevel="signature"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <uses-permission android:name="dev.aah.gradleworker.permission.BUILD"/>
+    <queries><package android:name="dev.aah.gradleworker"/></queries>
+    <application android:allowBackup="false" android:label="AAH 编程助手"
+        android:icon="@mipmap/aah_launcher" android:roundIcon="@mipmap/aah_launcher"
+        android:usesCleartextTraffic="false" android:theme="@style/Theme.AahStudio.Launch">
+        <service android:name=".GradleBuildSessionService" android:exported="true"
+            android:permission="dev.aah.permission.BIND_GRADLE_BUILD"/>
+        <provider android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.project-apks" android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/project_apk_paths"/>
+        </provider>
+        <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

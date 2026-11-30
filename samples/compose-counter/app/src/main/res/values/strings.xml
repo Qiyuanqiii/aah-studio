@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">AAH Counter</string>
+    <string name="count_caption">Count: %1$d</string>
+</resources>

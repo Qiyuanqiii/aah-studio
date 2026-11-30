@@ -1,0 +1,4 @@
+<resources>
+    <string name="gui_verification_service_label">AAH 界面验收</string>
+    <string name="gui_verification_service_description">验收期间可读取所选构建产物的界面，按授权点击匹配的控件，并核对最终文字。可见控件信息会发送给所选模型。</string>
+</resources>

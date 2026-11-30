@@ -1,0 +1,11 @@
+<resources>
+    <color name="aah_studio_window_background">#F7F7FA</color>
+
+    <style name="Theme.AahStudio.Launch" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/aah_studio_window_background</item>
+        <item name="android:statusBarColor">@color/aah_studio_window_background</item>
+        <item name="android:navigationBarColor">@color/aah_studio_window_background</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

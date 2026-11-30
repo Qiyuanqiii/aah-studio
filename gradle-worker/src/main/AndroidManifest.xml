@@ -1,0 +1,25 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <permission android:name="dev.aah.gradleworker.permission.BUILD" android:protectionLevel="signature"/>
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="dev.aah.permission.BIND_GRADLE_BUILD"/>
+    <queries><package android:name="dev.aah"/></queries>
+
+    <application android:allowBackup="false" android:label="AAH Gradle 构建"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".SetupActivity" android:exported="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <activity android:name=".BuildActivity" android:exported="true"
+            android:permission="dev.aah.gradleworker.permission.BUILD"
+            android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden"/>
+        <provider android:name="androidx.core.content.FileProvider"
+            android:authorities="dev.aah.gradleworker.artifacts" android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/build_artifact_paths"/>
+        </provider>
+    </application>
+</manifest>

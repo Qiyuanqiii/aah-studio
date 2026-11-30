@@ -1,0 +1,96 @@
+{
+  "arm64-v8a": {
+    "aapt2": {
+      "filename": "pool/main/a/aapt2/aapt2_16.0.0.4-4_aarch64.deb",
+      "size": "964248",
+      "sha256": "1b3e4d716670d78fed4a66e04a1ba92827a36fe3000e9bef98208392f3100050"
+    },
+    "abseil-cpp": {
+      "filename": "pool/main/a/abseil-cpp/abseil-cpp_20260817.0_aarch64.deb",
+      "size": "1214712",
+      "sha256": "b698963bb7096494ad928ce89cd869a53e6adf0b05f5f407b40fda9c85c6e2b0"
+    },
+    "libprotobuf": {
+      "filename": "pool/main/libp/libprotobuf/libprotobuf_2:36.2-1_aarch64.deb",
+      "size": "1433000",
+      "sha256": "daa3b9169e094644ba95c35d40a5cc283473144decc7dae8396c49cc51440815"
+    },
+    "fmt": {
+      "filename": "pool/main/f/fmt/fmt_1:12.2.1_aarch64.deb",
+      "size": "183684",
+      "sha256": "562111c110ef5b8ebdfd0688c8d63c890aa255e0091567d2fabbe86f49a0b537"
+    },
+    "libc++": {
+      "filename": "pool/main/libc/libc++/libc++_30_aarch64.deb",
+      "size": "341604",
+      "sha256": "53d0b84a7ba7459024257cb94d5b136fe13ef858567f65a8064b35950799f2ca"
+    },
+    "libexpat": {
+      "filename": "pool/main/libe/libexpat/libexpat_2.11.0_aarch64.deb",
+      "size": "106144",
+      "sha256": "ac744cb7cd047997da4410ca11d356ca9c952aa474b14a0032414d5677e0fbf1"
+    },
+    "libpng": {
+      "filename": "pool/main/libp/libpng/libpng_1.6.59_aarch64.deb",
+      "size": "195892",
+      "sha256": "32d61f0b1a60cf7283aa3a80e288737493df2c6b84c8c749606b77c94a10f2b2"
+    },
+    "libzopfli": {
+      "filename": "pool/main/libz/libzopfli/libzopfli_1.0.3-5_aarch64.deb",
+      "size": "119064",
+      "sha256": "95cd7cb2209fbafb25825f5fcd4f86f021512175608e038b1c3d8d3fa0a4fe40"
+    },
+    "zlib": {
+      "filename": "pool/main/z/zlib/zlib_1.4_aarch64.deb",
+      "size": "63780",
+      "sha256": "e3027565ae50bcd8ba5113c988b589754ae192c9cc3e6afbe3e4ed7c06b2598e"
+    }
+  },
+  "x86_64": {
+    "aapt2": {
+      "filename": "pool/main/a/aapt2/aapt2_16.0.0.4-4_x86_64.deb",
+      "size": "1091640",
+      "sha256": "427d90195bccd27de6094aacc3804a44086a890c8686867389b6a0252fa6a658"
+    },
+    "abseil-cpp": {
+      "filename": "pool/main/a/abseil-cpp/abseil-cpp_20260817.0_x86_64.deb",
+      "size": "1279364",
+      "sha256": "cdd59794ae695e8dbade2d718bf781bc95b1ef01ee159e7617e90d9bca1b2da5"
+    },
+    "libprotobuf": {
+      "filename": "pool/main/libp/libprotobuf/libprotobuf_2:36.2-1_x86_64.deb",
+      "size": "1543332",
+      "sha256": "d661707eeedbfa5ac16f37c36e79ffa17f8d9c7362ea7fba6a682fe86765f14e"
+    },
+    "fmt": {
+      "filename": "pool/main/f/fmt/fmt_1:12.2.1_x86_64.deb",
+      "size": "189004",
+      "sha256": "e75b253085e16818082ddaa019ea58482503d039686968826a129a2345ea034d"
+    },
+    "libc++": {
+      "filename": "pool/main/libc/libc++/libc++_30_x86_64.deb",
+      "size": "367792",
+      "sha256": "c9bcd9a8067a19c9c0e4893a72d314a2e37d6b67ce8dd05c67b9bbacad044b4f"
+    },
+    "libexpat": {
+      "filename": "pool/main/libe/libexpat/libexpat_2.11.0_x86_64.deb",
+      "size": "113088",
+      "sha256": "0e703576d59ac8bd4d3592786ac7932338fea8bdce032d052bf0edbc6dce8675"
+    },
+    "libpng": {
+      "filename": "pool/main/libp/libpng/libpng_1.6.59_x86_64.deb",
+      "size": "199204",
+      "sha256": "b5bbc3c552255d072ac5e53ec7641128f373d09e404abd01a8285b1a4a7f324c"
+    },
+    "libzopfli": {
+      "filename": "pool/main/libz/libzopfli/libzopfli_1.0.3-5_x86_64.deb",
+      "size": "136852",
+      "sha256": "d1fab66ab892e8bbf864014829bd6002ba0541c5bf58bb2137ca8d4cfab9dc01"
+    },
+    "zlib": {
+      "filename": "pool/main/z/zlib/zlib_1.4_x86_64.deb",
+      "size": "74188",
+      "sha256": "55ab8f16e492d6ed03c2e2bf701af52cf54a313442dd7adedd3d6f3e3eba2e4f"
+    }
+  }
+}

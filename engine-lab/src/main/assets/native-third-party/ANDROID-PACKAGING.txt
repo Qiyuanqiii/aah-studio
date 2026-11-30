@@ -1,0 +1,7 @@
+This app packages Codex 0.172.0 and OpenSSL 3.6.5 from the Termux repository.
+It renames the files for APK packaging, updates the OpenSSL dependency and SONAME
+strings to match, and changes the runtime library search path to $ORIGIN.
+
+Codex: https://github.com/openai/codex/tree/rust-v0.172.0
+OpenSSL: https://github.com/openssl/openssl/tree/openssl-3.6.5
+Termux packaging: https://github.com/termux/termux-packages

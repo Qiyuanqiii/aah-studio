@@ -1,0 +1,87 @@
+package dev.aah.lab
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.io.IOException
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import org.json.JSONObject
+
+class ModelVault(context: Context) {
+    private val storage = context.applicationContext
+        .getSharedPreferences("encrypted_model_settings", Context.MODE_PRIVATE)
+
+    fun load(): ProviderSettings? = synchronized(lock) {
+        try {
+            val value = storage.getString(entry, null) ?: return@synchronized null
+            val bytes = Base64.decode(value, Base64.NO_WRAP)
+            require(bytes.size > ivSize + tagBits / 8)
+            val key = checkNotNull(readKey())
+            val cipher = Cipher.getInstance(transformation).apply {
+                init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(tagBits, bytes, 0, ivSize))
+            }
+            val data = cipher.doFinal(bytes, ivSize, bytes.size - ivSize)
+            try {
+                val json = JSONObject(data.toString(Charsets.UTF_8))
+                ProviderSettings(json.getString("base"), json.getString("model"), json.getString("key"))
+            } finally {
+                data.fill(0)
+            }
+        } catch (_: Exception) {
+            throw IOException("无法读取加密模型配置，请重新保存设置")
+        }
+    }
+
+    fun save(settings: ProviderSettings) {
+        synchronized(lock) {
+            try {
+                val key = readKey() ?: generateKey()
+                val cipher = Cipher.getInstance(transformation).apply { init(Cipher.ENCRYPT_MODE, key) }
+                val data = JSONObject().apply {
+                    put("base", settings.base)
+                    put("model", settings.model)
+                    put("key", settings.key)
+                }.toString().toByteArray(Charsets.UTF_8)
+                val encrypted = try {
+                    cipher.doFinal(data)
+                } finally {
+                    data.fill(0)
+                }
+                check(cipher.iv.size == ivSize)
+                val value = Base64.encodeToString(cipher.iv + encrypted, Base64.NO_WRAP)
+                check(storage.edit().putString(entry, value).commit())
+            } catch (_: Exception) {
+                throw IOException("无法保存加密模型配置")
+            }
+        }
+    }
+
+    private fun readKey(): SecretKey? = KeyStore.getInstance(provider).run {
+        load(null)
+        getKey(alias, null) as SecretKey?
+    }
+
+    private fun generateKey(): SecretKey = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, provider).run {
+        init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build())
+        generateKey()
+    }
+
+    private companion object {
+        val lock = Any()
+        const val provider = "AndroidKeyStore"
+        const val alias = "dev.aah.model_settings.v1"
+        const val entry = "settings_v1"
+        const val transformation = "AES/GCM/NoPadding"
+        const val ivSize = 12
+        const val tagBits = 128
+    }
+}

@@ -1,0 +1,99 @@
+package dev.aah.lab
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ProjectRepositoryContextTest {
+    @Test fun repositoryFilesAreReadableAndSearchable() {
+        val paths = listOf(
+            "README", "README.md", "AGENTS.md", "gradlew", "gradlew.bat", "gradle/wrapper/gradle-wrapper.properties",
+            ".github/workflows/build_test.yaml", ".github/ci-gradle.properties", ".github/actions/setup/action.yml",
+            ".github/scripts/validate.sh", "scripts/build.ps1", "ci/check.py", "tools/verify.sh", ".gitignore",
+            "docs/architecture/overview.md", "lib/src/feature.rs", "app/src/main/cpp/engine.cc",
+            "build-logic/src/main/kotlin/CMakeLists.txt", "nested/build.gradle", "data/catalog.custom",
+        )
+        for (path in paths) {
+            assertTrue(path, ProjectRepositoryContext.allowsFile(path))
+        }
+        assertTrue(ProjectRepositoryContext.allowsFile("gradle/libs.versions.toml"))
+    }
+
+    @Test fun listsRepositoryContextWithoutTraversingLocalOrGeneratedDirectories() {
+        for (path in listOf(".github", ".github/workflows", "gradle/wrapper", "scripts", "docs", "libs/module/src")) {
+            assertTrue(path, ProjectRepositoryContext.allowsDirectory(path))
+        }
+        for (path in listOf(".git", ".gradle", "build", "scripts/node_modules", "tools/generated", ".github/.git", "ci/secrets")) {
+            assertFalse(path, ProjectRepositoryContext.allowsDirectory(path))
+        }
+        for (path in listOf(
+            "local.properties", "gradle/wrapper/gradle-wrapper.jar", ".github/.env", ".github/credentials.yml",
+            "ci/secrets/config.yml", "scripts/deploy.jks", "tools/build/generated.sh", "tools/../README.md",
+            "app/src/main/.git/config", "app/src/main/assets/.env.test", "app/src/main/creds/service-account.json",
+        )) {
+            assertFalse(path, ProjectRepositoryContext.allowsFile(path))
+        }
+    }
+
+    @Test fun largeSingleLineCanBeReadToTheEndWithoutLosingCharacters() {
+        val first = "a".repeat(12_000) + "𐐷" + "b".repeat(1_100_000)
+        val text = "$first\r\n第二行\r第三行\n"
+        val bytes = text.toByteArray()
+        val page = ProjectTextReader(bytes.inputStream()).use {
+            it.readPage(ProjectTextPosition(), 12_001, 100)
+        }
+        assertEquals("a".repeat(12_000) + "𐐷", page.content)
+        assertEquals(ProjectTextPosition(1, 12_003), page.next)
+        val tailPage = ProjectTextReader(bytes.inputStream()).use {
+            it.readPage(ProjectTextPosition(1, first.length - 1), 100, 10)
+        }
+        assertEquals("bb\r\n第二行\r第三行\n", tailPage.content)
+        assertNull(tailPage.next)
+    }
+
+    @Test fun searchResumesAcrossAnUnmatchedMegabyteAndFindsTheSplitMatch() {
+        val path = "docs/测试/file.data"
+        val text = "x".repeat(999_997) + "needle" + "x".repeat(600_000) + "\nneedle\n"
+        val bytes = text.toByteArray()
+        val first = ProjectTextSearch("needle")
+        val cursor = ProjectTextReader(bytes.inputStream()).use {
+            requireNotNull(first.scan(path, it, null))
+        }
+        assertTrue(first.matches.isEmpty())
+        assertEquals(cursor, ProjectSearchCursor.decode(cursor.encode()))
+        val second = ProjectTextSearch("needle")
+        assertNull(ProjectTextReader(bytes.inputStream()).use { second.scan(path, it, cursor) })
+        assertEquals(listOf(1, 2), second.matches.map(ProjectTextMatch::line))
+        assertTrue(second.matches.all { it.path == path && "needle" in it.preview })
+    }
+
+    @Test fun searchSkipsBinaryAndContinuesOnTheNextMatchingLine() {
+        val search = ProjectTextSearch("repeat")
+        val text = "repeat\n".repeat(30)
+        val bytes = text.toByteArray()
+        ProjectTextReader("repeat\u0000invalid".byteInputStream()).use {
+            assertNull(search.scan("unfamiliar.bin", it, null))
+        }
+        ProjectTextReader(byteArrayOf(0xc3.toByte(), 0x28).inputStream()).use {
+            assertNull(search.scan("invalid-encoding", it, null))
+        }
+        assertTrue(search.matches.isEmpty())
+        val cursor = ProjectTextReader(bytes.inputStream()).use { requireNotNull(search.scan("normal.txt", it, null)) }
+        assertEquals((1..24).toList(), search.matches.map(ProjectTextMatch::line))
+        val continued = ProjectTextSearch("repeat")
+        assertNull(ProjectTextReader(bytes.inputStream()).use { continued.scan("normal.txt", it, cursor) })
+        assertEquals((25..30).toList(), continued.matches.map(ProjectTextMatch::line))
+    }
+
+    @Test fun searchReportsALongMatchingLineOnlyOnceAcrossPages() {
+        val bytes = ("needle" + "x".repeat(1_100_000) + "needle\nneedle\n").toByteArray()
+        val first = ProjectTextSearch("needle")
+        val cursor = ProjectTextReader(bytes.inputStream()).use { requireNotNull(first.scan("notes", it, null)) }
+        assertEquals(listOf(1), first.matches.map(ProjectTextMatch::line))
+        val second = ProjectTextSearch("needle")
+        assertNull(ProjectTextReader(bytes.inputStream()).use { second.scan("notes", it, cursor) })
+        assertEquals(listOf(2), second.matches.map(ProjectTextMatch::line))
+    }
+}

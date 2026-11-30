@@ -1,0 +1,13 @@
+{
+  "name": "aah-project-shell-bundle",
+  "private": true,
+  "scripts": {
+    "build": "esbuild runtime-entry.js --bundle --platform=browser --target=es2024 --format=iife --minify --legal-comments=eof --alias:node:zlib=./disabled-zlib.js --outfile=../../src/main/assets/project-shell/runtime.js"
+  },
+  "dependencies": {
+    "just-bash": "3.6.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.7"
+  }
+}

@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity android:name="dev.aah.ExternalDataFixtureActivity" android:exported="true"
+            android:label="AAH external data fixture" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity android:name="dev.aah.SqliteFixtureActivity" android:exported="true"
+            android:label="AAH SQLite fixture" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+    </application>
+</manifest>
