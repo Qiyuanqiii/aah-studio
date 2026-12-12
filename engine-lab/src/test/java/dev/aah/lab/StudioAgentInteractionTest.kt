@@ -1,0 +1,164 @@
+package dev.aah.lab
+
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class StudioAgentInteractionTest {
+    @get:Rule val files = TemporaryFolder()
+
+    private val scope = StudioTaskScope(TaskMode.PROJECT, "content://test/tree/test", "https://test.invalid/responses", "test")
+    private val controller = StudioAgentInteractionController()
+
+    @Test fun pausesForAChoiceAndSavesTheActualAnswer(): Unit = runBlocking {
+        val execution = execution()
+        execution.beforeTool(STUDIO_ASK_USER_QUESTION)
+        val call = async(start = CoroutineStart.UNDISPATCHED) {
+            tool(execution, STUDIO_ASK_USER_QUESTION).execute(args("""{
+                "question":"Which branch?",
+                "choices":[{"label":"main"},{"label":"release","description":"The maintenance branch"}]
+            }"""))
+        }
+        try {
+            val question = controller.pending.value as StudioAgentQuestion
+            assertFalse(call.isCompleted)
+            assertEquals(question, store().load()?.agentProgress?.question)
+            assertFalse(requireNotNull(store().load()).canRestart(scope))
+            assertFalse(controller.answerQuestion("expired", 0, ""))
+            assertFalse(controller.answerQuestion(question.id, 2, ""))
+            assertTrue(controller.answerQuestion(question.id, 1, ""))
+            assertFalse(controller.answerQuestion(question.id, 0, ""))
+            assertEquals(JsonPrimitive("release"), args(call.await()).getValue("answer").jsonObject["text"])
+            assertEquals(StudioAgentAnswer("release", 1), store().load()?.agentProgress?.question?.answer)
+            assertNull(controller.pending.value)
+        } finally {
+            call.cancelAndJoin()
+        }
+    }
+
+    @Test fun cancelsAnUnansweredPromptAndAcceptsFreeTextInAnotherTask(): Unit = runBlocking {
+        val execution = execution()
+        val ask = tool(execution, STUDIO_ASK_USER_QUESTION)
+        val call = async(start = CoroutineStart.UNDISPATCHED) {
+            ask.execute(args("""{"question":"What is the expected output?","choices":[]}"""))
+        }
+        val unanswered = controller.pending.value as StudioAgentQuestion
+        call.cancelAndJoin()
+        execution.finish(StudioTaskStatus.CANCELLED)
+        assertNull(controller.pending.value)
+        assertNull(store().load()?.agentProgress?.question?.answer)
+        assertFalse(controller.answerQuestion(unanswered.id, null, "late answer"))
+
+        val next = StudioTaskExecution(store(), execution.record.forNext("Continue", scope, false)).apply { start() }
+        val nextCall = async(start = CoroutineStart.UNDISPATCHED) {
+            tool(next, STUDIO_ASK_USER_QUESTION).execute(args("""{"question":"What is the expected output?","choices":[]}"""))
+        }
+        try {
+            val question = controller.pending.value as StudioAgentQuestion
+            assertNotEquals(unanswered.id, question.id)
+            assertFalse(controller.answerQuestion(question.id, null, "  "))
+            assertTrue(controller.answerQuestion(question.id, null, "Line one\nLine two"))
+            assertEquals(JsonPrimitive("Line one\nLine two"), args(nextCall.await()).getValue("answer").jsonObject["text"])
+            assertEquals(StudioAgentAnswer("Line one\nLine two"), store().load()?.agentProgress?.question?.answer)
+        } finally {
+            nextCall.cancelAndJoin()
+        }
+    }
+
+    @Test fun planWaitsForApprovalAndRevisedPlanCanBeRejected(): Unit = runBlocking {
+        val execution = execution()
+        execution.beforeTool(STUDIO_REQUEST_PLAN_REVIEW)
+        val review = tool(execution, STUDIO_REQUEST_PLAN_REVIEW)
+        val call = async(start = CoroutineStart.UNDISPATCHED) {
+            review.execute(args("""{"summary":"Fix the counter","steps":["Reproduce the result","Update the counter","Run focused tests"]}"""))
+        }
+        val approved = try {
+            val plan = controller.pending.value as StudioAgentPlan
+            assertFalse(call.isCompleted)
+            assertEquals(StudioAgentPlanReview.PENDING, store().load()?.agentProgress?.plan?.review)
+            assertThrows(ToolApprovalDenied::class.java) { execution.beforeTool("write_file") }
+            assertTrue(controller.reviewPlan(plan.id, approved = true))
+            assertEquals(JsonPrimitive("approved"), args(call.await())["status"])
+            val stored = requireNotNull(store().load())
+            assertEquals(StudioAgentPlanReview.APPROVED, stored.agentProgress.plan?.review)
+            assertFalse(stored.canRestart(scope))
+            assertNull(stored.sideEffect)
+            execution.beforeTool("write_file")
+            plan
+        } finally {
+            call.cancelAndJoin()
+        }
+
+        val revision = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { review.execute(args("""{"summary":"Replace the counter","steps":["Write a replacement"]}""")) }
+        }
+        try {
+            val current = controller.pending.value as StudioAgentPlan
+            assertFalse(controller.reviewPlan(approved.id, approved = true))
+            assertTrue(controller.reviewPlan(current.id, approved = false))
+            assertTrue(revision.await().exceptionOrNull() is ToolApprovalDenied)
+            assertEquals(StudioAgentPlanReview.REJECTED, store().load()?.agentProgress?.plan?.review)
+            assertThrows(ToolApprovalDenied::class.java) { execution.beforeTool("write_file") }
+        } finally {
+            revision.cancelAndJoin()
+        }
+    }
+
+    @Test fun preservesProgressAndDeliveryWithinTheScopeAndConversation(): Unit = runBlocking {
+        val execution = execution()
+        execution.beforeTool(STUDIO_UPDATE_TASK_PROGRESS)
+        tool(execution, STUDIO_UPDATE_TASK_PROGRESS).execute(args("""{
+            "goal":"Fix a counter bug","todos":[{"text":"Reproduce failure","status":"completed"},
+            {"text":"Update counter","status":"in_progress"}]
+        }"""))
+        assertTrue(requireNotNull(store().load()).canRestart(scope))
+        val progress = args(tool(execution, STUDIO_READ_TASK_PROGRESS).execute(buildJsonObject {})).getValue("progress").jsonObject
+        assertEquals(JsonPrimitive("Fix a counter bug"), progress["goal"])
+        assertEquals(listOf(StudioAgentTodoStatus.COMPLETED, StudioAgentTodoStatus.IN_PROGRESS),
+            store().load()?.agentProgress?.todos?.map { it.status })
+
+        execution.beforeTool("present")
+        val delivery = buildJsonObject { put("verified", "testCounter") }
+        execution.recordDelivery(delivery)
+        assertThrows(IllegalArgumentException::class.java) {
+            execution.recordDelivery(buildJsonObject { put("large", "验".repeat(3_000)) })
+        }
+        assertEquals(delivery, execution.records.value.delivery)
+        execution.complete("Counter fixed", scope)
+
+        val saved = requireNotNull(store().load())
+        val followUp = saved.forNext("Verify again", scope, false)
+        assertEquals(saved.agentProgress, followUp.agentProgress)
+        assertEquals(delivery, followUp.delivery)
+        val fresh = saved.forNext("Another task", scope, true)
+        assertTrue(fresh.agentProgress.isEmpty)
+        assertNull(fresh.delivery)
+        val other = saved.forNext("Another project", scope.copy(target = "content://other"), false)
+        assertTrue(other.agentProgress.isEmpty)
+        assertNull(other.delivery)
+    }
+
+    private fun args(value: String): JsonObject = Json.parseToJsonElement(value).jsonObject
+
+    private fun tool(execution: StudioTaskExecution, name: String) = controller.tools(execution).single { it.name == name }
+
+    private fun execution() = StudioTaskExecution(store(), StudioTaskRecord(scope, "Fix the counter")).apply { start() }
+
+    private fun store() = StudioTaskStore(files.root.resolve("studio-task.json"))
+}

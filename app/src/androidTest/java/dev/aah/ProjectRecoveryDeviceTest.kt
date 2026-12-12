@@ -28,6 +28,17 @@ import org.junit.runner.RunWith
 /** Real Rust process, SAF project edits, and on-device build. Only the Responses endpoint is scripted. */
 @RunWith(AndroidJUnit4::class)
 class ProjectRecoveryDeviceTest {
+    @Test fun upgradesLegacyApkOnceWithoutInferringSourceOrTestHistory() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("projectRecovery") == "true")
+        ProjectRecoveryFixture.open().use { fixture ->
+            runBlocking {
+                fixture.tools.replaceInFile(RECOVERY_COUNTER_PATH, RECOVERY_BEFORE, RECOVERY_AFTER)
+                fixture.tools.buildApk()
+            }
+            fixture.verifyLegacyArchive()
+        }
+    }
+
     @Test fun retriesOne502WithoutRepeatingTheSavedEdit() = checkRecovery(Scenario.SINGLE_502)
 
     @Test fun continuesAfterExhaustedRetriesAndBuildsASignedApk() = checkRecovery(Scenario.RECOVER_NEXT_TURN)

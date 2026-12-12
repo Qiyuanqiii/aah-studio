@@ -1,0 +1,273 @@
+package dev.aah.lab
+
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.*
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.zip.ZipFile
+import kotlinx.serialization.json.*
+
+internal data class StudioVersion(
+    val id: String,
+    val project: String,
+    val name: String,
+    val change: String,
+    val session: String,
+    val date: Long,
+    val previous: String,
+    val summary: String,
+    val files: Map<String, String>,
+    val sizes: Map<String, String>,
+    val source: Map<String, String>,
+    val omitted: String,
+    val packageName: String,
+    val certificate: String,
+    val tests: String,
+    val buildFile: String,
+    val evidence: Map<String, String> = emptyMap(),
+) {
+
+    val size get() = sizes.values.sumOf { it.toLong() }
+    val restorable get() = source.isNotEmpty() && omitted.isEmpty()
+    val apkPath get() = files.keys.firstOrNull { packageName.isNotBlank() && it.endsWith(".apk") }
+    val fingerprint get() = sourceFingerprint(source)
+    fun difference(other: StudioVersion): List<String> = (source.keys + other.source.keys).sorted().mapNotNull {
+        when {
+            it !in source -> "−  $it"
+            it !in other.source -> "+  $it"
+            source[it] != other.source[it] -> "修改  $it"
+            else -> null
+        }
+    }
+
+    fun json() = buildJsonObject {
+        put("id", id)
+        put("project", project)
+        put("name", name)
+        put("change", change)
+        put("session", session)
+        put("date", date)
+        put("previous", previous)
+        put("summary", summary)
+        put("files", JsonObject(files.mapValues { JsonPrimitive(it.value) }))
+        put("sizes", JsonObject(sizes.mapValues { JsonPrimitive(it.value) }))
+        put("source", JsonObject(source.mapValues { JsonPrimitive(it.value) }))
+        put("omitted", omitted)
+        put("packageName", packageName)
+        put("certificate", certificate)
+        put("tests", tests)
+        put("buildFile", buildFile)
+        put("evidence", JsonObject(evidence.mapValues { JsonPrimitive(it.value) }))
+    }
+
+    companion object {
+        fun read(value: JsonObject) = StudioVersion(
+            id = value.getValue("id").jsonPrimitive.content,
+            project = value.getValue("project").jsonPrimitive.content,
+            name = value.getValue("name").jsonPrimitive.content,
+            change = value.getValue("change").jsonPrimitive.content,
+            session = value.getValue("session").jsonPrimitive.content,
+            date = value.getValue("date").jsonPrimitive.long,
+            previous = value.getValue("previous").jsonPrimitive.content,
+            summary = value.getValue("summary").jsonPrimitive.content,
+            files = value.getValue("files").jsonObject.mapValues { it.value.jsonPrimitive.content },
+            sizes = value.getValue("sizes").jsonObject.mapValues { it.value.jsonPrimitive.content },
+            source = value.getValue("source").jsonObject.mapValues { it.value.jsonPrimitive.content },
+            omitted = value.getValue("omitted").jsonPrimitive.content,
+            packageName = value.getValue("packageName").jsonPrimitive.content,
+            certificate = value.getValue("certificate").jsonPrimitive.content,
+            tests = value.getValue("tests").jsonPrimitive.content,
+            buildFile = value.getValue("buildFile").jsonPrimitive.content,
+            evidence = value.getValue("evidence").jsonObject.mapValues { it.value.jsonPrimitive.content },
+        )
+    }
+}
+
+internal fun sourceFingerprint(source: Map<String, String>) = studioDigest(
+    source.toSortedMap().entries.joinToString("\n") { "${it.key} ${it.value}" })
+
+internal fun InputStream.studioHash(): String = use {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(64 * 1024)
+    while (true) {
+        val n = read(buffer)
+        if (n < 0) break
+        digest.update(buffer, 0, n)
+    }
+    digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+private val sensitive = Regex("""(?i)(-----BEGIN [A-Z ]*PRIVATE KEY|bearer\s+\S+|sk-[a-z0-9_-]{12,}|(?:api[_-]?key|password|secret|token)\s*[:=]\s*["']?[\w\-./+]{6,})""")
+internal fun archiveTextSafe(text: String, credentials: List<String>) =
+    '\u0000' !in text && !sensitive.containsMatchIn(text) && credentials.none { it.isNotEmpty() && it in text }
+
+internal class SourceInput(val text: Map<String, String>, val omitted: List<String> = emptyList()) {
+    val stamps by lazy { text.mapValues { studioDigest(it.value) } }
+    val fingerprint get() = sourceFingerprint(stamps)
+
+    companion object {
+        fun read(root: File, credentials: List<String>): SourceInput {
+            val files = linkedMapOf<String, String>()
+            val omitted = mutableListOf<String>()
+            var size = 0L
+            fun add(path: String, length: Long, open: () -> InputStream) {
+                if (!ProjectRepositoryContext.allowsFile(path) || length !in 0..1048576L || size + length > 12L * 1024 * 1024) {
+                    omitted += path
+                    return
+                }
+                val bytes = open().use { it.readBytes() }
+                val text = bytes.toString(Charsets.UTF_8)
+                if (bytes.size.toLong() != length || !text.toByteArray().contentEquals(bytes) || !archiveTextSafe(text, credentials))
+                    omitted += path
+                else {
+                    files[path] = text
+                    size += length
+                }
+            }
+            if (root.isDirectory) root.walkTopDown().filter(File::isFile).forEach {
+                add(it.relativeTo(root).invariantSeparatorsPath, it.length(), it::inputStream)
+            } else ZipFile(root).use { zip ->
+                for (entry in zip.entries()) if (!entry.isDirectory) add(entry.name, entry.size) { zip.getInputStream(entry) }
+            }
+            return SourceInput(files, omitted)
+        }
+    }
+}
+
+/** Private version directory is the commit unit. Readers never enumerate staging directories. */
+internal class StudioLibrary(private val root: File) {
+    private fun folder(id: String): File {
+        require(UUID.fromString(id).toString() == id)
+        return root.resolve(id)
+    }
+    fun list(): List<StudioVersion> = synchronized(lock) {
+        if (!root.exists()) return@synchronized emptyList()
+        checkNotNull(root.listFiles()) { "无法读取作品库" }.filter { it.isDirectory && !it.name.startsWith('.') }
+            .map { dir ->
+                val version = StudioVersion.read(Json.parseToJsonElement(dir.resolve("version.json").readText()).jsonObject)
+                check(version.id == dir.name)
+                version
+            }.sortedByDescending { it.date }
+    }
+
+    fun save(project: String, name: String, record: StudioTaskRecord?, source: SourceInput?,
+        outputs: Map<String, File> = emptyMap(), texts: Map<String, String> = emptyMap(),
+        packageName: String = "", certificate: String = "", tests: String = "", summary: String = "",
+        expectedApk: String? = null, credentials: List<String> = emptyList()): StudioVersion = synchronized(lock) {
+        require(project.isNotBlank() && outputs.keys.intersect(texts.keys).isEmpty())
+        val id = UUID.randomUUID().toString()
+        val tmp = root.resolve(".$id")
+        check(tmp.mkdirs()) { "无法创建版本目录，请检查可用空间" }
+        try {
+            val hashes = mutableMapOf<String, String>()
+            val sizes = mutableMapOf<String, String>()
+            fun persist(group: String, path: String, expected: String, input: () -> InputStream) {
+                check(ProjectRepositoryContext.allowsDirectory(path))
+                val dest = tmp.resolve(group).resolve(studioDigest(path) + if (path.endsWith(".apk")) ".apk" else "")
+                dest.parentFile!!.mkdirs()
+                FileOutputStream(dest).use { out ->
+                    input().use { it.copyTo(out) }
+                    out.fd.sync()
+                }
+                check(dest.inputStream().studioHash() == expected) { "归档校验失败 · $path" }
+                sizes["$group/$path"] = dest.length().toString()
+                if (group == "files") hashes[path] = expected
+            }
+            source?.text?.forEach { (path, text) ->
+                check(archiveTextSafe(text, credentials)) { "文件含有凭据 · $path" }
+                persist("source", path, studioDigest(text), { text.byteInputStream() })
+            }
+            texts.forEach { (path, text) ->
+                check(ProjectRepositoryContext.allowsFile(path) && archiveTextSafe(text, credentials)) { "无法交付受保护文件 · $path" }
+                persist("files", path, studioDigest(text), { text.byteInputStream() })
+            }
+            outputs.forEach { (path, file) ->
+                require(path.endsWith(".apk") && !expectedApk.isNullOrEmpty() && packageName.isNotBlank())
+                persist("files", path, expectedApk, file::inputStream)
+            }
+            val previous = list().firstOrNull { it.project == project }
+            val version = StudioVersion(id, project, name, record?.changeId.orEmpty(), record?.sessionId.orEmpty(),
+                System.currentTimeMillis(), previous?.id.orEmpty(), redactTaskText(summary).take(180), hashes, sizes,
+                source?.stamps.orEmpty(), source?.omitted?.joinToString("、")?.take(800) ?: "没有对应的源码快照",
+                packageName, certificate, redactTaskText(tests).take(1600), outputs.values.firstOrNull()?.name.orEmpty())
+            writeIndex(tmp, version)
+            Files.move(tmp.toPath(), folder(id).toPath(), ATOMIC_MOVE)
+            version
+        } finally { if (tmp.exists()) tmp.deleteRecursively() }
+    }
+
+    private fun writeIndex(dir: File, version: StudioVersion) {
+        val next = dir.resolve("version.tmp")
+        FileOutputStream(next).use { out ->
+            out.write(version.json().toString().toByteArray())
+            out.fd.sync()
+        }
+        Files.move(next.toPath(), dir.resolve("version.json").toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+    }
+
+    fun evidence(change: String, file: String, key: String, receipt: String) = synchronized(lock) {
+        val version = list().firstOrNull { it.change == change && it.buildFile == file } ?: return@synchronized
+        writeIndex(folder(version.id), version.copy(evidence = version.evidence + (key to redactTaskText(receipt).take(6000))))
+    }
+
+    fun file(version: StudioVersion, path: String, source: Boolean = false): File {
+        val expected = (if (source) version.source else version.files).getValue(path)
+        val group = if (source) "source" else "files"
+        val file = folder(version.id).resolve(group).resolve(studioDigest(path) + if (path.endsWith(".apk")) ".apk" else "")
+        check(file.isFile && file.inputStream().studioHash() == expected) { "版本文件缺失或校验失败 · $path" }
+        return file
+    }
+
+    fun screenshot(change: String, buildFile: String, bytes: ByteArray) = synchronized(lock) {
+        val v = list().first { it.change == change && it.buildFile == buildFile }
+        val hash = bytes.inputStream().studioHash()
+        val dir = folder(v.id)
+        val image = dir.resolve("$hash.jpg")
+        FileOutputStream(image).use { it.write(bytes); it.fd.sync() }
+        check(image.inputStream().studioHash() == hash)
+        writeIndex(dir, v.copy(evidence = v.evidence + ("window" to hash),
+            sizes = v.sizes + ("window" to bytes.size.toString())))
+        v.evidence["window"]?.takeIf { it != hash && it.matches(Regex("[0-9a-f]{64}")) }?.let { dir.resolve("$it.jpg").delete() }
+    }
+
+    fun screenshotFile(v: StudioVersion): File {
+        val hash = v.evidence.getValue("window")
+        check(hash.matches(Regex("[0-9a-f]{64}")))
+        return folder(v.id).resolve("$hash.jpg").also { check(it.inputStream().studioHash() == hash) }
+    }
+
+    fun sources(version: StudioVersion): Map<String, String> {
+        check(version.restorable) { "没有完整的源码快照" }
+        return version.source.keys.associateWith { file(version, it, true).readText() }
+    }
+
+    fun remove(version: StudioVersion) = synchronized(lock) {
+        val dir = folder(version.id)
+        val trash = root.resolve(".deleted-${version.id}")
+        Files.move(dir.toPath(), trash.toPath(), ATOMIC_MOVE)
+        check(trash.deleteRecursively()) { "部分文件未能回收" }
+    }
+    private companion object { val lock = Any() }
+}
+
+internal fun versionConflicts(expected: Map<String, String>, current: Map<String, String>) =
+    (expected.keys + current.keys).filter { expected[it] != current[it] }.sorted()
+
+/** The preview is an isolated WebView image. Reject malformed XML and document type declarations before publishing. */
+internal fun checkSvgDocument(text: String) {
+    require(!text.contains("<!DOCTYPE", ignoreCase = true)) { "SVG 不允许外部声明" }
+    var root = false
+    val parser = javax.xml.parsers.SAXParserFactory.newInstance().apply { isNamespaceAware = true }.newSAXParser()
+    parser.parse(org.xml.sax.InputSource(text.reader()), object : org.xml.sax.helpers.DefaultHandler() {
+        override fun startElement(uri: String, localName: String, qName: String, attributes: org.xml.sax.Attributes) {
+            if (!root) {
+                require(localName == "svg" && uri == "http://www.w3.org/2000/svg") { "缺少有效 SVG 根元素或命名空间" }
+                root = true
+            }
+        }
+    })
+    require(root) { "无法预览空 SVG" }
+}

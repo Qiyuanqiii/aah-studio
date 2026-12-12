@@ -28,6 +28,9 @@ class ProjectChangeJournalTest {
 
         val reopened = journal()
         assertTrue(reopened.history("content://test/tree/another").isEmpty())
+        assertEquals(listOf("source", "new/test"), reopened.confirmedFiles(project, taskId))
+        assertEquals(emptyList<String>(), reopened.confirmedFiles("elsewhere", taskId))
+        assertEquals(emptyList<String>(), reopened.confirmedFiles(project, "other"))
         assertEquals("Fix and test", reopened.history(project).single().task)
         assertEquals(3, reopened.history(project).single().changeCount)
         assertEquals(listOf(
@@ -39,6 +42,7 @@ class ProjectChangeJournalTest {
         assertEquals(mapOf("source" to original), target.live)
         assertEquals(listOf("new/test", "source", "new"), target.restored)
         assertTrue(journal().history(project).single().undone)
+        assertNull(reopened.confirmedFiles(project, taskId))
         assertEquals(ProjectChangeJournal.UndoResult(0), reopened.undo(project, taskId, target))
     }
 
@@ -71,6 +75,7 @@ class ProjectChangeJournalTest {
         assertThrows(AssertionError::class.java) {
             edit.record("source", original, after, target) {
                 assertTrue(journal().review(project, taskId).single().pending)
+                assertEquals(emptyList<String>(), journal().confirmedFiles(project, taskId))
                 target.live["source"] = after
                 throw AssertionError("process exits before the journal commits")
             }
@@ -96,6 +101,25 @@ class ProjectChangeJournalTest {
         assertEquals(ProjectChangeJournal.UndoResult(1), journal.undo(project, "two", target))
         assertEquals(ProjectChangeJournal.UndoResult(1), journal.undo(project, "one", target))
         assertEquals(original, target.image("source"))
+    }
+
+    @Test fun detectsALaterTaskConflictDuringBatchPreflightEvenWhenTheTextMatches() {
+        val target = TestProject()
+        val journal = journal()
+        val edit = journal.edit(project, taskId, "Current task")
+        target.live["first.txt"] = file("first.txt", "first")
+        target.live["second.txt"] = file("second.txt", "second")
+        target.write(edit, "second.txt", "my edit")
+        target.write(journal.edit(project, "other-one", "Another task"), "second.txt", "newer text")
+        target.write(journal.edit(project, "other-two", "A later task"), "second.txt", "my edit")
+        val before = target.live.toMap()
+
+        val conflict = assertThrows(ProjectChangeConflict::class.java) {
+            edit.preflight(linkedMapOf("first.txt" to target.image("first.txt"), "second.txt" to target.image("second.txt")), target)
+        }
+        assertEquals("second.txt", conflict.path)
+        assertEquals(before, target.live)
+        assertEquals(listOf("second.txt"), journal.review(project, taskId).map(ProjectChangeJournal.Change::path))
     }
 
     @Test fun undoesAnEmptyNewDocumentWhenInterruptedBeforeItsContentWasWritten() {

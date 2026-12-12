@@ -21,8 +21,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 internal class GuiVerifier(
-    private val activity: Activity,
+    private val activity: androidx.activity.ComponentActivity,
     private val protectDangerous: Boolean = true,
+    private val approvedLabels: List<String> = emptyList(),
     private val selectedApk: () -> ProjectApk?,
 ) {
     private data class InstalledApk(val file: File, val updatedAt: Long)
@@ -37,7 +38,7 @@ internal class GuiVerifier(
         var launchAttempted = false
         var window: Int? = null
         var snapshot: Snapshot? = null
-        var clickAttempted = false
+        var clicks = 0
         var clickedLabel: String? = null
         var beforeClick: GuiFrame? = null
     }
@@ -93,6 +94,39 @@ internal class GuiVerifier(
         }.toString()
     }
 
+    suspend fun expect(text: String) = withContext(Dispatchers.Main.immediate) {
+        requireLabel(text)
+        val run = launchedRun()
+        var observed = "无可读窗口"
+        awaitResult(6_000) {
+            check(launchedRun() === run)
+            capture(run) { frame, _ ->
+                observed = frame.visibleText()
+                true.takeIf { frame.hasUniqueText(text) }
+            }
+        } ?: error("未找到初始文字「$text」，实测 $observed")
+    }
+
+    suspend fun returnToStudio() = withContext(Dispatchers.Main.immediate) {
+        val run = active ?: return@withContext
+        if (run.window != null && activeTargetWindow(run) == run.window &&
+            requestAahReturn(activity, run.service)) awaitAahFocus(activity)
+    }
+
+    suspend fun captureWindow(): ByteArray = withContext(Dispatchers.Main.immediate) {
+        check(Build.VERSION.SDK_INT >= 34) { "窗口截图需要 Android 14 或更高版本" }
+        val run = launchedRun()
+        val window = checkNotNull(run.window)
+        fun validate() {
+            check(launchedRun() === run && activeTargetWindow(run) == window)
+            capture(run) { _, handles -> check(handles.none { it.isEditable }) { "已跳过含输入框的窗口" } }
+        }
+        validate()
+        val bytes = run.service.captureStudioWindow(window)
+        validate()
+        bytes
+    }
+
     suspend fun observe(): String = withContext(Dispatchers.Main.immediate) {
         val run = launchedRun()
         checkNotNull(capture(run) { frame, _ ->
@@ -106,7 +140,9 @@ internal class GuiVerifier(
     suspend fun click(snapshot: String, exactLabel: String): String = withContext(Dispatchers.Main.immediate) {
         requireLabel(exactLabel)
         val run = launchedRun()
-        check(!protectDangerous || !run.clickAttempted) { "本次授权只允许点击一次" }
+        if (approvedLabels.isNotEmpty()) {
+            check(approvedLabels.getOrNull(run.clicks) == exactLabel) { "点击超出本次授权步骤" }
+        } else check(!protectDangerous || run.clicks == 0) { "本次授权只允许点击一次" }
         val before = run.snapshot
         check(before != null && before.token == snapshot &&
             SystemClock.elapsedRealtime() - before.createdAt <= 30_000) { "观察结果已过期，请重新观察" }
@@ -127,7 +163,7 @@ internal class GuiVerifier(
                 }
                 if (dangerous) throw ToolApprovalDenied("审批已拦截危险控件，未执行点击")
             }
-            run.clickAttempted = true
+            run.clicks++
             run.snapshot = null
             run.clickedLabel = null
             run.beforeClick = null
@@ -144,12 +180,14 @@ internal class GuiVerifier(
         val label = checkNotNull(run.clickedLabel) { "请先在当前验收中提交一次点击" }
         val before = checkNotNull(run.beforeClick)
         before.requireTextAbsent(exactText)
+        var observed = "无可读窗口"
         awaitResult(8_000) {
             check(launchedRun() === run) { "界面验收已取消" }
             capture(run) { frame, _ ->
+                observed = frame.visibleText()
                 exactText.takeIf { frame.hasUniqueText(exactText) }
             }
-        } ?: error("等待超时，未观察到预期文本变化")
+        } ?: error("等待超时，预期「$exactText」，实测 $observed")
         buildJsonObject {
             put("status", "VERIFIED")
             put("clicked", label)
@@ -254,6 +292,8 @@ internal class GuiVerifier(
         starting: Boolean = false,
         use: (GuiFrame, List<AccessibilityNodeInfo>) -> T,
     ): T? {
+        if (activity.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked)
+            abort("设备已锁定，验收已停止")
         val root = run.service.rootInActiveWindow
         if (root == null) {
             if (starting) return null

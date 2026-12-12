@@ -26,7 +26,7 @@ private const val MAX_SCRIPT_BYTES = 8 * 1024
 private const val MAX_INPUT_BYTES = 48 * 1024
 internal const val MAX_SHELL_OUTPUT_CHARS = 4096
 private const val TIMEOUT_MS = 8_000L
-private val shellLock = Mutex()
+private val projectSandboxLock = Mutex()
 private var abandonedConnection: CompletableDeferred<Unit>? = null
 
 /** Runs Bash in a fresh sandbox. [input] is available on stdin and at /workspace/input in memory. */
@@ -37,9 +37,7 @@ suspend fun runProjectScript(context: Context, script: String, input: String): S
         "脚本输入不能超过 48 KiB"
     }
     return withTimeoutOrNull(TIMEOUT_MS) {
-        shellLock.withLock {
-            withContext(Dispatchers.IO) { evaluateProjectScript(context.applicationContext, script, input) }
-        }
+        withContext(Dispatchers.IO) { evaluateProjectScript(context.applicationContext, script, input) }
     } ?: shellResult(124, error = "脚本执行超时。")
 }
 
@@ -47,15 +45,14 @@ suspend fun runProjectScript(context: Context, script: String, input: String): S
 private suspend fun evaluateProjectScript(context: Context, script: String, input: String): String {
     if (!JavaScriptSandbox.isSupported()) return shellResult(125, error = "此设备的 Android WebView 不支持脚本沙箱。")
     return try {
-        val sandbox = connectProjectSandbox(context)
-        sandbox.use {
+        withProjectSandbox(context) { sandbox ->
             val required = listOf(
                 JavaScriptSandbox.JS_FEATURE_PROMISE_RETURN,
                 JavaScriptSandbox.JS_FEATURE_ISOLATE_MAX_HEAP_SIZE,
                 JavaScriptSandbox.JS_FEATURE_EVALUATE_WITHOUT_TRANSACTION_LIMIT,
             )
             if (!required.all(sandbox::isFeatureSupported)) {
-                return shellResult(125, error = "此设备的 Android WebView 缺少脚本沙箱所需功能。")
+                return@withProjectSandbox shellResult(125, error = "此设备的 Android WebView 缺少脚本沙箱所需功能。")
             }
             val parameters = IsolateStartupParameters().apply {
                 setMaxHeapSizeBytes(48L * 1024 * 1024)
@@ -63,9 +60,9 @@ private suspend fun evaluateProjectScript(context: Context, script: String, inpu
             }
             sandbox.createIsolate(parameters).use { isolate ->
                 val runtime = context.assets.open("project-shell/runtime.js").bufferedReader().use { it.readText() }
-                isolate.evaluateJavaScriptAsync("$runtime\n;\"ready\";").awaitShellFuture()
-                val command = "runAahProjectScript(${jsString(script)}, ${jsString(input)})"
-                val result = Json.parseToJsonElement(isolate.evaluateJavaScriptAsync(command).awaitShellFuture()).jsonObject
+                isolate.evaluateJavaScriptAsync("$runtime\n;\"ready\";").awaitProjectSandboxFuture()
+                val command = "runAahProjectScript(${projectSandboxString(script)}, ${projectSandboxString(input)})"
+                val result = Json.parseToJsonElement(isolate.evaluateJavaScriptAsync(command).awaitProjectSandboxFuture()).jsonObject
                 val exit = requireNotNull((result["exit"] as? JsonPrimitive)?.intOrNull).coerceIn(0, 255)
                 val output = (result["stdout"] as? JsonPrimitive)?.content.orEmpty().take(MAX_SHELL_OUTPUT_CHARS)
                 val error = (result["stderr"] as? JsonPrimitive)?.content.orEmpty().take(MAX_SHELL_OUTPUT_CHARS)
@@ -80,6 +77,11 @@ private suspend fun evaluateProjectScript(context: Context, script: String, inpu
     }
 }
 
+internal suspend fun <T> withProjectSandbox(context: Context, block: suspend (JavaScriptSandbox) -> T): T =
+    projectSandboxLock.withLock {
+        connectProjectSandbox(context.applicationContext).use { sandbox -> block(sandbox) }
+    }
+
 private suspend fun connectProjectSandbox(context: Context): JavaScriptSandbox {
     // JavaScriptEngine allows one connection per app. Drain an interrupted bind before retrying.
     abandonedConnection?.await()
@@ -87,7 +89,7 @@ private suspend fun connectProjectSandbox(context: Context): JavaScriptSandbox {
     val cleanedUp = CompletableDeferred<Unit>()
     val future = JavaScriptSandbox.createConnectedInstanceAsync(context)
     return try {
-        future.awaitShellFuture(
+        future.awaitProjectSandboxFuture(
             onUndelivered = { sandbox ->
                 try { sandbox.close() } finally { cleanedUp.complete(Unit) }
             },
@@ -99,7 +101,7 @@ private suspend fun connectProjectSandbox(context: Context): JavaScriptSandbox {
     }
 }
 
-private fun jsString(value: String) = JsonPrimitive(value).toString()
+internal fun projectSandboxString(value: String) = JsonPrimitive(value).toString()
     .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
 internal fun shellResult(exit: Int, output: String = "", error: String = "", truncated: Boolean = false) = buildString {
@@ -111,7 +113,7 @@ internal fun shellResult(exit: Int, output: String = "", error: String = "", tru
     if (truncated) append("\n[输出已截断]")
 }
 
-private suspend fun <T : Any> ListenableFuture<T>.awaitShellFuture(
+internal suspend fun <T : Any> ListenableFuture<T>.awaitProjectSandboxFuture(
     onUndelivered: (T) -> Unit = {},
     onFailure: () -> Unit = {},
 ): T =

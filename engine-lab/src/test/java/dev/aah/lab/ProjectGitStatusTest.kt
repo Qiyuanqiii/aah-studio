@@ -4,6 +4,7 @@ import org.eclipse.jgit.api.Git
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -115,16 +116,74 @@ class ProjectGitStatusTest {
         }
     }
 
+    @Test fun diffsIndexAndWorkTreeSeparatelyThroughAuthorizedPaths() {
+        val project = temporary.newFolder()
+        val source = project.resolve("src").apply { mkdir() }.resolve("file.txt")
+        val protected = project.resolve(".env")
+        Git.init().setDirectory(project).call().use { git ->
+            source.writeText("base\n")
+            protected.writeText("private initial\n")
+            git.add().addFilepattern(".").call()
+            git.commit().setMessage("initial").setAuthor("Test", "test@example.com").setCommitter("Test", "test@example.com").call()
+            source.writeText("staged\n")
+            protected.writeText("private staged\n")
+            project.resolve(".gitignore").writeText("src/\n")
+            git.add().addFilepattern(".").call()
+            source.writeText("working\n")
+            protected.writeText("private worktree\n")
+            project.resolve("untracked.txt").writeText("untracked\n")
+
+            val staged = reader().diff(project.entry(), staged = true, path = "", offset = 0)
+            assertTrue(staged.text, "-base\n+staged\n" in staged.text)
+            assertFalse(".env" in staged.text)
+
+            val working = reader {
+                check(it.name !in setOf(".env", "untracked.txt"))
+                it.inputStream()
+            }.diff(project.entry(), staged = false, path = "", offset = 0)
+            assertTrue(working.text, "-staged\n+working\n" in working.text)
+            assertFalse(".env" in working.text)
+            assertFalse("untracked" in working.text)
+            assertEquals("", reader().diff(project.entry(), staged = false, path = "src-extra", offset = 0).text)
+            assertEquals(working, reader().diff(project.entry(), staged = false, path = "src", offset = 0))
+        }
+    }
+
+    @Test fun readsAndPagesCommitHistoryFromHeadAndHonorsShallowSnapshots() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            val root = project.entry()
+            assertTrue(reader().log(root, 10, 0).commits.isEmpty())
+            val initial = git.commit().setMessage("first").setAuthor("Author", "test@example.com")
+                .setCommitter("Test", "test@example.com").setAllowEmpty(true).call()
+            val latest = git.commit().setMessage("second\n\nbody").setAuthor("Author", "test@example.com")
+                .setCommitter("Test", "test@example.com").setAllowEmpty(true).call()
+            val first = reader().log(root, 1, 0)
+            assertEquals(ProjectGitCommit(latest.name, "second", "Author", latest.authorIdent.whenAsInstant.toString()), first.commits.single())
+            assertEquals(1, first.nextOffset)
+            val second = reader().log(root, 1, requireNotNull(first.nextOffset))
+            assertEquals(initial.name, second.commits.single().id)
+            assertNull(second.nextOffset)
+
+            project.resolve(".git/shallow").writeText("${latest.name}\n")
+            val shallow = reader().log(root, 10, 0)
+            assertEquals(listOf(latest.name), shallow.commits.map(ProjectGitCommit::id))
+            assertNull(shallow.nextOffset)
+        }
+    }
+
     private fun readStatus(
         project: File,
         includeIgnored: Boolean = false,
         open: (File) -> java.io.InputStream = { it.inputStream() },
-    ): String = ProjectGitStatus(
+    ): String = reader(open).read(project.entry(), includeIgnored)
+
+    private fun reader(open: (File) -> java.io.InputStream = { it.inputStream() }): ProjectGitStatus = ProjectGitStatus(
         cacheDirectory = temporary.newFolder(),
         list = { directory -> File(directory.id).listFiles()!!.map { it.entry() } },
         open = { entry -> open(File(entry.id)) },
         checkCancelled = {},
-    ).read(project.entry(), includeIgnored)
+    )
 
     private fun File.entry() = GitStatusEntry(absolutePath, name, isDirectory, if (isFile) length() else null)
 }

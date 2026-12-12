@@ -1,0 +1,157 @@
+package dev.aah.lab
+
+import java.security.MessageDigest
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.*
+
+internal enum class RunPhase(val title: String) {
+    QUEUED("已排队"), ACTIVE("运行中"), PAUSING("暂停中"), PAUSED("已暂停"),
+    WAITING("待重新确认"), NETWORK("等待网络"), REVIEW("中断待核对"), BUDGET("已达预算"),
+    DONE("已完成"), FAILED("未完成"), CANCELLED("已取消");
+
+    val ended get() = this in setOf(DONE, FAILED, CANCELLED)
+    val busy get() = this in setOf(ACTIVE, PAUSING)
+    val group get() = if (ended) 2 else if (busy || this == QUEUED) 0 else 1
+}
+
+internal enum class RunKind { MODEL, BUILD, TEST }
+
+internal class TaskHold(val phase: RunPhase, reason: String) : CancellationException(reason)
+
+internal fun studioDigest(value: String) = MessageDigest.getInstance("SHA-256")
+    .digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+
+/** Monotonic time within a single ownership period. Never charge time spent awaiting a person. */
+internal class RunClock(private val base: Long, start: Long) {
+    private var since = start
+    private var charged = 0L
+    private var waiting = false
+
+    @Synchronized fun transition(now: Long, phase: RunPhase) {
+        if (!waiting) charged += (now - since).coerceAtLeast(0L)
+        since = now
+        waiting = phase == RunPhase.WAITING
+    }
+    @Synchronized fun elapsed(now: Long) = base + charged + if (waiting) 0L else (now - since).coerceAtLeast(0L)
+}
+
+internal data class StudioRun(
+    val kind: RunKind,
+    val project: String,
+    val approval: ApprovalMode,
+    val limit: Int = 48,
+    val minutes: Int = 30,
+    val rounds: Int = 3,
+    val queued: Long = System.currentTimeMillis(),
+    val phase: RunPhase = RunPhase.QUEUED,
+    val attempt: Int = 0,
+    val elapsed: Long = 0,
+    val requests: Int = 0,
+    val tokens: Long = 0,
+    val repairs: Int = 0,
+    val reason: String = "",
+    val step: String = "",
+    val log: String = "",
+    val pending: Map<String, String> = emptyMap(),
+    val executed: Map<String, String> = emptyMap(),
+    val child: String = "",
+    val evidence: JsonObject = JsonObject(emptyMap()),
+) {
+
+    val remaining get() = minutes * 60000L - elapsed
+    fun note(text: String) = copy(log = (log + redactTaskText(text).take(2200) + "\n").takeLast(24000))
+
+    fun interrupted(readOnly: Boolean): StudioRun = when {
+        !phase.busy -> this
+        phase == RunPhase.PAUSING -> copy(phase = RunPhase.PAUSED, reason = "暂停时执行进程已退出，请核对最后一步")
+        pending.isNotEmpty() -> copy(phase = RunPhase.REVIEW, reason = "需核对执行结果 · " + pending.values.joinToString().take(200))
+        readOnly && attempt == 1 && kind == RunKind.MODEL && executed.isEmpty() ->
+            copy(phase = RunPhase.QUEUED, reason = "从只读步骤恢复")
+        else -> copy(phase = RunPhase.REVIEW, reason = "执行进程已退出，请核对记录后继续")
+    }
+
+    fun json() = buildJsonObject {
+        put("kind", kind.name)
+        put("project", project)
+        put("approval", approval.name)
+        put("limit", limit)
+        put("minutes", minutes)
+        put("rounds", rounds)
+        put("queued", queued)
+        put("phase", phase.name)
+        put("attempt", attempt)
+        put("elapsed", elapsed)
+        put("requests", requests)
+        put("tokens", tokens)
+        put("repairs", repairs)
+        put("reason", reason)
+        put("step", step)
+        put("log", log)
+        put("pending", JsonObject(pending.mapValues { JsonPrimitive(it.value) }))
+        put("executed", JsonObject(executed.mapValues { JsonPrimitive(it.value) }))
+        put("child", child)
+        put("evidence", evidence)
+    }
+
+    companion object {
+        fun read(value: JsonObject) = StudioRun(
+            kind = RunKind.valueOf(value.getValue("kind").jsonPrimitive.content),
+            project = value.getValue("project").jsonPrimitive.content,
+            approval = ApprovalMode.valueOf(value.getValue("approval").jsonPrimitive.content),
+            limit = value.getValue("limit").jsonPrimitive.int,
+            minutes = value.getValue("minutes").jsonPrimitive.int,
+            rounds = value.getValue("rounds").jsonPrimitive.int,
+            queued = value.getValue("queued").jsonPrimitive.long,
+            phase = RunPhase.valueOf(value.getValue("phase").jsonPrimitive.content),
+            attempt = value.getValue("attempt").jsonPrimitive.int,
+            elapsed = value.getValue("elapsed").jsonPrimitive.long,
+            requests = value.getValue("requests").jsonPrimitive.int,
+            tokens = value.getValue("tokens").jsonPrimitive.long,
+            repairs = value.getValue("repairs").jsonPrimitive.int,
+            reason = value.getValue("reason").jsonPrimitive.content,
+            step = value.getValue("step").jsonPrimitive.content,
+            log = value.getValue("log").jsonPrimitive.content,
+            pending = value.getValue("pending").jsonObject.mapValues { it.value.jsonPrimitive.content },
+            executed = value.getValue("executed").jsonObject.mapValues { it.value.jsonPrimitive.content },
+            child = value.getValue("child").jsonPrimitive.content,
+            evidence = value.getValue("evidence").jsonObject,
+        )
+    }
+}
+
+internal val StudioTaskRecord.target get() = run?.child?.ifBlank { null } ?: scope.target
+internal val StudioTaskRecord.phase get() = when (status) {
+    StudioTaskStatus.RUNNING -> run?.phase ?: RunPhase.REVIEW
+    StudioTaskStatus.COMPLETED -> RunPhase.DONE
+    StudioTaskStatus.FAILED -> RunPhase.FAILED
+    StudioTaskStatus.CANCELLED -> RunPhase.CANCELLED
+    StudioTaskStatus.INTERRUPTED -> RunPhase.REVIEW
+}
+
+internal fun operationId(name: String, args: JsonObject, apk: String?): String {
+    val version = if (name == "verify_project_ui" || name == "install_project_apk") apk.orEmpty() else ""
+    return studioDigest(name + version + JsonObject(args.toSortedMap()))
+}
+
+internal enum class WriteOutcome { CONFIRMED, UNCHANGED, UNKNOWN }
+
+internal fun checkPendingWrite(before: String?, after: String, actual: String?): WriteOutcome = when {
+    actual == after -> WriteOutcome.CONFIRMED
+    before != null && before == (actual ?: "absent") -> WriteOutcome.UNCHANGED
+    else -> WriteOutcome.UNKNOWN
+}
+
+internal fun StudioTaskRecord.retryRecord(): StudioTaskRecord {
+    require(status == StudioTaskStatus.FAILED && !hasTurnAttachments)
+    val former = requireNotNull(run)
+    check(former.pending.isEmpty()) { "仍有未核对的操作" }
+    val retry = StudioRun(former.kind, former.project, ApprovalMode.REQUEST,
+        former.limit, former.minutes, former.rounds, attempt = former.attempt, child = former.child,
+        executed = former.executed, log = former.log.takeLast(1800)).withFacts("retryOf" to changeId)
+        .note("手动重试 · 保留上次执行回执")
+    return StudioTaskRecord(scope, task, run = retry, sessionId = sessionId, previousChangeId = changeId,
+        sessionTitle = sessionTitle, history = history, memory = memory, gradleJobs = gradleJobs)
+}
+
+internal fun StudioTaskRecord.acceptsControl(id: String?, attempt: Int): Boolean =
+    id == changeId && attempt == run?.attempt && !phase.ended

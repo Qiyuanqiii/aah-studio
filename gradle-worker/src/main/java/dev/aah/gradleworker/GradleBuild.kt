@@ -9,6 +9,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Xml
 import java.io.File
+import java.io.RandomAccessFile
 import java.net.URI
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
@@ -18,34 +19,52 @@ import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.Properties
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.concurrent.thread
+import java.util.concurrent.locks.ReentrantLock
 import org.xmlpull.v1.XmlPullParser
 
-internal data class BuildResult(val exitCode: Int, val diagnostics: String, val apk: File? = null)
+internal data class JUnitSummary(val tests: Long, val failures: Long, val errors: Long, val skipped: Long) {
+    override fun toString() = "JUnit · $tests 项测试 · $failures 失败 · $errors 错误 · $skipped 跳过"
+}
+
+internal data class BuildResult(
+    val exitCode: Int,
+    val diagnostics: String,
+    val apk: File? = null,
+    val failure: String? = null,
+    val tests: JUnitSummary? = null,
+)
 
 internal class GradleBuild(private val app: Context) {
-    fun run(projectUri: Uri, tasks: List<String>, testFilter: String?, status: (String) -> Unit): BuildResult =
-        synchronized(buildLock) {
+    fun run(
+        projectUri: Uri,
+        selection: GradleSelection,
+        logFile: File? = null,
+        assembleApk: Boolean = false,
+        status: (String) -> Unit,
+    ): BuildResult {
+        buildLock.lockInterruptibly()
+        try {
             require(projectUri.scheme == "content") { "构建需要 AAH 提供的工程 ZIP" }
-            require(tasks.size in 1..8 && tasks.all(taskName::matches)) { "Gradle 任务名称无效" }
-            val testTask = tasks.singleOrNull { it.substringAfterLast(':').startsWith("test") }
-            require(testFilter == null || (testTask != null && filterName.matches(testFilter))) { "测试过滤器无效" }
             val jobDir = File(app.cacheDir, "gradle-jobs")
             val resultDir = File(app.cacheDir, "gradle-result")
             deleteTree(jobDir.toPath())
-            deleteTree(resultDir.toPath())
+            if (assembleApk) deleteTree(resultDir.toPath())
             Files.createDirectory(jobDir.toPath())
+            val output = logFile ?: jobDir.resolve("build.log")
+            fun progress(message: String) {
+                logFile?.appendText("$message\n")
+                status(message)
+            }
             try {
                 val project = jobDir.resolve("project").directory().canonicalFile
-                status("正在复制工程")
+                progress("正在复制工程")
                 BuildArchives.extractProject(app, projectUri, project)
                 check(project.resolve("settings.gradle.kts").isFile || project.resolve("settings.gradle").isFile) {
                     "工程 ZIP 根目录缺少 Gradle settings 文件"
                 }
                 checkWrapperVersion(project)
 
-                status("正在准备 JDK、Android SDK 和离线依赖")
+                progress("正在准备 JDK、Android SDK 和离线依赖")
                 val toolchain = jobDir.resolve("toolchain").directory()
                 BuildArchives.extractToolchain(app, toolchain)
                 val user = jobDir.resolve("gradle-user").directory()
@@ -70,19 +89,18 @@ internal class GradleBuild(private val app: Context) {
                 if (Build.SUPPORTED_ABIS.first() == "arm64-v8a") {
                     jvm += listOf("-Xint", "-XX:-UseCompressedOops", "-XX:-UseCompressedClassPointers")
                 }
-                val command = mutableListOf(
-                    "/system/bin/setsid", "/system/bin/sh", "-c", "printf 'AAH_GRADLE_PID=%s\\n' \"\$\$\"; exec \"\$@\"",
-                    "aah-gradle", javaHome.resolve("bin/java").path,
+                val groupFile = jobDir.resolve("process-group")
+                val command = listOf(
+                    "/system/bin/setsid", "/system/bin/sh", "-c",
+                    "printf '%s\\n' \"\$\$\" > \"\$1\" || exit 1; shift; IFS= read -r start || exit 1; exec \"\$@\"",
+                    "aah-gradle", groupFile.path, javaHome.resolve("bin/java").path,
                     "-Xmx256m", "-Dorg.gradle.native=false", "-classpath", distribution.path, "org.gradle.launcher.GradleMain",
                     "--offline", "--no-daemon", "--no-configuration-cache", "--no-watch-fs", "--console=plain", "--max-workers=1",
                     "-Dorg.gradle.jvmargs=-Xmx${daemonHeapMiB()}m -Dfile.encoding=UTF-8", "-Dorg.gradle.java.installations.auto-download=false",
                     "-Pkotlin.compiler.execution.strategy=out-of-process", "-Pandroid.aapt2FromMavenOverride=${aapt2.path}",
-                )
-                for (task in tasks) {
-                    command += task
-                    if (task == testTask && testFilter != null) command += listOf("--tests", testFilter)
-                }
+                ) + selection.arguments()
                 val process = ProcessBuilder(command).directory(project).redirectErrorStream(true)
+                    .redirectOutput(ProcessBuilder.Redirect.appendTo(output))
                 process.environment().apply {
                     clear()
                     put("JAVA_HOME", javaHome.path)
@@ -98,17 +116,27 @@ internal class GradleBuild(private val app: Context) {
                     put("PATH", "${javaHome.resolve("bin").path}:/system/bin")
                     put("LANG", "C.UTF-8")
                 }
-                status("正在运行 Gradle")
-                val (exitCode, diagnostics) = execute(process)
-                val tests = testReport(project)
-                deleteTree(resultDir.toPath())
-                val apk = if (exitCode == 0) publishApk(project, resultDir) else null
-                val summary = if (exitCode == 0) null else failureSummary(exitCode, diagnostics)
-                BuildResult(exitCode, listOfNotNull(summary, diagnostics, tests).joinToString("\n"), apk)
+                progress("正在运行 Gradle")
+                val outputStart = output.length()
+                val exitCode = execute(process, groupFile)
+                if (exitCode == -1) output.appendText("\nGradle 构建超过 30 分钟\n")
+                val diagnostics = readTail(output, outputStart)
+                val testTasks = if (assembleApk) selection.testTasks + ":app:testDebugUnitTest" else selection.testTasks
+                val report = testReport(project, testTasks)
+                report?.let { logFile?.appendText("\n${it.message}\n") }
+                val apk = if (assembleApk && exitCode == 0) publishApk(project, resultDir) else null
+                val failure = if (exitCode == 0) null else failureSummary(exitCode, diagnostics)
+                return BuildResult(
+                    exitCode, listOfNotNull(failure, diagnostics, report?.message).joinToString("\n"),
+                    apk, failure, report?.summary,
+                )
             } finally {
                 deleteTree(jobDir.toPath())
             }
+        } finally {
+            buildLock.unlock()
         }
+    }
 
     private fun checkWrapperVersion(project: File) {
         val wrapper = project.resolve("gradle/wrapper/gradle-wrapper.properties")
@@ -135,48 +163,39 @@ internal class GradleBuild(private val app: Context) {
         return (memory.totalMem / (1024 * 1024) * 2 / 3).coerceIn(896, 2048)
     }
 
-    private fun execute(builder: ProcessBuilder): Pair<Int, String> {
+    private fun execute(builder: ProcessBuilder, groupFile: File): Int {
         val process = builder.start()
-        process.outputStream.close()
-        val tail = StringBuilder()
-        val processGroup = AtomicInteger()
-        val reader = thread(name = "gradle-output", isDaemon = true) {
-            try {
-                process.inputStream.bufferedReader().use { input ->
-                    val first = input.readLine()
-                    if (first != null) {
-                        val group = first.takeIf { it.startsWith("AAH_GRADLE_PID=") }?.substringAfter('=')?.toIntOrNull()
-                        if (group != null && group > 1) processGroup.set(group) else synchronized(tail) { tail.appendLine(first) }
-                    }
-                    val buffer = CharArray(8192)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        synchronized(tail) {
-                            tail.append(buffer, 0, count)
-                            if (tail.length > MAX_OUTPUT) tail.delete(0, tail.length - MAX_OUTPUT)
-                        }
-                    }
-                }
-            } catch (_: java.io.IOException) {
-                // The read end is closed below when Gradle is cancelled or times out.
-            }
-        }
+        var group = 0
         try {
-            val exited = process.waitFor(30, TimeUnit.MINUTES)
-            if (exited) reader.join(1500)
-            val log = synchronized(tail) { tail.toString().trimEnd() }
-            return if (exited) process.exitValue() to log else -1 to "$log\nGradle 构建超过 30 分钟"
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while (process.isAlive && System.nanoTime() < deadline) {
+                group = groupFile.takeIf(File::isFile)?.readText()
+                    ?.takeIf { it.endsWith('\n') }?.trimEnd()?.toIntOrNull() ?: 0
+                if (group > 1) break
+                Thread.sleep(20)
+            }
+            check(group > 1) { "无法启动 Gradle 进程组" }
+            // The launcher waits for this byte so a cancellation always knows which process group to stop.
+            process.outputStream.use { it.write('\n'.code) }
+            return if (process.waitFor(30, TimeUnit.MINUTES)) process.exitValue() else -1
         } finally {
             try {
-                val group = processGroup.get()
                 if (group > 1) Os.kill(-group, OsConstants.SIGKILL)
             } catch (error: ErrnoException) {
                 if (error.errno != OsConstants.ESRCH) android.util.Log.w("AAHGradleWorker", "无法清理 Gradle 进程组", error)
             }
             if (process.isAlive) process.destroyForcibly()
-            process.inputStream.close()
+            process.outputStream.close()
         }
+    }
+
+    private fun readTail(output: File, start: Long): String = RandomAccessFile(output, "r").use { file ->
+        val end = file.length()
+        val offset = maxOf(start, end - MAX_OUTPUT * 4)
+        file.seek(offset)
+        val bytes = ByteArray((end - offset).coerceAtLeast(0).toInt())
+        file.readFully(bytes)
+        bytes.toString(Charsets.UTF_8).trimEnd().takeLast(MAX_OUTPUT)
     }
 
     private fun publishApk(project: File, output: File): File? {
@@ -187,8 +206,15 @@ internal class GradleBuild(private val app: Context) {
         return Files.createDirectory(output.toPath()).toFile().resolve("app-debug.apk").also { apk.copyTo(it) }
     }
 
-    private fun testReport(project: File): String? {
-        val reports = checkedDirectory(project, "app/build/test-results/testDebugUnitTest")?.listFiles().orEmpty()
+    private data class TestReport(val summary: JUnitSummary?, val message: String)
+
+    private fun testReport(project: File, tasks: List<String>): TestReport? {
+        val reports = tasks.distinct().flatMap { task ->
+            val path = task.removePrefix(":").split(':')
+            val module = path.dropLast(1).joinToString("/")
+            val results = "build/test-results/${path.last()}"
+            checkedDirectory(project, if (module.isEmpty()) results else "$module/$results")?.listFiles().orEmpty().asList()
+        }
             .filter { it.name.startsWith("TEST-") && it.extension == "xml" && Files.isRegularFile(it.toPath(), NOFOLLOW_LINKS) }
         if (reports.isEmpty()) return null
         var tests = 0L
@@ -196,7 +222,7 @@ internal class GradleBuild(private val app: Context) {
         var errors = 0L
         var skipped = 0L
         for (report in reports) {
-            if (report.length() > 2L * 1024 * 1024) return "JUnit 报告超过读取上限"
+            if (report.length() > 2L * 1024 * 1024) return TestReport(null, "JUnit 报告超过读取上限")
             try {
                 report.inputStream().use { input ->
                     val parser = Xml.newPullParser()
@@ -213,10 +239,11 @@ internal class GradleBuild(private val app: Context) {
                     }
                 }
             } catch (_: Exception) {
-                return "无法读取 JUnit 报告 ${report.name}"
+                return TestReport(null, "无法读取 JUnit 报告 ${report.name}")
             }
         }
-        return "JUnit · $tests 项测试 · $failures 失败 · $errors 错误 · $skipped 跳过"
+        val summary = JUnitSummary(tests, failures, errors, skipped)
+        return TestReport(summary, summary.toString())
     }
 
     private fun checkedDirectory(project: File, path: String): File? {
@@ -253,9 +280,7 @@ internal class GradleBuild(private val app: Context) {
     }
 
     private companion object {
-        private val buildLock = Any()
-        private val taskName = Regex("(?::[A-Za-z][A-Za-z0-9_-]{0,63}){1,6}")
-        private val filterName = Regex("[A-Za-z0-9_.*$]{1,255}")
+        private val buildLock = ReentrantLock()
         private val wrapperDistribution = Regex("gradle-([0-9][A-Za-z0-9.-]*)-(?:bin|all)\\.zip")
         private const val VERSION = "8.11.1"
         private const val MAX_OUTPUT = 36_000

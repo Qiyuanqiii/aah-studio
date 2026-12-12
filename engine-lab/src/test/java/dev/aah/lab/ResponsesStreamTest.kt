@@ -20,18 +20,30 @@ class ResponsesStreamTest {
         ) + event(
             """{"type":"response.completed","response":{"output":[{"type":"reasoning"},{"type":"function_call","name":"write_file"},{"type":"message"}]}}""",
         )
-        assertEquals(sse, readResponsesEvents(Buffer().writeUtf8(sse.replace("\n", "\r\n")), allowed, 10_000))
+        assertEquals(sse, read(sse.replace("\n", "\r\n"), 10_000))
     }
 
     @Test
     fun distinguishesAnExceededByteBudgetFromAStreamThatEndedEarly() {
         val stream = event(completed)
         val bytes = stream.toByteArray().size.toLong()
-        assertEquals(stream, readResponsesEvents(Buffer().writeUtf8(stream), allowed, bytes))
+        assertEquals(stream, read(stream, bytes))
         assertIssue(ResponsesStreamIssue.BYTE_LIMIT, stream, bytes - 1)
         assertIssue(ResponsesStreamIssue.BYTE_LIMIT, "a".repeat(32), 16)
         assertIssue(ResponsesStreamIssue.ENDED_EARLY, "event: response.created\n\n")
         assertIssue(ResponsesStreamIssue.ENDED_EARLY, "data: ${completed.take(24)}")
+    }
+
+    @Test
+    fun refusesAnOversizedSingleEventEvenWithALargeStreamBudget() {
+        val source = Buffer()
+        val field = "data: " + "x".repeat(8192) + "\n"
+        repeat(1025) { source.writeUtf8(field) }
+        source.writeUtf8("\n" + event(completed))
+        val failure = assertThrows(ResponsesStreamException::class.java) {
+            readResponsesEvents(source, allowed, 256L * 1024 * 1024) { }
+        }
+        assertEquals(ResponsesStreamIssue.BYTE_LIMIT, failure.issue)
     }
 
     @Test
@@ -104,12 +116,16 @@ class ResponsesStreamTest {
     }
 
     @Test
-    fun treatsEarlyEofAsTransportAndPermanentStreamChecksAsTerminal() {
+    fun distinguishesOutputLimitsFromTransportAndPermanentStreamFailures() {
         val interrupted = RelayFailure.stream(ResponsesStreamIssue.ENDED_EARLY)
         assertTrue(interrupted.retryable)
         assertEquals(RelayFailureKind.TRANSPORT_TEMPORARY, interrupted.kind)
         assertEquals(502, interrupted.status)
-        for (issue in ResponsesStreamIssue.entries - ResponsesStreamIssue.ENDED_EARLY) {
+        val truncated = RelayFailure.stream(ResponsesStreamIssue.OUTPUT_LIMIT)
+        assertEquals(RelayFailureKind.MODEL_OUTPUT_LIMIT, truncated.kind)
+        assertFalse(truncated.retryable)
+        assertEquals(422, truncated.status)
+        for (issue in ResponsesStreamIssue.entries - setOf(ResponsesStreamIssue.ENDED_EARLY, ResponsesStreamIssue.OUTPUT_LIMIT)) {
             val failure = RelayFailure.stream(issue)
             assertEquals(RelayFailureKind.LOCAL_RESPONSE_VALIDATION, failure.kind)
             assertFalse(failure.retryable)
@@ -132,11 +148,15 @@ class ResponsesStreamTest {
 
     private fun event(json: String): String = "event: test\ndata: $json\n\n"
 
+    private fun read(sse: String, limit: Long): String = buildString {
+        readResponsesEvents(Buffer().writeUtf8(sse), allowed, limit) { appendLine(it) }
+    }
+
     private fun assertIssue(
         expected: ResponsesStreamIssue,
         stream: String,
         budget: Long = 8_000,
     ): ResponsesStreamException = assertThrows(ResponsesStreamException::class.java) {
-        readResponsesEvents(Buffer().writeUtf8(stream), allowed, budget)
+        read(stream, budget)
     }.also { assertEquals(expected, it.issue) }
 }

@@ -1,12 +1,18 @@
 package dev.aah.lab
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 // Phosphor Duotone 2.1.1. See assets/licenses/phosphor-icons-MIT.txt.
@@ -51,17 +57,6 @@ internal enum class StudioSymbol(val drawable: Int) {
     Unlink(R.drawable.studio_symbol_link_break),
 }
 
-internal val TaskMode.studioSymbol: StudioSymbol
-    get() = when (this) {
-        TaskMode.NEW_PROJECT -> StudioSymbol.Plus
-        TaskMode.PROJECT -> StudioSymbol.FolderOpen
-        TaskMode.CODE -> StudioSymbol.Brackets
-        TaskMode.DOCUMENT -> StudioSymbol.File
-        TaskMode.DATABASE -> StudioSymbol.Database
-        TaskMode.GUI -> StudioSymbol.Eye
-        TaskMode.DEVICE -> StudioSymbol.Device
-    }
-
 @Composable
 internal fun StudioMark(
     symbol: StudioSymbol,
@@ -71,4 +66,19 @@ internal fun StudioMark(
 ) {
     Icon(painterResource(symbol.drawable), contentDescription = description,
         modifier = modifier.size(24.dp), tint = tint)
+}
+
+@Composable
+internal fun StudioIconTile(symbol: StudioSymbol, size: Dp = 32.dp, accented: Boolean = false, enabled: Boolean = true) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier.size(size).alpha(if (enabled) 1f else .56f).background(
+            if (accented) colors.primaryContainer else Color.Transparent,
+            MaterialTheme.shapes.small,
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
+        StudioMark(symbol, Modifier.size(size / 2f + 1.dp),
+            if (accented) colors.primary else colors.onSurfaceVariant)
+    }
 }

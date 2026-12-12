@@ -61,6 +61,8 @@ internal class ProjectRecoveryFixture private constructor(
         """.trimIndent() + "\n")
     }
 
+    fun verifyLegacyArchive() = ProjectRecoveryTools.verifyLegacyArchive(app, uri, assertSignedApk(), RECOVERY_APP_ID, workspace)
+
     fun assertSignedApk(): File {
         val apk = requireNotNull(artifact.get()) { "No APK was published by build_apk" }
         assertTrue(apk.isFile && apk.length() > 0)

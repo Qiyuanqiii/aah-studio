@@ -92,6 +92,7 @@ class CodingWorkspace(
     override fun compileTest(): String = synchronized(projectLock) {
         val result = compiler.testProject(root)
         report("compile_test · ${result.output}")
+        check(result.passed) { result.output }
         result.output
     }
 

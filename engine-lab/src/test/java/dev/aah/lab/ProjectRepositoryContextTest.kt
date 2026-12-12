@@ -3,6 +3,7 @@ package dev.aah.lab
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -95,5 +96,31 @@ class ProjectRepositoryContextTest {
         val second = ProjectTextSearch("needle")
         assertNull(ProjectTextReader(bytes.inputStream()).use { second.scan("notes", it, cursor) })
         assertEquals(listOf(2), second.matches.map(ProjectTextMatch::line))
+    }
+
+    @Test fun globsMatchOnlyFileNamesAndTreatOtherCharactersLiterally() {
+        val matches = projectFilenameGlob("Test[?]-*.kt")
+        assertTrue(matches("nested/deeper/Test[🦉]-One.kt"))
+        assertFalse(matches("nested/Test[🦉]-One.kt/README.md"))
+        assertFalse(matches("nested/Test🦉-One.kt"))
+        assertFalse(matches("nested/Test[x]-One.KT"))
+        assertThrows(IllegalArgumentException::class.java) { projectFilenameGlob("../*.kt") }
+    }
+
+    @Test fun regexSearchResumesWithinAnOversizedLineWithoutMatchingItsSuffix() {
+        val bytes = ("x".repeat(1_100_000) + "needle1\nneedle2\r\n\nnot needle3\n").toByteArray()
+        val first = ProjectTextSearch("^needle[0-9]$", regex = true)
+        val cursor = ProjectTextReader(bytes.inputStream()).use { requireNotNull(first.scan("example.txt", it, null)) }
+        assertTrue(first.matches.isEmpty())
+        assertEquals(1, first.skippedLongLines)
+        val second = ProjectTextSearch("^needle[0-9]$", regex = true)
+        assertNull(ProjectTextReader(bytes.inputStream()).use { second.scan("example.txt", it, cursor) })
+        assertEquals(listOf(ProjectTextMatch("example.txt", 2, "needle2")), second.matches)
+        assertEquals(0, second.skippedLongLines)
+    }
+
+    @Test fun rejectsInvalidAndOversizedRegexPrograms() {
+        assertThrows(IllegalArgumentException::class.java) { ProjectTextSearch("[broken", regex = true) }
+        assertThrows(IllegalArgumentException::class.java) { ProjectTextSearch("a{1000}a{1000}a{1000}", regex = true) }
     }
 }

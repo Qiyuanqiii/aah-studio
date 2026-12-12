@@ -1,16 +1,20 @@
 package dev.aah.lab
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,7 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -49,12 +53,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -79,13 +83,15 @@ internal fun StudioShell(
     page: StudioPage,
     onPage: (StudioPage) -> Unit,
     projectName: String?,
+    sessionTitle: String,
     artifactName: String?,
     running: Boolean,
     homeText: String,
     onHomeText: (String) -> Unit,
     onHomeSend: () -> Unit,
     onContinue: () -> Unit,
-    onChooseMode: () -> Unit,
+    resources: List<StudioProjectAction>,
+    attachments: @Composable () -> Unit,
     onSettings: () -> Unit,
     homeEnabled: Boolean = !running,
     content: @Composable (StudioPage) -> Unit,
@@ -96,8 +102,6 @@ internal fun StudioShell(
     val state = rememberSaveableStateHolder()
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val slide = with(density) { 16.dp.roundToPx() }
     val navigate: (StudioPage) -> Unit = { next ->
         if (next != page) {
             focus.clearFocus()
@@ -110,60 +114,69 @@ internal fun StudioShell(
         BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
             val compactWithKeyboard = keyboardVisible && maxHeight < 310.dp
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (!compactWithKeyboard) PhoneHeader(page, navigate, onSettings)
-                AnimatedContent(
-                    targetState = page,
-                    modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds(),
-                    transitionSpec = {
-                        val direction = if ((targetState.ordinal > initialState.ordinal) xor rtl) 1 else -1
-                        (fadeIn(tween(170)) + slideInHorizontally(spring(stiffness = 580f)) {
-                            direction * slide
-                        } togetherWith fadeOut(tween(105)) + slideOutHorizontally(tween(145)) {
-                            -direction * slide
-                        }).apply { targetContentZIndex = 1f }
-                    },
-                    label = "phone destinations",
-                ) { destination ->
+                if (!compactWithKeyboard) PhoneHeader(page, sessionTitle, navigate, onSettings)
+                StudioSwitch(page, "phone destinations", Modifier.weight(1f).fillMaxWidth(),
+                    order = { it.ordinal }) { destination ->
                     state.SaveableStateProvider(destination.name) {
                         if (destination == StudioPage.HOME) {
                             StudioHome(projectName, artifactName, running, homeEnabled, homeText,
-                                onHomeText, onHomeSend, onContinue, onChooseMode)
+                                onHomeText, onHomeSend, onContinue, resources, attachments)
                         } else {
                             content(destination)
                         }
                     }
                 }
-                if (!keyboardVisible) PhoneNavigation(page, navigate)
+                AnimatedVisibility(
+                    visible = !keyboardVisible && page != StudioPage.SESSION,
+                    enter = expandVertically(tween(225, easing = StudioEase), expandFrom = Alignment.Top) +
+                        fadeIn(tween(160)),
+                    exit = shrinkVertically(tween(175), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
+                ) {
+                    PhoneNavigation(page, navigate)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun PhoneHeader(page: StudioPage, onPage: (StudioPage) -> Unit, onSettings: () -> Unit) {
+private fun PhoneHeader(page: StudioPage, sessionTitle: String, onPage: (StudioPage) -> Unit, onSettings: () -> Unit) {
     val home = page == StudioPage.HOME
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PhoneIconButton(
+        StudioIconButton(
             symbol = if (home) StudioSymbol.Menu else StudioSymbol.Back,
             label = if (home) "打开工程列表" else "返回首页",
             tint = colors.onSurface,
             fill = colors.surfaceContainerLow,
             onClick = { onPage(if (home) StudioPage.PROJECTS else StudioPage.HOME) },
         )
-        Text(
-            if (home) "AAH Studio" else page.title,
-            modifier = Modifier.weight(1f).semantics { heading() },
-            style = MaterialTheme.typography.titleMedium,
-            color = colors.onBackground,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        PhoneIconButton(StudioSymbol.Settings, "模型与界面设置", colors.onSurface,
+        AnimatedContent(
+            page, modifier = Modifier.weight(1f), contentAlignment = Alignment.Center,
+            transitionSpec = {
+                (slideInVertically(tween(200, easing = StudioEase)) { it / 3 } + fadeIn(tween(150, 45))
+                    togetherWith slideOutVertically(tween(130)) { -it / 4 } + fadeOut(tween(90))).using(null)
+            },
+            label = "phone title",
+        ) { shown ->
+            Text(
+                when (shown) {
+                    StudioPage.HOME -> "AAH Studio"
+                    StudioPage.SESSION -> sessionTitle
+                    StudioPage.PROJECTS -> shown.title
+                },
+                modifier = Modifier.fillMaxWidth().studioActive(shown == page).semantics { heading() },
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.onBackground,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        StudioIconButton(StudioSymbol.Settings, "模型与界面设置", colors.onSurface,
             colors.surfaceContainerLow, onSettings)
     }
 }
@@ -171,42 +184,46 @@ private fun PhoneHeader(page: StudioPage, onPage: (StudioPage) -> Unit, onSettin
 @Composable
 private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(28.dp)
+    val shape = RoundedCornerShape(22.dp)
+    val position by animateFloatAsState(page.ordinal.toFloat(),
+        spring(dampingRatio = 1f, stiffness = 540f), label = "navigation indicator")
     Surface(
         modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth()
             .padding(start = 14.dp, end = 14.dp, top = 3.dp, bottom = 7.dp),
         shape = shape,
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.outlineVariant),
+        color = Color.Transparent,
     ) {
         Row(
-            Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 5.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 5.dp, vertical = 4.dp)
+                .studioActive(page != StudioPage.SESSION)
+                .drawBehind {
+                    val center = size.width * (position + .5f) / StudioPage.entries.size
+                    val x = if (layoutDirection == LayoutDirection.Rtl) size.width - center else center
+                    drawRoundRect(colors.primaryContainer, Offset(x - 26.dp.toPx(), 4.dp.toPx()),
+                        Size(52.dp.toPx(), 27.dp.toPx()), CornerRadius(14.dp.toPx()))
+                },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             StudioPage.entries.forEach { destination ->
                 val active = page == destination
                 val interactions = remember { MutableInteractionSource() }
                 val pressed by interactions.collectIsPressedAsState()
-                val iconScale by animateFloatAsState(if (pressed) .87f else 1f,
-                    spring(stiffness = 850f), label = "tab press")
-                val background by animateColorAsState(
-                    if (active) colors.primaryContainer else Color.Transparent,
-                    spring(stiffness = 650f), label = "selected destination",
-                )
+                val iconScale by animateFloatAsState(if (pressed) .87f else if (active) 1.06f else 1f,
+                    spring(dampingRatio = .82f, stiffness = 850f), label = "tab press")
                 val tint by animateColorAsState(
                     if (active) colors.onPrimaryContainer else colors.onSurfaceVariant,
-                    spring(stiffness = 650f), label = "destination ink",
+                    tween(160), label = "destination ink",
                 )
                 Column(
                     Modifier.weight(1f).heightIn(min = 54.dp).clip(RoundedCornerShape(22.dp))
                         .selectable(active, role = Role.Tab, interactionSource = interactions,
                             indication = ripple(), onClick = { onPage(destination) })
-                        .padding(vertical = 3.dp),
+                        .padding(top = 4.dp, bottom = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
+                    verticalArrangement = Arrangement.Top,
                 ) {
                     Box(
-                        Modifier.size(width = 52.dp, height = 27.dp).background(background, CircleShape),
+                        Modifier.size(width = 52.dp, height = 27.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         StudioMark(destination.symbol, Modifier.size(20.dp).graphicsLayer {
@@ -233,7 +250,8 @@ private fun StudioHome(
     onValue: (String) -> Unit,
     onSend: () -> Unit,
     onContinue: () -> Unit,
-    onChooseMode: () -> Unit,
+    resources: List<StudioProjectAction>,
+    attachments: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val greeting = when (LocalTime.now().hour) {
@@ -254,11 +272,11 @@ private fun StudioHome(
             ) {
                 Text(
                     greeting, Modifier.semantics { heading() },
-                    style = MaterialTheme.typography.displaySmall,
-                    color = colors.onBackground,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
-                Spacer(Modifier.height(23.dp))
+                Spacer(Modifier.height(18.dp))
                 PhoneProjectCard(
                     title = when {
                         running -> "查看正在运行的任务"
@@ -270,14 +288,15 @@ private fun StudioHome(
                 )
             }
         }
-        PhoneComposer(
-            value, onValue, "给 AAH 一条指令", "新任务指令", "发送任务", onSend,
-            modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth()
-                .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 6.dp),
-            canSend = homeEnabled && value.isNotBlank(),
-            onChooseMode = onChooseMode,
-            modeEnabled = homeEnabled,
-        )
+        Column(Modifier.widthIn(max = 520.dp).fillMaxWidth()
+            .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 6.dp)) {
+            attachments()
+            PhoneComposer(
+                value, onValue, onSend, modifier = Modifier.fillMaxWidth(),
+                canSend = homeEnabled && value.isNotBlank(),
+                resources = resources, controlsEnabled = homeEnabled,
+            )
+        }
     }
 }
 
@@ -288,46 +307,48 @@ internal fun PhoneProjectCard(
     onClick: () -> Unit,
     enabled: Boolean = true,
 ) {
+    val colors = MaterialTheme.colorScheme
     val interactions = remember { MutableInteractionSource() }
     val pressed by interactions.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) .982f else 1f,
         spring(stiffness = 800f), label = "project card press")
     val shape = RoundedCornerShape(23.dp)
-    val ink = Color(0xFFF9F7FF)
-    val plate = Brush.linearGradient(listOf(Color(0xFF30286D), Color(0xFF4B3B9D)))
     Box(
         Modifier.widthIn(max = 476.dp).fillMaxWidth().graphicsLayer {
             scaleX = scale
             scaleY = scale
             alpha = if (enabled) 1f else .7f
         }
-            .clip(shape).background(plate).border(1.dp, Color(0xFF7664CB), shape)
-            .clickable(enabled = enabled, interactionSource = interactions, indication = ripple(color = ink),
+            .clip(shape).background(colors.surface).border(1.dp, colors.outlineVariant, shape)
+            .clickable(enabled = enabled, interactionSource = interactions, indication = ripple(),
                 role = Role.Button, onClick = onClick),
     ) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 114.dp).padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+            Modifier.fillMaxWidth().heightIn(min = 92.dp).padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(
                 Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(title, style = MaterialTheme.typography.titleLarge, color = ink,
+                Text(title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (!detail.isNullOrBlank()) {
-                    Text(detail, style = MaterialTheme.typography.bodySmall, color = Color(0xFFE1D9FF),
+                    Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
-            FolderIllustration(Modifier.size(width = 79.dp, height = 77.dp))
-            StudioMark(StudioSymbol.Chevron, Modifier.size(16.dp), ink)
+            FolderIllustration(Modifier.size(width = 62.dp, height = 60.dp))
+            StudioMark(StudioSymbol.Chevron, Modifier.size(16.dp), colors.onSurfaceVariant)
         }
     }
 }
 
 @Composable
 private fun FolderIllustration(modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    val folderLight = colors.primary.copy(alpha = .40f).compositeOver(colors.surface)
+    val folderShade = colors.primary.copy(alpha = .60f).compositeOver(colors.surface)
     Canvas(modifier) {
         scale(size.width / 80f, size.height / 80f, pivot = Offset.Zero) {
             rotate(-8f, Offset(42f, 41f)) {
@@ -346,13 +367,13 @@ private fun FolderIllustration(modifier: Modifier) {
                     quadraticTo(9f, 63f, 9f, 56f)
                     close()
                 }
-                drawOval(Color(0xFF211B57).copy(alpha = .42f), Offset(8f, 55f), Size(64f, 14f))
-                drawPath(back, Color(0xFF8874E6))
-                drawRoundRect(Color(0xFFE7DEF9), Offset(18f, 25f), Size(42f, 28f), CornerRadius(3f))
+                drawOval(Color.Black.copy(alpha = .12f), Offset(8f, 55f), Size(64f, 14f))
+                drawPath(back, folderShade)
+                drawRoundRect(colors.surfaceContainerHighest, Offset(18f, 25f), Size(42f, 28f), CornerRadius(3f))
                 rotate(7f, Offset(48f, 35f)) {
-                    drawRoundRect(Color(0xFFF8F3FF), Offset(33f, 23f), Size(31f, 30f), CornerRadius(3f))
-                    drawRoundRect(Color(0xFFAB98E3), Offset(39f, 29f), Size(15f, 2f), CornerRadius(1f))
-                    drawRoundRect(Color(0xFFCCBEEF), Offset(39f, 34f), Size(10f, 2f), CornerRadius(1f))
+                    drawRoundRect(colors.surfaceBright, Offset(33f, 23f), Size(31f, 30f), CornerRadius(3f))
+                    drawRoundRect(colors.outline, Offset(39f, 29f), Size(15f, 2f), CornerRadius(1f))
+                    drawRoundRect(colors.outlineVariant, Offset(39f, 34f), Size(10f, 2f), CornerRadius(1f))
                 }
                 val front = Path().apply {
                     moveTo(11f, 37f)
@@ -367,9 +388,9 @@ private fun FolderIllustration(modifier: Modifier) {
                     close()
                 }
                 drawPath(front, Brush.verticalGradient(
-                    listOf(Color(0xFFDDD2FF), Color(0xFFA897F2)), startY = 37f, endY = 64f,
+                    listOf(folderLight, folderShade), startY = 37f, endY = 64f,
                 ))
-                drawRoundRect(Color(0xFFF2EAFF), Offset(18f, 48f), Size(15f, 3f), CornerRadius(1.5f))
+                drawRoundRect(Color.White.copy(alpha = .68f), Offset(18f, 48f), Size(15f, 3f), CornerRadius(1.5f))
             }
         }
     }
@@ -379,29 +400,28 @@ private fun FolderIllustration(modifier: Modifier) {
 internal fun PhoneComposer(
     value: String,
     onValue: (String) -> Unit,
-    placeholder: String,
-    description: String,
-    sendLabel: String,
     onSend: () -> Unit,
-    modifier: Modifier = Modifier,
-    canSend: Boolean = true,
-    editable: Boolean = true,
-    onChooseMode: (() -> Unit)? = null,
-    modeEnabled: Boolean = true,
-    onCancel: (() -> Unit)? = null,
-    sendSymbol: StudioSymbol = StudioSymbol.Send,
+    modifier: Modifier,
+    canSend: Boolean,
+    resources: List<StudioProjectAction>,
+    controlsEnabled: Boolean,
+    running: Boolean = false,
+    onCancel: () -> Unit = {},
+    label: String = "发送任务",
+    fieldLabel: String = "新任务指令",
+    hint: String = "给 AAH 一条指令",
 ) {
     val colors = MaterialTheme.colorScheme
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(25.dp)
+    val shape = RoundedCornerShape(26.dp)
     val border by animateColorAsState(
         if (focused) colors.primary else colors.outlineVariant,
         spring(stiffness = 700f), label = "composer outline",
     )
     val send = {
-        if (canSend) {
+        if (canSend && controlsEnabled && !running) {
             focusManager.clearFocus()
             keyboard?.hide()
             onSend()
@@ -409,31 +429,19 @@ internal fun PhoneComposer(
     }
     Row(
         modifier.background(colors.surface, shape).border(1.dp, border, shape)
-            .padding(start = if (onChooseMode == null) 14.dp else 4.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+            .padding(horizontal = 4.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (onChooseMode != null) {
-            PhoneIconButton(
-                StudioSymbol.Plus, "选择任务模式",
-                if (modeEnabled) colors.onSurface else colors.onSurface.copy(alpha = .38f),
-                colors.surfaceContainerLow,
-                onClick = {
-                    focusManager.clearFocus()
-                    keyboard?.hide()
-                    onChooseMode()
-                },
-                enabled = modeEnabled,
-            )
+        StudioResourcesButton(resources, controlsEnabled) {
+            focusManager.clearFocus()
+            keyboard?.hide()
         }
         BasicTextField(
             value = value,
             onValueChange = onValue,
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).onFocusChanged { focused = it.isFocused }
-                .semantics { contentDescription = description },
-            enabled = editable,
-            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                color = if (editable) colors.onSurface else colors.onSurfaceVariant,
-            ),
+                .semantics { contentDescription = fieldLabel },
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
             cursorBrush = SolidColor(colors.primary),
             maxLines = 3,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -443,10 +451,10 @@ internal fun PhoneComposer(
                     contentAlignment = Alignment.CenterStart) {
                     if (value.isEmpty()) {
                         Text(
-                            placeholder, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyLarge,
+                            hint, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyLarge,
                             color = colors.onSurfaceVariant,
-                            textAlign = if (onChooseMode != null && !focused) TextAlign.Center else TextAlign.Start,
-                            maxLines = if (onChooseMode != null) 1 else 2,
+                            textAlign = TextAlign.Start,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -454,31 +462,30 @@ internal fun PhoneComposer(
                 }
             },
         )
-        if (onCancel != null) {
-            PhoneIconButton(StudioSymbol.Stop, "取消任务", colors.onErrorContainer, colors.errorContainer, onCancel)
-        } else {
-            PhoneIconButton(
-                sendSymbol, sendLabel,
-                if (canSend) colors.onPrimary else colors.onSurfaceVariant.copy(alpha = .65f),
-                if (canSend) colors.primary else colors.surfaceContainerLow,
-                onClick = send, enabled = canSend,
-            )
-        }
+        StudioIconButton(
+            if (running) StudioSymbol.Stop else StudioSymbol.Send,
+            if (running) "取消任务" else label,
+            when { running -> colors.error; canSend -> colors.onPrimary; else -> colors.onSurfaceVariant },
+            when { running -> colors.errorContainer; canSend -> colors.primary; else -> colors.surfaceContainerLow },
+            onClick = if (running) onCancel else send, enabled = canSend || running,
+        )
     }
 }
 
 @Composable
-private fun PhoneIconButton(
+internal fun StudioIconButton(
     symbol: StudioSymbol,
     label: String,
-    tint: Color,
-    fill: Color,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    fill: Color = Color.Transparent,
     onClick: () -> Unit,
     enabled: Boolean = true,
 ) {
     val interactions = remember { MutableInteractionSource() }
     val pressed by interactions.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) .9f else 1f,
+    val ink by animateColorAsState(tint, tween(145), label = "icon tint")
+    val surface by animateColorAsState(fill, tween(155), label = "icon surface")
+    val scale by animateFloatAsState(if (pressed) .91f else 1f,
         spring(stiffness = 900f), label = "icon press")
     Box(
         Modifier.size(48.dp).clip(CircleShape)
@@ -491,11 +498,17 @@ private fun PhoneIconButton(
             Modifier.size(40.dp).graphicsLayer {
                 scaleX = scale
                 scaleY = scale
+                alpha = if (enabled) 1f else .62f
             }
-                .background(fill, CircleShape),
+                .background(surface, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            StudioMark(symbol, Modifier.size(20.dp), tint)
+            AnimatedContent(symbol, transitionSpec = {
+                (scaleIn(tween(175, easing = StudioEase), initialScale = .72f) + fadeIn(tween(140, 35))
+                    togetherWith scaleOut(tween(95), targetScale = .78f) + fadeOut(tween(90))).using(null)
+            }, label = "icon change") { icon ->
+                StudioMark(icon, Modifier.size(20.dp), ink)
+            }
         }
     }
 }

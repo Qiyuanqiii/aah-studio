@@ -32,6 +32,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("androidx.core:core:1.18.0")
     constraints {
         implementation("androidx.lifecycle:lifecycle-runtime:2.10.0")

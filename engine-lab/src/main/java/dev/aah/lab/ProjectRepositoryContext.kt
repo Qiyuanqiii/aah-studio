@@ -1,5 +1,7 @@
 package dev.aah.lab
 
+import com.google.re2j.Pattern
+import com.google.re2j.PatternSyntaxException
 import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
@@ -36,6 +38,27 @@ internal object ProjectRepositoryContext {
             name != ".env" && !name.startsWith(".env.") && name != ".envrc" &&
             name.substringAfterLast('.', "") !in credentialExtensions
     }
+}
+
+internal fun projectFilenameGlob(glob: String): (String) -> Boolean {
+    if (glob.isEmpty()) return { true }
+    require(glob.length <= 255 && glob != "." && glob != ".." &&
+        glob.none { it == '/' || it == '\\' || it == ':' || it.isISOControl() }) {
+        "文件名通配符仅匹配文件名，请用 directory 指定目录"
+    }
+    val pattern = Pattern.compile(buildString {
+        for (char in glob) {
+            when (char) {
+                '*' -> append(".*")
+                '?' -> append('.')
+                else -> {
+                    if (char in ".+^$|(){}[]") append('\\')
+                    append(char)
+                }
+            }
+        }
+    })
+    return { path -> pattern.matcher(path.substringAfterLast('/')).matches() }
 }
 
 internal data class ProjectTextPosition(val line: Int = 1, val column: Int = 1)
@@ -135,59 +158,115 @@ internal data class ProjectSearchCursor(
 }
 
 internal data class ProjectTextMatch(val path: String, val line: Int, val preview: String)
-internal data class ProjectSearchPage(val matches: List<ProjectTextMatch>, val next: ProjectSearchCursor?)
+internal data class ProjectSearchPage(
+    val matches: List<ProjectTextMatch>,
+    val next: ProjectSearchCursor?,
+    val skippedLongLines: Int = 0,
+)
 
-internal class ProjectTextSearch(private val query: String) {
+internal class ProjectTextSearch(private val query: String, regex: Boolean = false) {
+    init {
+        require(query.length in 1..256 && '\n' !in query && '\r' !in query) { "请输入 1 至 256 个字符的单行搜索词" }
+    }
+
+    private val pattern = if (regex) compilePattern(query) else null
     val matches = mutableListOf<ProjectTextMatch>()
+    var skippedLongLines = 0
+        private set
     private var charsLeft = 1_000_000
     private var resultLength = 0
-    val full: Boolean get() = charsLeft <= 0 || matches.size >= 24 || resultLength >= 8_000
+    private var regexWorkLeft = 8_000_000
+    val full: Boolean get() = charsLeft <= 0 || matches.size >= 24 || resultLength >= 8_000 || regexWorkLeft <= 0
 
     fun scan(path: String, reader: ProjectTextReader, cursor: ProjectSearchCursor?): ProjectSearchCursor? {
         val matchCount = matches.size
         val previousLength = resultLength
+        val previousSkipped = skippedLongLines
         try {
             reader.seek(cursor?.position ?: ProjectTextPosition())
-            var tail = ""
-            var matchedLine = cursor?.matchedLine == true && cursor.position.line == reader.position.line
-            while (!full && reader.hasMore()) {
-                val start = reader.position
-                val chunk = reader.readChunk(minOf(charsLeft, 4096))
-                charsLeft -= chunk.length
-                if (!matchedLine) {
-                    val window = tail + chunk.trimEnd('\r', '\n')
-                    val match = window.indexOf(query, (tail.length - query.length + 1).coerceAtLeast(0))
-                    if (match >= 0) {
-                        val from = window.characterBoundary(maxOf(0, match - 80))
-                        val to = window.characterBoundary(minOf(window.length, match + query.length + 80))
-                        val preview = window.substring(from, to)
-                        matches += ProjectTextMatch(path, start.line, preview)
-                        resultLength += path.length + preview.length + 16
-                        matchedLine = true
-                    }
-                    tail = window.substring(window.characterBoundary(maxOf(0, window.length - query.length - 80)))
-                }
-                if (reader.position.line != start.line) {
-                    tail = ""
-                    matchedLine = false
-                }
-            }
-            if (!reader.hasMore()) return null
-            val next = reader.position
-            // Preserve a match whose first characters fall on this page and whose last characters follow it.
-            val resume = if (matchedLine) next else next.copy(column = maxOf(1, next.column - query.length))
-            return ProjectSearchCursor(path, resume, matchedLine)
+            return if (pattern == null) scanLiteral(path, reader, cursor) else scanRegex(path, reader, pattern)
         } catch (_: CharacterCodingException) {
-            matches.subList(matchCount, matches.size).clear()
-            resultLength = previousLength
-            return null
+            // Clear this file's matches below.
         } catch (_: ProjectTextFormatException) {
-            matches.subList(matchCount, matches.size).clear()
-            resultLength = previousLength
-            return null
+            // Clear this file's matches below.
         }
+        matches.subList(matchCount, matches.size).clear()
+        resultLength = previousLength
+        skippedLongLines = previousSkipped
+        return null
+    }
+
+    private fun scanLiteral(path: String, reader: ProjectTextReader, cursor: ProjectSearchCursor?): ProjectSearchCursor? {
+        var tail = ""
+        var matchedLine = cursor?.matchedLine == true && cursor.position.line == reader.position.line
+        while (!full && reader.hasMore()) {
+            val start = reader.position
+            val chunk = reader.readChunk(minOf(charsLeft, 4096))
+            charsLeft -= chunk.length
+            if (!matchedLine) {
+                val window = tail + chunk.trimEnd('\r', '\n')
+                val match = window.indexOf(query, (tail.length - query.length + 1).coerceAtLeast(0))
+                if (match >= 0) {
+                    addMatch(path, start.line, window, match, match + query.length)
+                    matchedLine = true
+                }
+                tail = window.substring(window.characterBoundary(maxOf(0, window.length - query.length - 80)))
+            }
+            if (reader.position.line != start.line) {
+                tail = ""
+                matchedLine = false
+            }
+        }
+        if (!reader.hasMore()) return null
+        val next = reader.position
+        // Preserve a match whose first characters fall on this page and whose last characters follow it.
+        val resume = if (matchedLine) next else next.copy(column = maxOf(1, next.column - query.length))
+        return ProjectSearchCursor(path, resume, matchedLine)
+    }
+
+    private fun scanRegex(path: String, reader: ProjectTextReader, pattern: Pattern): ProjectSearchCursor? {
+        while (!full && reader.hasMore()) {
+            val start = reader.position
+            val lineStart = start.column == 1
+            val chunk = reader.readChunk(if (lineStart) MAX_REGEX_LINE_CHARS + 1 else minOf(charsLeft, 4096))
+            charsLeft -= chunk.length
+            if (!lineStart) continue // Finish an overlong line without matching an incomplete suffix.
+            val line = chunk.trimEnd('\r', '\n')
+            if (line.length > MAX_REGEX_LINE_CHARS) {
+                skippedLongLines++
+                continue
+            }
+            regexWorkLeft -= (line.length + 1) * pattern.programSize()
+            val match = pattern.matcher(line)
+            if (match.find()) {
+                addMatch(path, start.line, line, match.start(), minOf(match.end(), match.start() + 160))
+            }
+        }
+        return if (reader.hasMore()) ProjectSearchCursor(path, reader.position) else null
+    }
+
+    private fun addMatch(path: String, line: Int, text: String, start: Int, end: Int) {
+        val from = text.characterBoundary(maxOf(0, start - 80))
+        val to = text.characterBoundary(minOf(text.length, end + 80))
+        val preview = text.substring(from, to)
+        matches += ProjectTextMatch(path, line, preview)
+        resultLength += path.length + preview.length + 16
     }
 
     private fun String.characterBoundary(index: Int): Int =
         if (index > 0 && getOrNull(index)?.isLowSurrogate() == true) index - 1 else index
+
+    private companion object {
+        const val MAX_REGEX_LINE_CHARS = 16_384
+
+        fun compilePattern(query: String): Pattern {
+            val pattern = try {
+                Pattern.compile(query)
+            } catch (error: PatternSyntaxException) {
+                throw IllegalArgumentException("正则表达式无效：${error.message.orEmpty()}", error)
+            }
+            require(pattern.programSize() <= 2048) { "正则表达式过于复杂，请简化表达式" }
+            return pattern
+        }
+    }
 }

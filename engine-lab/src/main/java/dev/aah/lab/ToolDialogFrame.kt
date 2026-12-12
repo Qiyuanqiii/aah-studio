@@ -4,12 +4,12 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -17,6 +17,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -41,6 +42,7 @@ internal fun ToolDialogFrame(
     onBack: (() -> Unit)? = null,
     backEnabled: Boolean = true,
     onRequestDismiss: () -> Unit = onDismiss,
+    fullScreen: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Dialog(
@@ -48,7 +50,8 @@ internal fun ToolDialogFrame(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val floating = maxWidth >= 720.dp && maxHeight >= 620.dp
+            val floating = !fullScreen && maxWidth >= 720.dp && maxHeight >= 620.dp
+            val inset = if (floating) 24.dp else 16.dp
             val colors = MaterialTheme.colorScheme
             val view = LocalView.current
             val window = (view.parent as? DialogWindowProvider)?.window
@@ -69,33 +72,30 @@ internal fun ToolDialogFrame(
                 Surface(
                     Modifier.then(if (floating) Modifier.sizeIn(maxWidth = 840.dp, maxHeight = 820.dp) else Modifier)
                         .fillMaxSize(),
-                    shape = if (floating) RoundedCornerShape(24.dp) else RoundedCornerShape(0.dp),
+                    shape = if (floating) MaterialTheme.shapes.extraLarge else RectangleShape,
                     color = colors.surface,
+                    border = if (floating) BorderStroke(1.dp, colors.outlineVariant) else null,
                 ) {
                     Column {
                         Row(
-                            Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 12.dp, vertical = 4.dp),
+                            Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = inset, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             if (onBack != null) {
-                                IconButton(onClick = onBack, enabled = backEnabled) {
-                                    StudioMark(StudioSymbol.Back, Modifier.size(20.dp), description = "返回")
-                                }
+                                StudioIconButton(StudioSymbol.Back, "返回", onClick = onBack, enabled = backEnabled)
                             } else {
-                                StudioMark(symbol, Modifier.padding(start = 8.dp).size(22.dp), colors.primary)
+                                StudioIconTile(symbol, size = 36.dp)
                             }
                             Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-                            IconButton(onClick = onDismiss, enabled = dismissEnabled) {
-                                StudioMark(StudioSymbol.Close, Modifier.size(20.dp), description = "关闭")
-                            }
+                            StudioIconButton(StudioSymbol.Close, "关闭", onClick = onDismiss, enabled = dismissEnabled)
                         }
-                        Box(Modifier.fillMaxWidth().height(2.dp), contentAlignment = Alignment.BottomCenter) {
+                        Box(Modifier.fillMaxWidth().padding(horizontal = inset).height(2.dp), contentAlignment = Alignment.BottomCenter) {
                             HorizontalDivider(color = colors.outlineVariant)
                             ToolBusyIndicator(busy)
                         }
                         Column(
-                            Modifier.weight(1f).fillMaxWidth().padding(horizontal = if (floating) 24.dp else 16.dp),
+                            Modifier.weight(1f).fillMaxWidth().padding(horizontal = inset),
                             content = content,
                         )
                     }
@@ -124,8 +124,8 @@ internal fun ToolRow(
     val colors = MaterialTheme.colorScheme
     val background = if (selected == null) Color.Transparent else {
         animateColorAsState(
-            if (selected) colors.secondaryContainer else Color.Transparent,
-            label = "File row selection",
+            if (selected) colors.primaryContainer else Color.Transparent,
+            label = "tool row selection",
         ).value
     }
     val action = when {
@@ -135,23 +135,30 @@ internal fun ToolRow(
     }
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(9.dp),
+        shape = MaterialTheme.shapes.medium,
         color = background,
-        contentColor = if (selected == true) colors.onSecondaryContainer else colors.onSurface,
+        contentColor = when {
+            !enabled -> colors.onSurface.copy(alpha = .38f)
+            selected == true -> colors.onPrimaryContainer
+            else -> colors.onSurface
+        },
     ) {
         Row(
-            action.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            action.heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            StudioMark(symbol, Modifier.size(19.dp), if (enabled) colors.primary else colors.onSurfaceVariant)
-            Column(Modifier.weight(1f)) {
-                Text(label, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            StudioIconTile(symbol, accented = selected == true, enabled = enabled)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(label, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (supporting != null) {
                     Text(supporting, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
             }
-            if (onClick != null) StudioMark(StudioSymbol.Chevron, Modifier.size(16.dp), colors.onSurfaceVariant)
+            if (onClick != null) {
+                StudioMark(if (selected == true) StudioSymbol.Check else StudioSymbol.Chevron, Modifier.size(14.dp),
+                    if (enabled) colors.onSurfaceVariant else colors.onSurface.copy(alpha = .38f))
+            }
         }
     }
 }
@@ -171,7 +178,7 @@ internal fun ToolNotice(message: String, error: Boolean = false) {
         modifier = Modifier.fillMaxWidth().then(if (error) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
         color = if (error) colors.errorContainer else colors.surfaceContainerLow,
         contentColor = if (error) colors.onErrorContainer else colors.onSurfaceVariant,
-        shape = RoundedCornerShape(10.dp),
+        shape = MaterialTheme.shapes.medium,
     ) {
         Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             StudioMark(if (error) StudioSymbol.Warning else StudioSymbol.Shield, Modifier.size(18.dp))
@@ -187,7 +194,7 @@ internal fun ToolCodeBlock(value: String, modifier: Modifier = Modifier) {
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(10.dp),
+        shape = MaterialTheme.shapes.medium,
     ) {
         SelectionContainer(Modifier.padding(12.dp)) {
             Text(value, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))

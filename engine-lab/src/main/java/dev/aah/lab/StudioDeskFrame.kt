@@ -1,9 +1,7 @@
 package dev.aah.lab
 
 import android.os.Build
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -14,9 +12,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,33 +23,36 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 
 internal enum class DeskTab(val title: String, val symbol: StudioSymbol) {
     SESSION("会话", StudioSymbol.Chat),
@@ -66,11 +64,17 @@ internal enum class DeskTab(val title: String, val symbol: StudioSymbol) {
 internal fun StudioDeskFrame(
     projectName: String?,
     taskTitle: String,
+    sessionInProject: Boolean,
+    sessions: List<StudioTaskSummary>,
+    selectedId: String?,
+    onSelect: (String) -> Unit,
     tab: DeskTab,
     onTab: (DeskTab) -> Unit,
     onNew: () -> Unit,
     onOpen: () -> Unit,
     onSettings: () -> Unit,
+    onTasks: () -> Unit,
+    onLibrary: () -> Unit,
     canChangeProject: Boolean,
     drafting: Boolean,
     onRestore: () -> Unit,
@@ -80,29 +84,63 @@ internal fun StudioDeskFrame(
     val name = projectName?.takeIf { it.isNotBlank() }
     Surface(Modifier.fillMaxSize(), color = colors.surface) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val narrow = maxWidth < 940.dp
             val compact = maxHeight < 420.dp
-            Row(Modifier.fillMaxSize()) {
+            val permanentSidebar = maxWidth >= 820.dp
+            val sidebarWidth = if (maxWidth < 940.dp) 188.dp else 228.dp
+            val inset = if (maxWidth < 940.dp) 16.dp else 24.dp
+            val drawer = rememberDrawerState(DrawerValue.Closed)
+            val scope = rememberCoroutineScope()
+            fun closeDrawer() {
+                if (!permanentSidebar) scope.launch { drawer.close() }
+            }
+            LaunchedEffect(permanentSidebar) {
+                if (permanentSidebar) drawer.snapTo(DrawerValue.Closed)
+            }
+            val sidebar: @Composable (Modifier) -> Unit = { modifier ->
                 DeskSidebar(
-                    projectName = name,
+                    projectName = name.takeIf { sessionInProject },
+                    sessions = sessions, selectedId = selectedId,
+                    onSelect = { closeDrawer(); onSelect(it) },
                     taskTitle = taskTitle,
                     activeTask = !drafting && tab == DeskTab.SESSION,
-                    onTask = { if (drafting) onRestore() else onTab(DeskTab.SESSION) },
-                    onNew = onNew,
-                    onOpen = onOpen,
-                    onSettings = onSettings,
+                    onTask = {
+                        closeDrawer()
+                        if (drafting) onRestore() else onTab(DeskTab.SESSION)
+                    },
+                    onNew = { closeDrawer(); onNew() },
+                    onOpen = { closeDrawer(); onOpen() },
+                    onSettings = { closeDrawer(); onSettings() },
+                    onTasks = { closeDrawer(); onTasks() },
+                    onLibrary = { closeDrawer(); onLibrary() },
                     canChangeProject = canChangeProject,
                     compact = compact,
-                    modifier = Modifier.width(if (narrow) 188.dp else 228.dp).fillMaxHeight(),
+                    modifier = modifier.fillMaxHeight(),
                 )
-                Spacer(Modifier.width(1.dp).fillMaxHeight().background(colors.outlineVariant))
-                DeskMainPane(
-                    name, taskTitle, drafting, tab, onTab,
-                    inset = if (narrow) 20.dp else 38.dp,
-                    compact = compact,
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                    content = content,
-                )
+            }
+            ModalNavigationDrawer(
+                drawerState = drawer,
+                gesturesEnabled = !permanentSidebar,
+                drawerContent = {
+                    if (!permanentSidebar) {
+                        ModalDrawerSheet(drawer, modifier = Modifier.width(256.dp),
+                            drawerContainerColor = colors.surfaceContainerLow) {
+                            sidebar(Modifier.fillMaxWidth())
+                        }
+                    }
+                },
+            ) {
+                Row(Modifier.fillMaxSize()) {
+                    if (permanentSidebar) {
+                        sidebar(Modifier.width(sidebarWidth))
+                        Spacer(Modifier.width(1.dp).fillMaxHeight().background(colors.outlineVariant))
+                    }
+                    DeskMainPane(
+                        name.takeIf { sessionInProject || tab != DeskTab.SESSION }, tab, onTab, inset, compact,
+                        onOpenSidebar = if (permanentSidebar) null else { { scope.launch { drawer.open() } } },
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        content = content,
+                    )
+                }
             }
         }
     }
@@ -113,10 +151,15 @@ private fun DeskSidebar(
     projectName: String?,
     taskTitle: String,
     activeTask: Boolean,
+    sessions: List<StudioTaskSummary>,
+    selectedId: String?,
+    onSelect: (String) -> Unit,
     onTask: () -> Unit,
     onNew: () -> Unit,
     onOpen: () -> Unit,
     onSettings: () -> Unit,
+    onTasks: () -> Unit,
+    onLibrary: () -> Unit,
     canChangeProject: Boolean,
     compact: Boolean,
     modifier: Modifier,
@@ -143,14 +186,14 @@ private fun DeskSidebar(
             DeskNewTask(canChangeProject, onNew)
             Spacer(Modifier.height(if (compact) 12.dp else 26.dp))
             Text(
-                "工程", Modifier.padding(horizontal = 10.dp).semantics { heading() },
+                if (projectName != null) "工程" else "最近会话", Modifier.padding(horizontal = 10.dp).semantics { heading() },
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.onSurfaceVariant,
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.height(4.dp))
             if (projectName != null) {
-                val hasTask = taskTitle.isNotBlank()
+                val hasTask = taskTitle.isNotBlank() || sessions.isNotEmpty()
                 val disclosure by animateFloatAsState(
                     if (expanded) 0f else -90f, tween(150), label = "project disclosure",
                 )
@@ -178,12 +221,25 @@ private fun DeskSidebar(
                 }
             }
             AnimatedVisibility(
-                visible = taskTitle.isNotBlank() && (projectName == null || expanded),
+                visible = (sessions.isNotEmpty() || taskTitle.isNotBlank()) && (projectName == null || expanded),
                 enter = expandVertically(tween(165)) + fadeIn(tween(130)),
                 exit = shrinkVertically(tween(145)) + fadeOut(tween(95)),
             ) {
-                DeskSessionItem(taskTitle, activeTask, onTask, indent = projectName != null)
+                Column {
+                    if (taskTitle.isNotBlank() && sessions.none { it.sessionId == selectedId }) {
+                        DeskSessionItem(taskTitle, activeTask, onTask, indent = projectName != null)
+                    }
+                    sessions.take(6).forEach { session ->
+                        key(session.sessionId) {
+                            DeskSessionItem(session.task, activeTask && selectedId == session.sessionId,
+                                onClick = { onSelect(session.sessionId) }, indent = projectName != null,
+                                enabled = canChangeProject)
+                        }
+                    }
+                }
             }
+            DeskSidebarAction(StudioSymbol.History, "任务中心", onTasks)
+            DeskSidebarAction(StudioSymbol.Layers, "作品库", onLibrary)
             DeskSidebarAction(StudioSymbol.FolderOpen, "打开工程", onOpen, canChangeProject)
             Spacer(Modifier.weight(1f).heightIn(min = 12.dp))
             HorizontalDivider(color = colors.outlineVariant)
@@ -222,41 +278,32 @@ private fun DeskNewTask(enabled: Boolean, onClick: () -> Unit) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val background by animateColorAsState(
-        when {
-            !enabled -> colors.surfaceContainerHigh
-            pressed -> colors.onPrimaryContainer
-            else -> colors.primary
-        },
+        if (pressed) colors.primary else colors.onSurface,
         tween(120),
         label = "new task background",
     )
-    val foreground = when {
-        !enabled -> colors.onSurfaceVariant
-        pressed -> colors.primaryContainer
-        else -> colors.onPrimary
-    }
     Surface(
         onClick = onClick,
         enabled = enabled,
         interactionSource = interactionSource,
         modifier = Modifier.fillMaxWidth(),
         color = background,
-        contentColor = foreground,
-        shape = RoundedCornerShape(10.dp),
+        contentColor = if (enabled) colors.surface else colors.surface.copy(alpha = .6f),
+        shape = RoundedCornerShape(14.dp),
     ) {
         Row(
             Modifier.heightIn(min = 48.dp).padding(horizontal = 13.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            StudioMark(StudioSymbol.Plus, Modifier.size(19.dp))
-            Text("新任务", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            StudioMark(StudioSymbol.Edit, Modifier.size(19.dp))
+            Text("新会话", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
         }
     }
 }
 
 @Composable
-private fun DeskSessionItem(taskTitle: String, active: Boolean, onClick: () -> Unit, indent: Boolean) {
+private fun DeskSessionItem(taskTitle: String, active: Boolean, onClick: () -> Unit, indent: Boolean, enabled: Boolean = true) {
     val colors = MaterialTheme.colorScheme
     val tint by animateColorAsState(
         if (active) colors.onPrimaryContainer else colors.onSurfaceVariant, tween(150), label = "session label",
@@ -271,7 +318,7 @@ private fun DeskSessionItem(taskTitle: String, active: Boolean, onClick: () -> U
         if (indent) Spacer(Modifier.fillMaxHeight().width(1.dp).background(colors.outlineVariant))
         Row(
             Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp)).background(highlight)
-                .clickable(role = Role.Button, onClick = onClick)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
                 .semantics { if (active) stateDescription = "当前会话" }
                 .padding(horizontal = 9.dp, vertical = 7.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -309,8 +356,7 @@ private fun DeskDevice() {
         Build.SUPPORTED_ABIS.firstOrNull()?.takeIf { it.isNotBlank() },
     ).joinToString(" · ")
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(colors.surfaceContainer)
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -329,30 +375,33 @@ private fun DeskDevice() {
 @Composable
 private fun DeskMainPane(
     projectName: String?,
-    taskTitle: String,
-    drafting: Boolean,
     tab: DeskTab,
     onTab: (DeskTab) -> Unit,
     inset: Dp,
     compact: Boolean,
+    onOpenSidebar: (() -> Unit)?,
     modifier: Modifier,
     content: @Composable (DeskTab) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val tabState = rememberSaveableStateHolder()
-    val heading = when (tab) {
-        DeskTab.SESSION -> if (drafting || taskTitle.isBlank()) "新任务" else taskTitle
-        DeskTab.FILES -> "工程文件"
-        DeskTab.BUILD -> "本机构建"
-    }
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = inset),
+            Modifier.widthIn(max = 1340.dp).fillMaxWidth()
+                .padding(start = if (onOpenSidebar == null) inset else 4.dp, end = inset),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (onOpenSidebar != null) {
+                IconButton(onClick = onOpenSidebar) {
+                    StudioMark(StudioSymbol.Menu, description = "打开工程导航")
+                }
+            }
             Row(
-                Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(7.dp),
+                Modifier.weight(1f, fill = false).widthIn(max = 226.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 StudioMark(
@@ -365,44 +414,31 @@ private fun DeskMainPane(
                     maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant,
                 )
             }
-            DeskTabs(tab, onTab)
+            DeskTabs(tab) { next ->
+                focus.clearFocus()
+                keyboard?.hide()
+                onTab(next)
+            }
         }
         HorizontalDivider(color = colors.outlineVariant)
-        Column(Modifier.widthIn(max = 940.dp).fillMaxWidth().weight(1f).padding(horizontal = inset)) {
-            Text(
-                heading,
-                Modifier.padding(top = if (compact) 9.dp else 26.dp, bottom = if (compact) 4.dp else 12.dp)
-                    .semantics { heading() },
-                style = if (compact) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            AnimatedContent(
-                targetState = tab,
-                modifier = Modifier.fillMaxWidth().weight(1f).clipToBounds(),
-                contentAlignment = Alignment.TopStart,
-                transitionSpec = {
-                    val direction = if (targetState.ordinal > initialState.ordinal) 1 else -1
-                    val enter = fadeIn(tween(175)) + slideInHorizontally(
-                        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
-                    ) { width -> (width / 32).coerceAtMost(32) * direction }
-                    val exit = fadeOut(tween(105)) + slideOutHorizontally(tween(140)) { width ->
-                        -(width / 42).coerceAtMost(24) * direction
-                    }
-                    (enter togetherWith exit).using(SizeTransform(clip = false))
-                },
-                label = "workspace pane",
-            ) { displayedTab ->
-                val visible = displayedTab == tab
-                val interaction = if (visible) Modifier else Modifier
-                    .clearAndSetSemantics { hideFromAccessibility() }
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
-                        }
-                    }
-                Box(Modifier.fillMaxSize().then(interaction), propagateMinConstraints = true) {
+        StudioSwitch(tab, "workspace pane",
+            Modifier.widthIn(max = 1340.dp).fillMaxWidth().weight(1f).padding(horizontal = inset),
+            order = { it.ordinal }) { displayedTab ->
+            Column(Modifier.fillMaxSize()) {
+                val heading = when (displayedTab) {
+                    DeskTab.SESSION -> null
+                    DeskTab.FILES -> "工程文件"
+                    DeskTab.BUILD -> "本机构建"
+                }
+                if (heading == null) Spacer(Modifier.height(if (compact) 7.dp else 16.dp))
+                else Text(
+                    heading,
+                    Modifier.padding(top = if (compact) 9.dp else 22.dp, bottom = if (compact) 4.dp else 10.dp)
+                        .semantics { heading() },
+                    style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                Box(Modifier.fillMaxWidth().weight(1f), propagateMinConstraints = true) {
                     tabState.SaveableStateProvider(displayedTab.name) { content(displayedTab) }
                 }
             }
@@ -413,7 +449,7 @@ private fun DeskMainPane(
 @Composable
 private fun DeskTabs(active: DeskTab, onTab: (DeskTab) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val tabWidth = 83.dp
+    val tabWidth = 83.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.36f)
     val indicatorOffset by animateDpAsState(
         tabWidth * active.ordinal,
         spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 600f),

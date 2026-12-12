@@ -69,6 +69,7 @@ internal class ProjectBuildSnapshot(val root: File) : AutoCloseable {
 
 internal open class ProjectAccessException(message: String, cause: Throwable? = null) : IOException(message, cause)
 private class ProjectFileLimitException(path: String) : ProjectAccessException("$path 超过项目文件读取上限")
+private class ProjectMutationUncertain(message: String, cause: Throwable) : ProjectAccessException(message, cause)
 
 /** Reads Android project files through the directory selected with ACTION_OPEN_DOCUMENT_TREE. */
 internal class AndroidProjectTree @JvmOverloads constructor(context: Context, val uri: Uri, private val changes: ProjectChangeJournal.Edit? = null) {
@@ -113,6 +114,43 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
                 child to template.summary
             }
         }
+
+    fun copyVersion(directoryName: String, files: Map<String, String>) =
+        access(write = true, refreshModules = false) {
+            require(validName(directoryName) && directoryName.isNotBlank() && files.isNotEmpty())
+            requireWorkspaceDirectory()
+            createDocuments { creation ->
+                val directory = creation.addDirectory(rootId, directoryName)
+                val child = AndroidProjectTree(appContext, documentUri(directory.id))
+                val parents = mutableMapOf<String, String>()
+                for ((path, content) in files) {
+                    require(isValidPath(path) && ProjectRepositoryContext.allowsFile(path))
+                    var parent = directory.id
+                    var prefix = ""
+                    for (part in path.split('/').dropLast(1)) {
+                        prefix += "$part/"
+                        parent = parents.getOrPut(prefix) { creation.addDirectory(parent, part, onlyNewSiblings = true).id }
+                    }
+                    creation.addFile(child, parent, path, content, textBytes(content, path), onlyNewSiblings = true)
+                }
+                child
+            }
+        }
+
+    fun restoreVersion(files: Map<String, String>, expected: Map<String, String>) = access(write = true) {
+        val current = createBuildSnapshot().use { SourceInput.read(it.root, emptyList()) }
+        val conflict = versionConflicts(expected, current.stamps) + current.omitted
+        check(conflict.isEmpty()) { "工程已变化 · " + conflict.take(6).joinToString() }
+        val remaining = current.text.keys - files.keys
+        check(remaining.isEmpty()) { "恢复需要移除文件，请改用副本 · " + remaining.take(6).joinToString() }
+        val changed = files.filter { (path, text) -> current.text[path] != text }
+        changed.keys.forEach(::requireFilePath)
+        changed.forEach { (path, content) ->
+            check(fileStamp(path) == expected[path]) { "恢复时文件发生变化 · $path" }
+            writeFile(path, content)
+        }
+        changed.size
+    }
 
     fun initializeProject(applicationId: String, appName: String): String = access(write = true, refreshModules = false) {
         val template = ComposeProjectTemplate(applicationId, appName)
@@ -188,19 +226,36 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         files.sortedBy(ProjectFile::path)
     }
 
+    fun deliveryText(path: String) = access {
+        require(ProjectRepositoryContext.allowsFile(path)) { "不能交付受保护的文件" }
+        readText(repositoryFile(path), path)
+    }
+
+    fun fileStamp(path: String): String? = access {
+        requireFilePath(path)
+        resolve(path)?.let { studioDigest(readText(it, path)) }
+    }
+
     fun readFile(path: String): String = access {
         requireFilePath(path)
         readText(requireDocument(path), path)
     }
 
-    fun listRepositoryFiles(directory: String, after: String): ProjectFilePage =
-        listRepositoryPage(directory, after, limit = 192, recursive = true)
+    fun listRepositoryFiles(directory: String, after: String, glob: String = ""): ProjectFilePage =
+        listRepositoryPage(directory, after, limit = 192, recursive = true, glob = glob)
 
     fun browseRepository(directory: String, after: String): ProjectFilePage =
         listRepositoryPage(directory, after, limit = 96, recursive = false)
 
-    private fun listRepositoryPage(directory: String, after: String, limit: Int, recursive: Boolean): ProjectFilePage =
+    private fun listRepositoryPage(
+        directory: String,
+        after: String,
+        limit: Int,
+        recursive: Boolean,
+        glob: String = "",
+    ): ProjectFilePage =
         access(refreshModules = false) {
+            val matchesFilename = projectFilenameGlob(glob)
             val root = repositoryDirectory(directory)
             if (after.isNotEmpty()) requireRepositoryAfter(directory, after)
             val files = mutableListOf<ProjectFile>()
@@ -211,7 +266,7 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
                 if (files.size == limit || scanned == 192 || outputChars + path.length + 1 > 12_000) {
                     return@access ProjectFilePage(files, last)
                 }
-                if (file.directory || isRepositoryText(file, path)) {
+                if (matchesFilename(path) && (file.directory || isRepositoryText(file, path))) {
                     files += ProjectFile(path, file.size, file.directory)
                     outputChars += path.length + 1
                 }
@@ -221,23 +276,31 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
             ProjectFilePage(files)
         }
 
-    fun searchRepository(query: String, directory: String, after: ProjectSearchCursor?): ProjectSearchPage =
+    fun searchRepository(
+        query: String,
+        directory: String,
+        after: ProjectSearchCursor?,
+        regex: Boolean = false,
+        glob: String = "",
+    ): ProjectSearchPage =
         access(refreshModules = false) {
+            val search = ProjectTextSearch(query, regex)
+            val matchesFilename = projectFilenameGlob(glob)
             val root = repositoryDirectory(directory)
             if (after != null) requireRepositoryAfter(directory, after.path)
-            val search = ProjectTextSearch(query)
             var scanned = 0
             for ((path, file) in repositoryEntries(directory, root, after?.path.orEmpty(), includeAfter = true)) {
                 if (search.full || scanned == 192) {
-                    return@access ProjectSearchPage(search.matches, ProjectSearchCursor(path, ProjectTextPosition()))
+                    return@access ProjectSearchPage(search.matches, ProjectSearchCursor(path, ProjectTextPosition()), search.skippedLongLines)
                 }
+                scanned++
+                if (!matchesFilename(path)) continue
                 val cursor = ProjectTextReader(openFile(file, path)).use { reader ->
                     search.scan(path, reader, after?.takeIf { it.path == path })
                 }
-                if (cursor != null) return@access ProjectSearchPage(search.matches, cursor)
-                scanned++
+                if (cursor != null) return@access ProjectSearchPage(search.matches, cursor, search.skippedLongLines)
             }
-            ProjectSearchPage(search.matches, null)
+            ProjectSearchPage(search.matches, null, search.skippedLongLines)
         }
 
     fun readRepositoryPage(path: String, first: ProjectTextPosition, maxChars: Int, maxLines: Int): ProjectTextPage =
@@ -245,19 +308,92 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
             readRepositoryPage(repositoryFile(path), path, first, maxChars, maxLines)
         }
 
-    fun openEditorFile(path: String, first: ProjectTextPosition?): ProjectEditorDocument = access(refreshModules = false) {
+    fun rootInstructions(): ProjectTextPage? = access(refreshModules = false) {
+        val path = "AGENTS.md"
+        val file = child(requireRootDirectory().id, path, bounded = false) ?: return@access null
+        if (file.directory) throw ProjectAccessException("$path 应为 UTF-8 文本文件")
+        readRepositoryPage(file, path, ProjectTextPosition(), 4096, 160)
+    }
+
+    fun listStudioSkills(after: String?): StudioSkillCatalog = access(refreshModules = false) {
+        require(after == null || validStudioSkillName(after)) { "技能续页位置无效" }
+        val candidates = sortedMapOf<String, MutableList<Pair<String, Entry>>>()
+        for ((prefix, directory) in studioSkillDirectories()) {
+            val names = mutableSetOf<String>()
+            for (candidate in children(directory.id)) {
+                val name = candidate.name
+                if (!candidate.directory || !validStudioSkillName(name) || after != null && name <= after) continue
+                if (!names.add(name)) throw ProjectAccessException("技能目录存在重名项目 $prefix/skills/$name")
+                candidates.getOrPut(name, ::mutableListOf).add(prefix to candidate)
+            }
+        }
+        var scanned = 0
+        var skipped = 0
+        var last: String? = null
+        val skills = mutableListOf<StudioSkill>()
+        for ((name, options) in candidates) {
+            if (scanned == 20) return@access StudioSkillCatalog(skills, last, skipped)
+            scanned++
+            last = name
+            val skill = findStudioSkill(name, options)
+            if (skill == null) skipped++ else skills += skill.first
+        }
+        StudioSkillCatalog(skills, null, skipped)
+    }
+
+    fun readStudioSkill(name: String, first: ProjectTextPosition): Pair<String, ProjectTextPage> = access(refreshModules = false) {
+        require(validStudioSkillName(name)) { "请输入有效的技能名称" }
+        require(first.line >= 1 && first.column >= 1) { "技能行号和列号从 1 开始" }
+        val candidates = studioSkillDirectories().mapNotNull { (prefix, directory) ->
+            child(directory.id, name)?.takeIf { it.directory }?.let { prefix to it }
+        }
+        val (skill, entry) = findStudioSkill(name, candidates)
+            ?: throw StudioExtensionToolException("找不到包含有效 SKILL.md 的技能 $name")
+        val output = ByteArrayOutputStream()
+        copyFile(entry, skill.path, 64 * 1024L, output)
+        val page = ProjectTextReader(output.toByteArray().inputStream()).use { reader -> reader.readPage(first, 6_000, 200) }
+        skill.path to page
+    }
+
+    private fun studioSkillDirectories(): List<Pair<String, Entry>> {
+        val root = requireRootDirectory()
+        return projectSkillRoots.mapNotNull { prefix ->
+            val directory = child(root.id, prefix)?.takeIf { it.directory } ?: return@mapNotNull null
+            child(directory.id, "skills")?.takeIf { it.directory }?.let { prefix to it }
+        }
+    }
+
+    private fun findStudioSkill(name: String, candidates: List<Pair<String, Entry>>): Pair<StudioSkill, Entry>? {
+        for ((prefix, directory) in candidates) {
+            val file = child(directory.id, "SKILL.md")?.takeUnless { it.directory } ?: continue
+            val path = "$prefix/skills/$name/SKILL.md"
+            if (!ProjectRepositoryContext.allowsFile(path) || file.flags and Document.FLAG_VIRTUAL_DOCUMENT != 0) continue
+            val header = try {
+                ProjectTextReader(openFile(file, path)).use { it.readPage(ProjectTextPosition(), 4096, 80) }
+            } catch (_: CharacterCodingException) {
+                continue
+            } catch (_: ProjectTextFormatException) {
+                continue
+            }
+            val description = studioSkillDescription(header.content, name) ?: continue
+            return StudioSkill(name, path, description) to file
+        }
+        return null
+    }
+
+    fun openEditorFile(path: String, first: ProjectTextPosition?): ProjectEditorDocument = access(refreshModules = first == null) {
         val file = repositoryFile(path)
-        val writable = first == null && file.flags and Document.FLAG_SUPPORTS_WRITE != 0 &&
-            file.size?.let { it <= MAX_TEXT_BYTES } != false && hasWriteGrant() &&
+        val fitsEditor = first == null && file.size?.let { it <= MAX_TEXT_BYTES } != false
+        val writable = fitsEditor && file.flags and Document.FLAG_SUPPORTS_WRITE != 0 && hasWriteGrant() &&
             try {
                 refreshProjectModules()
                 inProjectScope(path) && !isProjectDir(path)
             } catch (_: IOException) {
                 false
             }
-        if (writable) {
+        if (fitsEditor && (writable || path.endsWith(".svg", ignoreCase = true))) {
             try {
-                return@access ProjectEditorDocument(ProjectTextPage(readText(file, path)), editable = true)
+                return@access ProjectEditorDocument(ProjectTextPage(readText(file, path)), editable = writable)
             } catch (_: ProjectFileLimitException) {
                 // A provider can omit a document's size or return an outdated size.
             }
@@ -369,6 +505,115 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         save(path, file, before, after, textBytes(after, path))
     }
 
+    fun applyProjectPatch(edits: List<ProjectPatchEdit>, protectFileClearing: Boolean): ProjectPatchResult = access(write = true) {
+        val journal = checkNotNull(changes) { "多文件补丁需要项目任务的更改记录" }
+        require(edits.size in 1..20) { "每个多文件补丁须包含 1 至 20 个文件" }
+        require(edits.all { it.path.length in 1..1024 } && edits.sumOf { it.path.length } <= 4096) { "补丁路径过长" }
+        require(edits.distinctBy(ProjectPatchEdit::path).size == edits.size) { "每个补丁文件路径只能出现一次" }
+
+        val files = mutableSetOf<String>()
+        val creations = mutableSetOf<Pair<String, String>>()
+        var checkedPath: String? = null
+        val planned = try {
+            val prepared = edits.map { edit ->
+                checkedPath = edit.path
+                val plan = preparePatchEdit(edit, protectFileClearing)
+                val unique = if (plan.file != null) files.add(plan.file.id)
+                    else creations.add(requireNotNull(plan.parentId) to edit.path.substringAfterLast('/'))
+                if (!unique) throw ProjectChangeConflict(edit.path, "不同的补丁路径指向同一文档：${edit.path}")
+                plan
+            }
+            checkedPath = null
+            journal.preflight(prepared.associate { it.edit.path to it.before }, journalTarget)
+            prepared
+        } catch (error: Exception) {
+            val failure = patchFailure(error, checkedPath)
+            return@access ProjectPatchResult(failure = failure, remaining = edits.map { it.path }.filter { it != failure.path })
+        }
+
+        val changed = mutableListOf<String>()
+        val unchanged = mutableListOf<String>()
+        for ((index, plan) in planned.withIndex()) {
+            val (path, expected, content) = plan.edit
+            try {
+                checkInterrupted()
+                if (expected == content) {
+                    if (journalTarget.image(path) != plan.before) {
+                        throw ProjectChangeConflict(path, "补丁预检后文件已更改：$path")
+                    }
+                    unchanged += path
+                } else {
+                    if (plan.file != null) {
+                        save(path, plan.file, expected, content, plan.bytes)
+                    } else {
+                        val parent = resolve(path.substringBeforeLast('/', ""))
+                        if (parent == null || parent.id != plan.parentId) {
+                            throw ProjectChangeConflict(path, "补丁预检后父目录已更改：$path")
+                        }
+                        createDocuments { it.addFile(this, parent.id, path, content, plan.bytes) }
+                    }
+                    changed += path
+                }
+            } catch (error: Exception) {
+                if (error is CancellationException || error is ToolApprovalDenied) throw error
+                val mayHaveChanged = when (error) {
+                    is ProjectChangeConflict -> false
+                    is ProjectMutationUncertain -> true
+                    else -> try {
+                        plan.before != journalTarget.image(path)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        true
+                    }
+                }
+                val failure = patchFailure(error, path, mayHaveChanged)
+                return@access ProjectPatchResult(changed, unchanged, failure, edits.drop(index + 1).map(ProjectPatchEdit::path))
+            }
+        }
+        ProjectPatchResult(changed, unchanged)
+    }
+
+    private data class PreparedPatchEdit(
+        val edit: ProjectPatchEdit,
+        val file: Entry?,
+        val parentId: String?,
+        val bytes: ByteArray,
+    ) {
+        val before get() = file?.let { ProjectChangeJournal.Image(it.id, edit.expected) }
+    }
+
+    private fun preparePatchEdit(edit: ProjectPatchEdit, protectFileClearing: Boolean): PreparedPatchEdit {
+        val (path, expected, content) = edit
+        requireFilePath(path)
+        require(ProjectRepositoryContext.allowsFile(path)) { "补丁仅支持可读取的项目文本文件：$path" }
+        val bytes = patchTextBytes(content, path)
+        expected?.let { patchTextBytes(it, path) }
+        val file = resolve(path)
+        if (file?.directory == true || (file == null) != (expected == null) ||
+            file != null && readText(file, path) != expected) {
+            throw ProjectChangeConflict(path, "补丁预期原文与当前文件不符：$path")
+        }
+        if (protectFileClearing) checkFileClearing(path, expected, content)
+        val parentId = if (file != null) {
+            if (expected != content) requireWritable(file, path)
+            null
+        } else {
+            val parent = resolve(path.substringBeforeLast('/', "")) ?: throw ProjectAccessException("补丁的父目录不存在：$path")
+            requireCreatableDirectory(parent, path.substringAfterLast('/'))
+            parent.id
+        }
+        return PreparedPatchEdit(edit, file, parentId, bytes)
+    }
+
+    private fun patchFailure(error: Exception, path: String?, mayHaveChanged: Boolean = false): ProjectPatchFailure {
+        if (error is CancellationException || error is ToolApprovalDenied) throw error
+        val conflict = error as? ProjectChangeConflict
+        val message = if (error is SecurityException) "项目目录授权已失效或权限不足，请重新选择目录"
+            else error.message ?: "补丁操作失败"
+        return ProjectPatchFailure(conflict?.path ?: path, message, conflict != null, mayHaveChanged)
+    }
+
     fun undoChanges(journal: ProjectChangeJournal, taskId: String): ProjectChangeJournal.UndoResult =
         access(write = true, refreshModules = false) {
             requireRootDirectory()
@@ -418,9 +663,20 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
 
     fun canCreateAppFiles(): Boolean = hasWriteGrant() && hasAppModule()
 
-    fun gitStatus(includeIgnored: Boolean = false): String = access(refreshModules = false) {
+    fun gitStatus(includeIgnored: Boolean = false): String = readGit { git, root -> git.read(root, includeIgnored) }
+
+    fun gitDiff(staged: Boolean, path: String, offset: Int): ProjectGitDiffPage = readGit { git, root ->
+        require(path.isEmpty() || isValidPath(path) && ProjectRepositoryContext.allowsDirectory(path)) {
+            "请使用选定工程内可读取的 Git 路径"
+        }
+        git.diff(root, staged, path, offset)
+    }
+
+    fun gitLog(limit: Int, offset: Int): ProjectGitLogPage = readGit { git, root -> git.log(root, limit, offset) }
+
+    private fun <T> readGit(action: (ProjectGitStatus, GitStatusEntry) -> T): T = access(refreshModules = false) {
         fun Entry.gitEntry() = GitStatusEntry(id, name, directory, size)
-        ProjectGitStatus(
+        val git = ProjectGitStatus(
             cacheDirectory = appContext.cacheDir,
             list = { directory -> children(directory.id).map { it.gitEntry() } },
             open = { file ->
@@ -428,7 +684,8 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
                     ?: throw ProjectAccessException("无法读取 Git 工作区文件 ${file.name}")
             },
             checkCancelled = ::checkInterrupted,
-        ).read(requireRootDirectory().gitEntry(), includeIgnored)
+        )
+        action(git, requireRootDirectory().gitEntry())
     }
 
     /** The build worker receives project inputs through a single-use URI, never the SAF tree grant. */
@@ -550,7 +807,7 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
                 }
             } catch (restoreError: Exception) {
                 error.addSuppressed(restoreError)
-                throw ProjectAccessException("保存 $path 失败，无法确认原内容是否已经恢复", error)
+                throw ProjectMutationUncertain("保存 $path 失败，无法确认原内容是否已经恢复", error)
             }
             throw error
         }
@@ -730,7 +987,7 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
                 }
             }
             if (retained.isNotEmpty()) {
-                throw ProjectAccessException("创建未完成，无法清理部分新建项：${retained.joinToString()}", error)
+                throw ProjectMutationUncertain("创建未完成，无法清理部分新建项：${retained.joinToString()}", error)
             }
         }
     }
@@ -746,12 +1003,16 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
 
     private fun createDocument(parentId: String, name: String, mimeType: String): String {
         val parent = findDocument(parentId) ?: throw ProjectAccessException("父目录已移动或删除")
-        if (!parent.directory || parent.flags and Document.FLAG_DIR_SUPPORTS_CREATE == 0) {
-            throw ProjectAccessException("无法在 ${parent.name} 创建 $name")
-        }
+        requireCreatableDirectory(parent, name)
         val created = DocumentsContract.createDocument(resolver, documentUri(parentId), mimeType, name)
             ?: throw ProjectAccessException("无法创建 $name")
         return DocumentsContract.getDocumentId(created)
+    }
+
+    private fun requireCreatableDirectory(parent: Entry, name: String) {
+        if (!parent.directory || parent.flags and Document.FLAG_DIR_SUPPORTS_CREATE == 0) {
+            throw ProjectAccessException("无法在 ${parent.name} 创建 $name")
+        }
     }
 
     private fun delete(entry: Entry) {
@@ -850,11 +1111,24 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
 
     private fun refreshProjectModules() {
         val settingsPath = "settings.gradle.kts"
-        val script = child(rootId, settingsPath)?.takeUnless { it.directory }?.let { readText(it, settingsPath) }
-        // Keep the app and the settings editable even when the user is repairing invalid Gradle syntax.
-        modules = if (script == null) setOf("app") else try { readGradleSettings(script).modules }
-        catch (_: IllegalArgumentException) { setOf("app") }
-        catch (_: IllegalStateException) { setOf("app") }
+        val rootEntries = children(rootId)
+        val settings = rootEntries.firstOrNull { !it.directory && it.name == settingsPath }
+        val declared = if (settings == null) emptySet() else try {
+            readGradleSettings(readText(settings, settingsPath)).modules
+        } catch (_: IllegalArgumentException) {
+            emptySet()
+        } catch (_: IllegalStateException) {
+            emptySet()
+        }
+        // Existing Gradle projects may use build scripts outside the embedded compiler's subset.
+        val existing = if (settings != null || rootEntries.any { !it.directory && it.name == "settings.gradle" }) {
+            rootEntries.asSequence()
+                .filter { it.directory && GRADLE_MODULE.matches(it.name) && it.name !in setOf("gradle", "buildSrc") &&
+                    ProjectRepositoryContext.allowsDirectory(it.name) }
+                .filter { module -> children(module.id).any { !it.directory && it.name in GRADLE_BUILD_SCRIPTS } }
+                .map(Entry::name).toSet()
+        } else emptySet()
+        modules = setOf("app") + declared + existing
     }
 
     private fun hasWriteGrant(): Boolean = appContext.checkUriPermission(
@@ -895,6 +1169,7 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
     private companion object {
         val projectLock = Any()
         const val MAX_TEXT_BYTES = 1024L * 1024
+        const val MAX_PATCH_FILE_BYTES = 48 * 1024
         const val MAX_SNAPSHOT_BYTES = 64L * 1024 * 1024
         const val MAX_SNAPSHOT_FILE_BYTES = 16L * 1024 * 1024
         const val MAX_ENTRIES = 4096
@@ -903,7 +1178,9 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
             "local.properties", "signing.properties", "keystore.properties", "secrets.properties",
         )
         val CONFIG_FILES = setOf("gradle.properties", "app/gradle.properties", "app/proguard-rules.pro", "gradle/libs.versions.toml")
-        val GRADLE_SCRIPT = Regex("(?:app/)?[^/]+\\.gradle\\.kts")
+        val GRADLE_SCRIPT = Regex("(?:app/)?[^/]+\\.gradle(?:\\.kts)?")
+        val GRADLE_MODULE = Regex("[A-Za-z][A-Za-z0-9_-]{0,63}")
+        val GRADLE_BUILD_SCRIPTS = setOf("build.gradle", "build.gradle.kts")
         val COLUMNS = arrayOf(
             Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE,
             Document.COLUMN_FLAGS, Document.COLUMN_SIZE,
@@ -920,6 +1197,13 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
             }
             return text.toByteArray(Charsets.UTF_8).also {
                 require(it.size <= MAX_TEXT_BYTES) { "$path 超过 1 MiB" }
+            }
+        }
+
+        fun patchTextBytes(text: String, path: String): ByteArray {
+            require(text.length <= MAX_PATCH_FILE_BYTES) { "$path 的补丁文本超过 48 KiB" }
+            return textBytes(text, path).also {
+                require(it.size <= MAX_PATCH_FILE_BYTES) { "$path 的补丁文本超过 48 KiB" }
             }
         }
 

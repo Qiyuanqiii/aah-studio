@@ -8,6 +8,8 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.Lifecycle
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -17,6 +19,13 @@ internal class TabletTools(
     private val activity: ComponentActivity,
     private val report: (String) -> Unit,
 ) : SampleTools {
+    fun tools() = listOf(
+        extensionTool("device_status", "Read basic Android device status, local time, and timezone.") { deviceStatus() },
+        extensionTool("open_display_settings", "Hand off to Android display settings if the user wants to leave AAH and adjust them.") {
+            openDisplaySettings()
+        },
+    )
+
     override fun deviceStatus(): String {
         val percent = activity.getSystemService(BatteryManager::class.java)
             ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
@@ -26,8 +35,9 @@ internal class TabletTools(
             Configuration.ORIENTATION_LANDSCAPE -> "横向"
             else -> "未知"
         }
+        val localTime = ZonedDateTime.now().format(DateTimeFormatter.ISO_ZONED_DATE_TIME)
         val status = "Android ${Build.VERSION.RELEASE}（SDK ${Build.VERSION.SDK_INT}）\n" +
-            "制造商 ${Build.MANUFACTURER}\n型号 ${Build.MODEL}\n电量 $battery\n方向 $orientation"
+            "制造商 ${Build.MANUFACTURER}\n型号 ${Build.MODEL}\n电量 $battery\n方向 $orientation\n设备时间 $localTime"
         report("device_status · $status")
         return status
     }

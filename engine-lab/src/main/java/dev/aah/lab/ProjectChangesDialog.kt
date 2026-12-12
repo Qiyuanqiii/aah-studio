@@ -26,13 +26,14 @@ import java.util.Date
 @Composable
 internal fun ProjectChangesDialog(
     tree: AndroidProjectTree, journal: ProjectChangeJournal, onChanged: () -> Unit, onClose: () -> Unit,
+    initialId: String? = null, writable: Boolean = true,
 ) = key(tree.uri) {
     val scope = rememberCoroutineScope()
     val project = tree.journalKey
     var git by remember { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
     var history by remember { mutableStateOf(emptyList<ProjectChangeJournal.Task>()) }
-    var selected by remember { mutableStateOf<String?>(null) }
+    var selected by remember { mutableStateOf(initialId) }
     var changes by remember { mutableStateOf(emptyList<ProjectChangeJournal.Change>()) }
     var opened by remember { mutableStateOf<ProjectChangeJournal.Change?>(null) }
     var gitOutput by remember { mutableStateOf("") }
@@ -148,10 +149,10 @@ internal fun ProjectChangesDialog(
                             else -> "修改"
                         }
                         ToolRow(
-                            label = change.path,
+                            label = change.path.substringAfterLast('/'),
                             symbol = if (change.directory) StudioSymbol.Folder else StudioSymbol.File,
                             onClick = if (change.directory) null else ({ opened = change }),
-                            supporting = status,
+                            supporting = listOf(status, change.path.substringBeforeLast('/', "")).filter(String::isNotEmpty).joinToString(" · "),
                             enabled = !undoing,
                         )
                     }
@@ -166,7 +167,7 @@ internal fun ProjectChangesDialog(
                     } else {
                         OutlinedButton(
                             modifier = Modifier.padding(vertical = 8.dp),
-                            enabled = !undoing,
+                            enabled = !undoing && writable,
                             onClick = { confirming = true },
                         ) { ToolButtonLabel(StudioSymbol.History, "撤销这次任务的改动") }
                     }
@@ -191,7 +192,7 @@ internal fun ProjectChangesDialog(
             }
         }
     }
-    if (confirming && task != null) {
+    if (confirming && writable && task != null) {
         AlertDialog(
             onDismissRequest = { confirming = false },
             icon = { StudioMark(StudioSymbol.Warning, tint = colors.error) },
@@ -229,7 +230,7 @@ internal fun ProjectChangesDialog(
 }
 
 @Composable
-private fun FileChangeDiff(change: ProjectChangeJournal.Change) {
+internal fun FileChangeDiff(change: ProjectChangeJournal.Change) {
     ToolRow(change.path, StudioSymbol.File, onClick = null)
     val colors = MaterialTheme.colorScheme
     val diff by produceState<LineDiff?>(null, change) {
@@ -262,14 +263,14 @@ private fun DiffLine(source: RawText, index: Int, added: Boolean) {
         source.getString(index).replace("\r", "␍") + if (index == source.size() - 1 && source.isMissingNewlineAtEnd) " ⟨无行尾换行⟩" else ""
     }
     SelectionContainer(
-        Modifier.fillMaxWidth().background(if (added) colors.tertiaryContainer else colors.errorContainer)
+        Modifier.fillMaxWidth().background(if (added) colors.primaryContainer else colors.errorContainer)
             .padding(horizontal = 12.dp, vertical = 2.dp),
     ) {
         Text(
-            (if (added) "+ " else "− ") + line,
+            (index + 1).toString().padStart(4) + (if (added) "  + " else "  − ") + line,
             fontFamily = FontFamily.Monospace,
             style = MaterialTheme.typography.bodySmall,
-            color = if (added) colors.onTertiaryContainer else colors.onErrorContainer,
+            color = if (added) colors.onPrimaryContainer else colors.onErrorContainer,
         )
     }
 }

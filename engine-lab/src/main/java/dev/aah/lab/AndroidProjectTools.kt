@@ -15,8 +15,12 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
-internal data class ProjectApk(val file: File, val applicationId: String)
+internal data class ProjectApk @JvmOverloads constructor(val file: File, val applicationId: String, val changeId: String? = null)
 
 internal class AndroidProjectTools(
     private val context: Context,
@@ -27,10 +31,13 @@ internal class AndroidProjectTools(
     private val onArtifact: (ProjectApk?) -> Unit,
 ) : SampleTools {
     private var currentTree = tree
+    var captureInput: (File) -> Unit = {}
     var gradleBuild: (suspend (AndroidProjectTree) -> Pair<ProjectApk, String>)? = null
     private val tree: AndroidProjectTree get() = checkNotNull(currentTree) { "请先调用 create_project 创建工程" }
     val hasCreatedProject get() = createChild != null && currentTree != null
     @Volatile var lastBuildSucceeded: Boolean? = null
+        private set
+    @Volatile var lastBuildTestReport: String? = null
         private set
 
     override suspend fun createProject(directoryName: String, applicationId: String, appName: String): String {
@@ -49,23 +56,32 @@ internal class AndroidProjectTools(
 
     override fun listFiles(): String = listProjectFiles("", "").ifBlank { "No project files found in the selected directory." }
 
-    override fun listProjectFiles(directory: String, after: String): String = buildString {
-        val page = tree.listRepositoryFiles(directory.takeUnless { it == "." }.orEmpty(), after)
+    override fun listProjectFiles(directory: String, after: String): String = listProjectFiles(directory, after, "")
+
+    override fun listProjectFiles(directory: String, after: String, glob: String): String = buildString {
+        val page = tree.listRepositoryFiles(directory.takeUnless { it == "." }.orEmpty(), after, glob)
         for (file in page.files) appendLine(file.path)
         if (page.after != null) {
-            append("[Continues. Use list_project_files with the same directory and after=${page.after}]")
+            append("[Continues. Use list_project_files with the same directory and glob and after=${page.after}]")
+        } else if (glob.isNotEmpty() && page.files.isEmpty()) {
+            append("No matching files.")
         }
     }
 
     override fun searchProject(query: String): String = searchProject(query, "", "")
 
-    override fun searchProject(query: String, directory: String, after: String): String = buildString {
-        require(query.length in 1..256 && '\n' !in query && '\r' !in query) { "请输入 1 至 256 个字符的单行搜索词" }
+    override fun searchProject(query: String, directory: String, after: String): String =
+        searchProject(query, directory, after, regex = false, glob = "")
+
+    override fun searchProject(query: String, directory: String, after: String, regex: Boolean, glob: String): String = buildString {
         val root = directory.takeUnless { it == "." }.orEmpty()
-        val page = tree.searchRepository(query, root, after.takeIf(String::isNotEmpty)?.let(ProjectSearchCursor::decode))
+        val page = tree.searchRepository(query, root, after.takeIf(String::isNotEmpty)?.let(ProjectSearchCursor::decode), regex, glob)
         for (match in page.matches) appendLine("${match.path}:${match.line} ${match.preview}")
+        if (page.skippedLongLines > 0) {
+            appendLine("[Regex search skipped ${page.skippedLongLines} lines longer than 16384 characters on this page.]")
+        }
         if (page.next != null) {
-            append("[Continues. Use search_project with the same query and directory and after=${page.next.encode()}]")
+            append("[Continues. Use search_project with the same query, directory, regex, and glob and after=${page.next.encode()}]")
         } else if (page.matches.isEmpty()) {
             append("No matching lines.")
         }
@@ -99,6 +115,42 @@ internal class AndroidProjectTools(
 
     override fun gitStatus(): String = tree.gitStatus()
 
+    override fun gitDiff(staged: Boolean, path: String, offset: Int): String {
+        val page = tree.gitDiff(staged, path.takeUnless { it == "." }.orEmpty(), offset)
+        return buildJsonObject {
+            put("text", page.text)
+            page.nextOffset?.let { put("next_offset", it) }
+            if (page.truncated) put("truncated", true)
+        }.toString()
+    }
+
+    override fun gitLog(limit: Int, offset: Int): String {
+        val page = tree.gitLog(limit, offset)
+        val commits = mutableListOf<JsonObject>()
+        var length = 0
+        for (commit in page.commits) {
+            val json = buildJsonObject {
+                put("id", commit.id)
+                put("subject", commit.subject)
+                put("author", commit.author)
+                put("authored_at", commit.authoredAt)
+            }
+            length += json.toString().length + 1
+            if (length > 15_000) break
+            commits += json
+        }
+        return buildJsonObject {
+            put("commits", JsonArray(commits))
+            if (commits.size < page.commits.size) {
+                put("next_offset", offset + commits.size)
+            } else {
+                page.nextOffset?.let { put("next_offset", it) }
+                if (page.truncated) put("truncated", true)
+            }
+        }.toString()
+    }
+
+
     override suspend fun runScript(script: String, path: String): String {
         if (path.isEmpty() && isGitStatusCommand(script)) {
             return withContext(Dispatchers.IO) {
@@ -119,6 +171,19 @@ internal class AndroidProjectTools(
         return recordChange { tree.replaceInFile(path, old, new, protectFileClearing) }
     }
 
+    override fun applyProjectPatch(edits: List<ProjectPatchEdit>): String {
+        val result = try {
+            tree.applyProjectPatch(edits, protectFileClearing)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            invalidateBuild()
+            throw cancelled
+        }
+        if (result.changed.isNotEmpty() || result.failure?.mayHaveChanged == true) invalidateBuild()
+        for (path in result.changed) report("$path · 已应用补丁")
+        result.failure?.let { report(it.message) }
+        return result.encode()
+    }
+
     private inline fun recordChange(write: () -> ProjectFileChange): String {
         val change = try {
             write()
@@ -135,17 +200,20 @@ internal class AndroidProjectTools(
 
     private fun invalidateBuild() {
         lastBuildSucceeded = null
+        lastBuildTestReport = null
         onArtifact(null)
     }
 
     override suspend fun buildApk(): String = withContext(Dispatchers.IO) {
         lastBuildSucceeded = false
+        lastBuildTestReport = null
         onArtifact(null)
         check(runInterruptible { tree.hasAppModule() }) { "此目录没有 app 模块，无法构建 Android APK" }
         val worker = gradleBuild
         if (worker != null && tree.hasGradleWrapper()) {
             report("使用工程指定的 Gradle 构建")
             val (apk, diagnostics) = worker(tree)
+            lastBuildTestReport = diagnostics.lineSequence().firstOrNull { it.startsWith("JUnit · ") }
             onArtifact(apk)
             lastBuildSucceeded = true
             val summary = "已生成调试 APK · ${apk.applicationId} · ${apk.file.length()} 字节"
@@ -157,6 +225,7 @@ internal class AndroidProjectTools(
         try {
             report("正在读取工程快照")
             runInterruptible { tree.createBuildSnapshot() }.use { snapshot ->
+                captureInput(snapshot.root)
                 val project = try {
                     OfflineComposeProject.read(snapshot.root)
                 } catch (error: IllegalArgumentException) {
@@ -199,6 +268,7 @@ internal class AndroidProjectTools(
                         sdk, resources.generatedSources, project.minSdk, dependencies)
                 }
                 val tests = compilation.tests
+                lastBuildTestReport = tests?.output
                 val testSummary = tests?.output ?: "工程中没有 JUnit 测试"
                 report(testSummary)
                 check(tests == null || tests.passed) { testSummary }

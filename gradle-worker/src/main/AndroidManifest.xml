@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <permission android:name="dev.aah.gradleworker.permission.BUILD" android:protectionLevel="signature"/>
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <uses-permission android:name="dev.aah.permission.BIND_GRADLE_BUILD"/>
     <queries><package android:name="dev.aah"/></queries>
 
@@ -16,6 +18,14 @@
         <activity android:name=".BuildActivity" android:exported="true"
             android:permission="dev.aah.gradleworker.permission.BUILD"
             android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden"/>
+        <service android:name=".GradleJobService"
+            android:exported="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs a local Gradle task explicitly approved by the user while they view its status in AAH."/>
+        </service>
+        <provider android:name=".GradleJobProvider"
+            android:authorities="dev.aah.gradleworker.jobs" android:exported="true"
+            android:permission="dev.aah.gradleworker.permission.BUILD"/>
         <provider android:name="androidx.core.content.FileProvider"
             android:authorities="dev.aah.gradleworker.artifacts" android:exported="false"
             android:grantUriPermissions="true">

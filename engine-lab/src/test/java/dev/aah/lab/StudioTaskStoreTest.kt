@@ -6,6 +6,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -15,6 +18,30 @@ class StudioTaskStoreTest {
     @get:Rule val files = TemporaryFolder()
 
     private val scope = StudioTaskScope(TaskMode.PROJECT, "content://test/tree/project", "https://example.test/responses", "model")
+
+    @Test fun preservesEarlierDeviceConversationsInThePrivateWorkspace() {
+        val store = store()
+        val legacy = scope.copy(mode = TaskMode.DEVICE, target = null)
+        val record = StudioTaskRecord(legacy, "Read the screen").complete("Counter showed zero", legacy)
+        store.save(record)
+
+        val privateScope = legacy.copy(mode = TaskMode.CODE)
+        val restored = requireNotNull(store.load(privateScope, record.sessionId))
+        val followUp = restored.forNext("Write a test for that counter", privateScope, false)
+        assertEquals(record.sessionId, followUp.sessionId)
+        assertEquals("Counter showed zero", followUp.reply())
+        assertNull(store.load(scope, record.sessionId))
+    }
+
+    @Test fun neverRestartsATurnAfterItsAttachmentSelectionIsLost() {
+        val store = store()
+        store.start(StudioTaskRecord(scope, "Read the attached export", hasTurnAttachments = true))
+
+        val saved = requireNotNull(store.load())
+        assertTrue(saved.hasTurnAttachments)
+        assertFalse(saved.canRestart(scope))
+        assertFalse(saved.forNext("Continue without an attachment", scope, false).hasTurnAttachments)
+    }
 
     @Test fun restoresCompletedTurnsOnlyInTheSameConversationAndScope() {
         val store = store()
@@ -26,8 +53,11 @@ class StudioTaskStoreTest {
         assertEquals(StudioTaskStatus.COMPLETED, completed.status)
         assertFalse(completed.canRestart(scope))
         assertEquals("first reply", completed.reply())
-        assertEquals(listOf(JsonPrimitive("user"), JsonPrimitive("assistant")),
-            completed.forNext("follow-up", scope, false).modelHistory().map { it["role"] })
+        val followUp = completed.forNext("follow-up", scope, false)
+        assertEquals(completed.sessionId, followUp.sessionId)
+        assertNotEquals(completed.changeId, followUp.changeId)
+        assertEquals(listOf(JsonPrimitive("user"), JsonPrimitive("assistant")), followUp.modelHistory().map { it["role"] })
+        assertNotEquals(completed.sessionId, completed.forNext("new task", scope, true).sessionId)
         assertTrue(completed.forNext("new task", scope, true).modelHistory().isEmpty())
         assertTrue(completed.forNext("new project", scope.copy(target = "content://other"), false).modelHistory().isEmpty())
         assertTrue(completed.forNext("other model", scope.copy(model = "other"), false).modelHistory().isEmpty())
@@ -54,6 +84,25 @@ class StudioTaskStoreTest {
         assertEquals(listOf("message", "function_call", "function_call_output").map(::JsonPrimitive), items.map { it["type"] })
         assertEquals(items[1]["call_id"], items[2]["call_id"])
         assertEquals(JsonPrimitive("original source"), items[2]["output"])
+
+        val duplicate = StudioTaskExecution(store(), saved.copy(restarted = true))
+        assertThrows(IllegalStateException::class.java) { duplicate.start() }
+        duplicate.finish(StudioTaskStatus.FAILED)
+        assertEquals(resumed, store.load())
+    }
+
+    @Test fun cancellationReasonStaysWithItsTurnWhenChangingSessions() {
+        val store = store()
+        val record = StudioTaskRecord(scope, "Draw an SVG")
+        val execution = StudioTaskExecution(store, record)
+        execution.start()
+        val reason = "任务未获批准 · 等待审批超时"
+        execution.finish(StudioTaskStatus.CANCELLED, reason)
+        store.save(StudioTaskRecord(scope, "Review").complete("ok", scope))
+        val restored = requireNotNull(store.select(scope, record.sessionId))
+        assertEquals(reason, restored.endNote)
+        assertFalse(restored.canRestart(scope))
+        assertNull(restored.forNext("Continue", scope, false).endNote)
     }
 
     @Test fun neverColdRestartsPotentialSideEffectsOrCancelledTasks() {
@@ -93,9 +142,166 @@ class StudioTaskStoreTest {
         assertTrue(recovered.toByteArray(Charsets.UTF_8).size < 400 * 1024)
         assertTrue("reply 5" in recovered)
         assertTrue("5.txt" in recovered)
-        assertFalse("reply 0" in recovered)
+        assertTrue("reply 0" in recovered)
+        assertFalse("reply 0" in JsonArray(requireNotNull(store.load()).history).toString())
         assertFalse("0.txt" in recovered)
     }
 
-    private fun store() = StudioTaskStore(files.root.resolve("studio-task.json"))
+    @Test fun persistsPendingExcerptsAndSavedSummaryAcrossReopen() {
+        repeat(8) { turn ->
+            val store = store()
+            val record = store.load(scope)?.forNext("question $turn", scope, false) ?: StudioTaskRecord(scope, "question $turn")
+            StudioTaskExecution(store, record).apply {
+                start()
+                complete(if (turn == 0) "Keep the Lavender theme. Bearer secret-test-key" else "reply $turn", scope)
+            }
+        }
+
+        val saved = requireNotNull(store().load(scope))
+        assertEquals(12, saved.history.size)
+        assertEquals(2, saved.memory.pending.size)
+        val (consumed, prompt) = requireNotNull(saved.memory.summaryInput())
+        assertEquals(2, consumed)
+        assertTrue(prompt.contains("Lavender theme"))
+        assertFalse(prompt.contains("secret-test-key"))
+        assertTrue(JsonArray(saved.modelHistory()).toString().contains("Lavender theme"))
+
+        StudioTaskExecution(store(), saved.forNext("next request", scope, false)).apply {
+            start()
+            saveConversationSummary(saved.memory, consumed, "Keep Lavender. The initial decision was confirmed.")
+        }
+        val resumed = requireNotNull(store().load(scope))
+        assertEquals(saved.sessionId, resumed.sessionId)
+        assertEquals("Keep Lavender. The initial decision was confirmed.", resumed.memory.summary)
+        assertNull(resumed.memory.summaryInput())
+        assertEquals(saved.history, resumed.history)
+        assertTrue(JsonArray(resumed.copy(restarted = true).modelHistory()).toString().contains("Keep Lavender"))
+        assertTrue(resumed.forNext("new session", scope, true).modelHistory().isEmpty())
+        assertTrue(resumed.forNext("other endpoint", scope.copy(endpoint = "https://other.test/responses"), false).modelHistory().isEmpty())
+    }
+
+    @Test fun keepsTheSummaryRequestWithinTheEngineLimitWithEscapedText() {
+        val escaped = "\"".repeat(1400)
+        val memory = StudioConversationMemory()
+            .archive(listOf("older")).compacted(1, "\\".repeat(2600))
+            .archive(List(12) { escaped })
+        val (consumed, prompt) = requireNotNull(memory.summaryInput())
+        assertEquals(1, consumed)
+        assertTrue(prompt.length <= 10_000)
+        assertEquals(11, memory.compacted(consumed, "New summary").pending.size)
+    }
+
+    @Test fun migratesLegacyCheckpointWithoutReplacingRunningResumePointer() {
+        val history = StudioTaskRecord(scope, "earlier request").complete("earlier reply", scope).history
+        val receipt = buildJsonObject {
+            put("name", "git_status")
+            put("arguments", buildJsonObject {})
+            put("output", "clean")
+        }
+        taskFile().writeText(buildJsonObject {
+            put("mode", scope.mode.name)
+            put("target", scope.target)
+            put("endpoint", scope.endpoint)
+            put("model", scope.model)
+            put("task", "read project")
+            put("changeId", "legacy-change-id")
+            put("status", "RUNNING")
+            put("restarted", false)
+            put("history", JsonArray(history))
+            put("receipts", JsonArray(listOf(receipt)))
+        }.toString())
+        val legacy = requireNotNull(store().load())
+        val other = scope.copy(target = "content://test/tree/other")
+        val inactive = StudioTaskRecord(other, "other request").complete("other reply", other)
+        store().save(inactive)
+
+        val restored = requireNotNull(store().load())
+        assertEquals(legacy, restored)
+        assertEquals("legacy-change-id", restored.changeId)
+        assertEquals(history, restored.history)
+        assertEquals(listOf(receipt), restored.receipts)
+        assertTrue(restored.canRestart(scope))
+        assertFalse(restored.canRestart(other))
+        assertEquals(inactive.sessionId, store().load(other)?.sessionId)
+    }
+
+    @Test fun selectsOlderConversationOnlyUnderExactScopeAcrossStoreInstances() {
+        val first = store().save(StudioTaskRecord(scope, "project changes\nlong description").complete("first reply", scope))
+        store().save(first.forNext("yes", scope, false).complete("follow-up reply", scope))
+        val second = store().save(StudioTaskRecord(scope, "second conversation").complete("second reply", scope))
+
+        assertEquals(listOf(second.sessionId, first.sessionId), store().recent(scope).map { it.sessionId })
+        val wrongModel = scope.copy(model = "other")
+        assertNull(store().select(wrongModel, first.sessionId))
+        assertNull(store().load(scope.copy(target = "content://other"), first.sessionId))
+        assertEquals(second.sessionId, store().load()?.sessionId)
+        assertEquals("follow-up reply", store().select(scope, first.sessionId)?.reply())
+        assertEquals(first.sessionId, store().load()?.sessionId)
+        assertEquals(first.sessionId, store().load(scope)?.sessionId)
+        assertEquals("project changes", store().recent(scope).first().task)
+    }
+
+    @Test fun rejectsAStaleWriteOverTheCurrentTurnOfAConversation() {
+        val first = store().save(StudioTaskRecord(scope, "first").complete("initial reply", scope))
+        val running = store().start(first.forNext("second", scope, false))
+        assertThrows(IllegalStateException::class.java) { store().save(first) }
+        assertThrows(IllegalStateException::class.java) { store().start(first.forNext("duplicate", scope, false)) }
+        assertEquals(running, store().load())
+    }
+
+    @Test fun keepsBuildReferencesAcrossAnInterruptedTaskAndFollowUp() {
+        val execution = StudioTaskExecution(store(), StudioTaskRecord(scope, "build the project"))
+        execution.start()
+        val active = execution.record
+        val project = requireNotNull(scope.target)
+        assertThrows(IllegalStateException::class.java) { execution.recordGradleJob("other-job", "content://other") }
+        repeat(9) { index ->
+            store().recordGradleJob(scope, active.sessionId, StudioGradleJobRef("job-$index", project, active.changeId))
+        }
+        val running = requireNotNull(store().load(scope, active.sessionId))
+        assertEquals("gradle_start_job", running.sideEffect)
+        assertFalse(running.canRestart(scope))
+        assertEquals((1..8).map { "job-$it" }, running.gradleJobs.map { it.jobId })
+        execution.finish(StudioTaskStatus.INTERRUPTED)
+
+        val interrupted = requireNotNull(store().load(scope, active.sessionId))
+        assertEquals(StudioTaskStatus.INTERRUPTED, interrupted.status)
+        assertEquals(running.gradleJobs, interrupted.gradleJobs)
+        val followUp = store().start(interrupted.forNext("check the build", scope, false))
+        assertEquals(running.gradleJobs, followUp.gradleJobs)
+        assertTrue(followUp.canRestart(scope))
+        assertTrue(interrupted.forNext("new session", scope, true).gradleJobs.isEmpty())
+    }
+
+    @Test fun movesTheCreatedProjectSessionFromWorkspaceToProjectScope() {
+        val workspace = scope.copy(mode = TaskMode.NEW_PROJECT, target = "content://test/tree/workspace")
+        val execution = StudioTaskExecution(store(), StudioTaskRecord(workspace, "create project"))
+        execution.start()
+        val sessionId = execution.record.sessionId
+        execution.complete("project created", scope)
+        assertNull(store().load(workspace, sessionId))
+        assertEquals("project created", store().load(scope, sessionId)?.reply())
+    }
+
+    @Test fun treatsGitAndGradleQueriesAsRecoverableReads() {
+        val execution = StudioTaskExecution(store(), StudioTaskRecord(scope, "check repo and builds"))
+        execution.start()
+        val reads = listOf("git_diff", "git_log", "gradle_list_jobs", "gradle_job_status", "gradle_job_log")
+        reads.forEach { name ->
+            execution.beforeTool(name)
+            execution.toolResult(name, buildJsonObject {}, buildJsonObject {
+                put("success", true)
+                put("contentItems", JsonArray(listOf(buildJsonObject { put("text", name) })))
+            })
+        }
+        assertEquals(reads.map(::JsonPrimitive), store().load()?.receipts?.map { it["name"] })
+        assertTrue(execution.record.canRestart(scope))
+        execution.beforeTool("gradle_cancel_job")
+        assertEquals("gradle_cancel_job", store().load()?.sideEffect)
+        assertTrue(execution.record.receipts.isEmpty())
+    }
+
+    private fun taskFile() = files.root.resolve("studio-task.json")
+
+    private fun store() = StudioTaskStore(taskFile())
 }

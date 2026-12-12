@@ -34,7 +34,11 @@ private fun Uri.treeGrant(): String? {
     return DocumentsContract.buildTreeDocumentUri(provider, DocumentsContract.getTreeDocumentId(this)).toString()
 }
 
-internal class ProjectSession(private val app: Context) {
+internal class ProjectSession(
+    private val app: Context,
+    private val pinned: StudioTaskRecord? = null,
+    private val owner: ProjectSession? = null,
+) {
     private data class Directories(
         val project: Uri?,
         val projectName: String,
@@ -58,11 +62,20 @@ internal class ProjectSession(private val app: Context) {
             prefs.getString("workspace_name", "").orEmpty(),
         )
     )
+    init {
+        pinned?.let {
+            val child = it.run?.child.orEmpty()
+            val project = it.target?.takeIf { _ -> it.scope.mode == TaskMode.PROJECT || child.isNotBlank() }
+            val workspace = it.scope.target.takeIf { _ -> it.scope.mode == TaskMode.NEW_PROJECT }
+            directories = Directories(project?.let(Uri::parse), it.run?.project.orEmpty(),
+                workspace?.let(Uri::parse), it.run?.project.orEmpty())
+        }
+    }
     val uri: Uri? get() = directories.project
     val name: String get() = directories.projectName
     val workspaceUri: Uri? get() = directories.workspace
     val workspaceName: String get() = directories.workspaceName
-    var apk by mutableStateOf(restoreApk())
+    var apk: ProjectApk? by mutableStateOf<ProjectApk?>(if (pinned == null) restoreApk() else owner?.apk?.takeIf { owner.uri == uri })
         private set
 
     suspend fun select(value: Uri) = selectDirectory(value, workspace = false)
@@ -125,16 +138,29 @@ internal class ProjectSession(private val app: Context) {
 
     @MainThread fun forget() {
         selection++
-        updateDirectories(directories.copy(project = null, projectName = ""), discardApk = true)
+        updateDirectories(directories.copy(project = null, projectName = ""), discardApk = true, discardGrant = true)
     }
 
     @MainThread fun forgetWorkspace() {
         selection++
         val withoutWorkspace = directories.copy(workspace = null, workspaceName = "")
         if (directories.grants().projectUsesWorkspace) {
-            updateDirectories(withoutWorkspace.copy(project = null, projectName = ""), discardApk = true)
+            updateDirectories(withoutWorkspace.copy(project = null, projectName = ""), discardApk = true, discardGrant = true)
         } else {
-            updateDirectories(withoutWorkspace)
+            updateDirectories(withoutWorkspace, discardGrant = true)
+        }
+    }
+
+    suspend fun reopen(target: Uri, label: String) = withContext(Dispatchers.Main.immediate) {
+        val request = ++selection
+        selecting.withLock {
+            val grant = requireNotNull(target.treeGrant())
+            check(resolver.persistedUriPermissions.any { it.isReadPermission && it.uri.treeGrant() == grant }) {
+                "请重新授权该作品对应的原目录"
+            }
+            withContext(Dispatchers.IO) { AndroidProjectTree(app, target).checkAccess() }
+            requireCurrent(request)
+            updateDirectories(directories.copy(project = target, projectName = label))
         }
     }
 
@@ -142,32 +168,63 @@ internal class ProjectSession(private val app: Context) {
         check(selection == request) { "目录选择已更新，请重试" }
     }
 
-    private fun updateDirectories(next: Directories, discardApk: Boolean = next.project != uri) {
+    private fun updateDirectories(next: Directories, discardApk: Boolean = next.project != uri, discardGrant: Boolean = false) {
+        if (pinned != null) {
+            directories = next
+            if (discardApk) apk = null
+            return
+        }
         val unused = directories.grants().unusedAfter(next.grants())
-        val releases = if (unused.isEmpty()) emptyList()
+        val releases = if (unused.isEmpty() || !discardGrant) emptyList()
         else resolver.persistedUriPermissions.filter { it.uri.treeGrant() in unused }
         val editor = prefs.edit().putString("tree", next.project?.toString()).putString("name", next.projectName)
             .putString("workspace_tree", next.workspace?.toString()).putString("workspace_name", next.workspaceName)
-        if (discardApk) editor.remove("apk").remove("appId")
+        if (discardApk) editor.remove("apk").remove("appId").remove("apkChange")
         editor.apply()
         directories = next
         if (discardApk) {
-            val old = apk
             apk = null
-            old?.file?.delete()
         }
         for (permission in releases) release(permission.uri, permission.modes())
     }
 
-    fun rememberApk(new: ProjectApk?) {
-        val old = apk
-        prefs.edit().putString("apk", new?.file?.name).putString("appId", new?.applicationId).apply()
-        apk = new
-        if (old != null && old.file != new?.file) old.file.delete()
+    /** Resume only the package tied to this task. Do not replace the user's current selection. */
+    fun recoverArtifact(library: StudioLibrary, versionId: String, digest: String) {
+        val task = requireNotNull(pinned)
+        val version = library.list().singleOrNull {
+            it.id == versionId && it.project == uri.toString() && it.change == task.changeId
+        } ?: throw TaskHold(RunPhase.REVIEW, "本次 APK 归档不可用，请核对版本")
+        val file = library.file(version, requireNotNull(version.apkPath))
+        check(version.files[requireNotNull(version.apkPath)] == digest)
+        val directory = File(app.filesDir, "project-apks").apply { mkdirs() }
+        val target = directory.resolve(version.buildFile).canonicalFile
+        check(target.parentFile == directory.canonicalFile && target.name.endsWith(".apk"))
+        if (!target.exists()) {
+            val tmp = File.createTempFile("resume-", ".tmp", directory)
+            try {
+                file.inputStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                check(tmp.inputStream().studioHash() == digest && tmp.renameTo(target)) { "无法取回归档 APK" }
+            } finally { tmp.delete() }
+        }
+        check(target.inputStream().studioHash() == digest) { "本次 APK 摘要已变更" }
+        apk = ProjectApk(target, version.packageName, task.changeId)
     }
 
-    fun installIntent(): Intent {
-        val artifact = requireNotNull(apk)
+    fun rememberApk(new: ProjectApk?) {
+        if (pinned != null) {
+            apk = new
+            if (owner?.uri == uri) owner?.rememberApk(new)
+            return
+        }
+        val old = apk
+        prefs.edit().putString("apk", new?.file?.name).putString("appId", new?.applicationId)
+            .putString("apkChange", new?.changeId).apply()
+        apk = new
+        if (old != null && old.file != new?.file && old.changeId != null &&
+            StudioLibrary(File(app.filesDir, "library")).list().any { it.buildFile == old.file.name }) old.file.delete()
+    }
+
+    fun installIntent(artifact: ProjectApk = requireNotNull(apk)): Intent {
         check(artifact.file.isFile) { "APK 已不可用，请重新构建" }
         val uri = FileProvider.getUriForFile(app, app.packageName + ".project-apks", artifact.file)
         return Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
@@ -183,7 +240,7 @@ internal class ProjectSession(private val app: Context) {
         val name = prefs.getString("apk", null) ?: return null
         if (!name.matches(Regex("[a-fA-F0-9-]{36}\\.apk"))) return null
         val file = File(File(app.filesDir, "project-apks"), name)
-        return if (file.isFile) prefs.getString("appId", null)?.let { ProjectApk(file, it) } else null
+        return if (file.isFile) prefs.getString("appId", null)?.let { ProjectApk(file, it, prefs.getString("apkChange", null)) } else null
     }
 
     private fun UriPermission.modes(): Int =

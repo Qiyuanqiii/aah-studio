@@ -27,16 +27,18 @@ class ToolApprovalPolicyTest {
     @Test fun everyRegisteredToolHasAnExplicitDecisionInEveryMode() {
         val allowInRequest = setOf("read_source", "device_status")
         val askOnlyInRequest = setOf(
-            "read_file", "list_files", "list_project_files", "search_project", "read_project_lines", "git_status",
+            "read_file", "list_files", "list_project_files", "search_project", "read_project_lines", "git_status", "git_diff", "git_log",
+            "gradle_list_jobs", "gradle_job_status", "gradle_job_log",
             "read_document", "find_document_text", "observe_ui", "wait_ui_text",
             "list_database_tables", "count_database_rows", "read_database_rows",
             "create_directory", "create_project", "initialize_project",
         )
         val askInBothModes = setOf(
-            "patch_source", "write_file", "replace_in_file", "compile_test", "build_apk",
+            "patch_source", "write_file", "replace_in_file", "apply_project_patch", "compile_test", "build_apk",
+            "gradle_start_job", "gradle_cancel_job",
             "open_display_settings", "launch_target", "click_ui",
         )
-        val registered = TaskMode.entries.flatMap { EngineSession.toolNames(it) }.toSet()
+        val registered = TaskMode.entries.flatMap { EngineSession.toolNames(it, enableGradleJobs = true) }.toSet()
         val classified = allowInRequest + askOnlyInRequest + askInBothModes
         assertEquals(registered, classified)
         for (name in registered) {
@@ -46,6 +48,15 @@ class ToolApprovalPolicyTest {
             assertEquals(name, if (name in askInBothModes) ApprovalDecision.ASK else ApprovalDecision.ALLOW,
                 ToolApprovalPolicy.evaluate(ApprovalMode.AUTO, name, args))
             assertEquals(name, ApprovalDecision.ALLOW, ToolApprovalPolicy.evaluate(ApprovalMode.FULL, name, args))
+        }
+    }
+
+    @Test fun gradleJobsRequireAnExistingProjectWithATrackingWorker() {
+        val jobs = setOf("gradle_start_job", "gradle_list_jobs", "gradle_job_status", "gradle_job_log", "gradle_cancel_job")
+        for (mode in TaskMode.entries) {
+            assertTrue(EngineSession.toolNames(mode).intersect(jobs).isEmpty())
+            assertEquals(if (mode == TaskMode.PROJECT) jobs else emptySet<String>(),
+                EngineSession.toolNames(mode, enableGradleJobs = true).intersect(jobs))
         }
     }
 

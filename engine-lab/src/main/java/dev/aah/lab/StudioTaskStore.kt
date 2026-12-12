@@ -5,7 +5,10 @@ import java.io.FileOutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -18,14 +21,30 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 
 private const val MAX_HISTORY_BYTES = 192 * 1024
 private const val MAX_RECEIPT_BYTES = 96 * 1024
+private const val MAX_SESSIONS = 24
+private const val MAX_GRADLE_JOB_REFS = 8
+private const val MAX_DELIVERY_BYTES = 8 * 1024
+private const val TASK_STORE_VERSION = 1
 
 internal data class StudioTaskScope(val mode: TaskMode, val target: String?, val endpoint: String, val model: String)
 
+internal val TaskMode.conversationMode: TaskMode get() = if (this == TaskMode.DEVICE) TaskMode.CODE else this
+
 internal enum class StudioTaskStatus { RUNNING, COMPLETED, CANCELLED, FAILED, INTERRUPTED }
+
+internal data class StudioGradleJobRef(val jobId: String, val project: String, val changeId: String)
+
+internal data class StudioTaskSummary(
+    val sessionId: String,
+    val task: String,
+    val status: StudioTaskStatus,
+    val updatedAtMillis: Long,
+)
 
 internal data class StudioTaskRecord(
     val scope: StudioTaskScope,
@@ -35,13 +54,28 @@ internal data class StudioTaskRecord(
     val sideEffect: String? = null,
     val history: List<JsonObject> = emptyList(),
     val receipts: List<JsonObject> = emptyList(),
-    val changeId: String = java.util.UUID.randomUUID().toString(),
+    val changeId: String = UUID.randomUUID().toString(),
+    val sessionId: String = UUID.randomUUID().toString(),
+    val updatedAtMillis: Long = 0L,
+    val gradleJobs: List<StudioGradleJobRef> = emptyList(),
+    val sessionTitle: String = taskTitle(task),
+    val previousChangeId: String? = null,
+    val agentProgress: StudioAgentTaskProgress = StudioAgentTaskProgress(),
+    val delivery: JsonObject? = null,
+    val memory: StudioConversationMemory = StudioConversationMemory(),
+    val hasTurnAttachments: Boolean = false,
+    val endNote: String? = null,
+    val run: StudioRun? = null,
 ) {
+    val hasAgentInteraction: Boolean get() = agentProgress.question?.changeId == changeId ||
+        agentProgress.plan?.changeId == changeId
+
     fun canRestart(currentScope: StudioTaskScope?) = status == StudioTaskStatus.RUNNING &&
-        scope == currentScope && !restarted && sideEffect == null
+        scope == currentScope && !restarted && sideEffect == null && !hasAgentInteraction && !hasTurnAttachments
 
     fun modelHistory(): List<JsonObject> {
-        val messages = history.filterNot { it.text("role") == "assistant" && it.messageText().isNullOrEmpty() }
+        val messages = listOfNotNull(memory.context()?.let { conversationMessage("user", it) }) +
+            history.filterNot { it.text("role") == "assistant" && it.messageText().isNullOrEmpty() }
         if (!restarted) return messages
         return messages + conversationMessage("user", task) + receipts.flatMapIndexed { index, receipt ->
             val id = "call_aah_checkpoint_$index"
@@ -62,49 +96,152 @@ internal data class StudioTaskRecord(
     }
 
     fun forNext(task: String, scope: StudioTaskScope, newConversation: Boolean): StudioTaskRecord {
-        val prior = history.takeIf { this.scope == scope && !newConversation }.orEmpty()
-        return StudioTaskRecord(scope, task, history = prior)
+        if (this.scope != scope || newConversation) return StudioTaskRecord(scope, task)
+        return StudioTaskRecord(scope, task, history = history, sessionId = sessionId, gradleJobs = gradleJobs,
+            sessionTitle = sessionTitle, previousChangeId = changeId, agentProgress = agentProgress, delivery = delivery, memory = memory)
     }
 
     fun complete(reply: String, scope: StudioTaskScope): StudioTaskRecord {
         val turns = history.chunked(2) + listOf(listOf(conversationMessage("user", task), conversationMessage("assistant", reply)))
-        val retained = turns.takeLast(6).boundedSuffix(MAX_HISTORY_BYTES) { JsonArray(it).wireSize() }.flatten()
-        return copy(scope = scope, status = StudioTaskStatus.COMPLETED, history = retained, receipts = emptyList())
+        val retained = turns.takeLast(6).boundedSuffix(MAX_HISTORY_BYTES) { JsonArray(it).wireSize() }
+        val older = turns.dropLast(retained.size).map { exchange ->
+            exchange.mapIndexed { index, message ->
+                val limit = if (index == 0) 480 else 830
+                "${message.text("role")}: ${memoryExcerpt(message.messageText().orEmpty(), limit)}"
+            }.joinToString("\n")
+        }
+        return copy(scope = scope, status = StudioTaskStatus.COMPLETED, history = retained.flatten(), receipts = emptyList(),
+            memory = memory.archive(older))
     }
 
     fun reply() = history.lastOrNull()?.messageText()
 }
 
 internal class StudioTaskStore(private val file: File) {
-    fun load(): StudioTaskRecord? {
-        if (!file.isFile) return null
-        val json = Json.parseToJsonElement(file.readText()).jsonObject
-        return StudioTaskRecord(
-            scope = StudioTaskScope(TaskMode.valueOf(json.requiredText("mode")), json.text("target"),
-                json.requiredText("endpoint"), json.requiredText("model")),
-            task = json.requiredText("task"),
-            status = StudioTaskStatus.valueOf(json.requiredText("status")),
-            restarted = json.getValue("restarted").jsonPrimitive.boolean,
-            sideEffect = json.text("sideEffect"),
-            history = json.getValue("history").jsonArray.map { it.jsonObject },
-            receipts = json.getValue("receipts").jsonArray.map { it.jsonObject },
-            changeId = json.text("changeId") ?: java.util.UUID.randomUUID().toString(),
-        )
+    private val archive = File(file.parentFile, "task-history")
+    fun tasks(): List<StudioTaskRecord> = synchronized(lock) {
+        (read().records + archive.listFiles().orEmpty().filter { it.extension == "json" }.map {
+            Json.parseToJsonElement(it.readText()).jsonObject.toRecord()
+        }).distinctBy { it.changeId }
     }
 
-    fun save(record: StudioTaskRecord) {
+    // An outgoing turn must be durable before its slot is reused or evicted.
+    private fun archive(record: StudioTaskRecord) {
+        check(archive.isDirectory || archive.mkdirs()) { "无法保存历史任务" }
+        val name = studioDigest(record.changeId)
+        val next = File(archive, "$name.tmp")
+        FileOutputStream(next).use { stream ->
+            stream.write(record.toJson().toString().toByteArray())
+            stream.fd.sync()
+        }
+        Files.move(next.toPath(), File(archive, "$name.json").toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+    }
+
+    fun load(): StudioTaskRecord? = synchronized(lock) { read().latest() }
+
+    fun load(scope: StudioTaskScope, sessionId: String? = null): StudioTaskRecord? = synchronized(lock) {
+        read().scoped(scope, sessionId)
+    }
+
+    fun recent(scope: StudioTaskScope): List<StudioTaskSummary> = synchronized(lock) {
+        read().records.asSequence().filter { it.scope == scope }.take(MAX_SESSIONS)
+            .map { StudioTaskSummary(it.sessionId, it.sessionTitle, it.status, it.updatedAtMillis) }.toList()
+    }
+
+    fun select(scope: StudioTaskScope, sessionId: String): StudioTaskRecord? = synchronized(lock) {
+        val state = read()
+        val record = state.scoped(scope, sessionId) ?: return@synchronized null
+        write(state.withRecord(record, moveToFront = true, makeLatest = true))
+        record
+    }
+
+    fun save(record: StudioTaskRecord): StudioTaskRecord = save(record, starting = false)
+
+    fun claim(record: StudioTaskRecord): StudioTaskRecord? = synchronized(lock) {
+        val current = read().scoped(record.scope, record.sessionId) ?: return@synchronized null
+        if (current.changeId != record.changeId || current.phase != RunPhase.QUEUED) return@synchronized null
+        val run = requireNotNull(current.run)
+        save(current.copy(restarted = current.restarted || run.attempt > 0,
+            run = run.copy(phase = RunPhase.ACTIVE, attempt = run.attempt + 1, reason = "", step = "准备任务")
+                .note("第 ${run.attempt + 1} 次执行")))
+    }
+
+    fun start(record: StudioTaskRecord): StudioTaskRecord = save(record, starting = true)
+
+    private fun save(record: StudioTaskRecord, starting: Boolean): StudioTaskRecord = synchronized(lock) {
+        val state = read()
+        val previous = state.records.firstOrNull { it.sessionId == record.sessionId }
+        val sameTurn = previous?.takeIf { it.changeId == record.changeId }
+        if (previous != null && sameTurn == null) {
+            check(previous.scope == record.scope && previous.status != StudioTaskStatus.RUNNING &&
+                record.previousChangeId == previous.changeId) { "会话中的任务已变更" }
+        }
+        if (starting) {
+            check(record.status == StudioTaskStatus.RUNNING) { "任务已结束" }
+            check(if (record.restarted) sameTurn?.canRestart(record.scope) == true else sameTurn == null) { "任务已开始或无法恢复" }
+        }
+        if (sameTurn != null) {
+            check(sameTurn.status == StudioTaskStatus.RUNNING || sameTurn.status == record.status) { "任务已结束" }
+            check(sameTurn.scope == record.scope || sameTurn.scope.createdProject(record.scope, record.status)) { "会话授权已变更" }
+        }
+        val next = if (starting && record.restarted) checkNotNull(sameTurn).copy(restarted = true) else record
+        val sideEffect = sameTurn?.sideEffect ?: next.sideEffect
+        val saved = next.copy(
+            run = next.run?.copy(phase = next.phase),
+            updatedAtMillis = System.currentTimeMillis(),
+            gradleJobs = previous?.gradleJobs ?: next.gradleJobs.takeLast(MAX_GRADLE_JOB_REFS),
+            sideEffect = sideEffect,
+            receipts = if (sideEffect == null) next.receipts else emptyList(),
+            restarted = next.restarted || sameTurn?.restarted == true,
+            previousChangeId = null,
+        )
+        val moveToFront = sameTurn == null || starting
+        val makeLatest = moveToFront && (record.status == StudioTaskStatus.RUNNING || state.latest()?.status != StudioTaskStatus.RUNNING)
+        val updated = state.withRecord(saved, moveToFront, makeLatest)
+        if (sameTurn == null) {
+            val kept = updated.records.mapTo(hashSetOf()) { it.changeId }
+            state.records.filterNot { it.changeId in kept }.forEach(::archive)
+        }
+        write(updated)
+        saved
+    }
+
+    fun recordGradleJob(scope: StudioTaskScope, sessionId: String, job: StudioGradleJobRef): StudioTaskRecord = synchronized(lock) {
+        val state = read()
+        val record = checkNotNull(state.scoped(scope, sessionId)) { "Gradle 任务的会话已变更" }
+        check(record.status == StudioTaskStatus.RUNNING && record.changeId == job.changeId) { "Gradle 任务的会话已结束或变更" }
+        check(job.jobId.isNotBlank() && job.project.isNotBlank() &&
+            (scope.mode == TaskMode.NEW_PROJECT || scope.mode == TaskMode.PROJECT && scope.target == job.project)) { "Gradle 任务的工程授权已变更" }
+        val previous = record.gradleJobs.firstOrNull { it.jobId == job.jobId }
+        check(previous == null || previous == job) { "Gradle 任务标识已被使用" }
+        if (previous == job) return@synchronized record
+        val saved = record.copy(
+            gradleJobs = (record.gradleJobs + job).takeLast(MAX_GRADLE_JOB_REFS),
+            sideEffect = record.sideEffect ?: "gradle_start_job",
+            receipts = emptyList(),
+            updatedAtMillis = System.currentTimeMillis(),
+        )
+        write(state.withRecord(saved, moveToFront = false, makeLatest = false))
+        saved
+    }
+
+    private fun read(): Sessions {
+        if (!file.isFile) return Sessions(null, emptyList())
+        val json = Json.parseToJsonElement(file.readText()).jsonObject
+        if ("version" !in json) {
+            val legacyId = json.text("changeId") ?: UUID.nameUUIDFromBytes(json.toString().toByteArray(Charsets.UTF_8)).toString()
+            val record = json.toRecord(legacyId, file.lastModified())
+            return Sessions(record.sessionId, listOf(record))
+        }
+        check(json["version"] == JsonPrimitive(TASK_STORE_VERSION)) { "不支持的任务存储版本" }
+        return Sessions(json.text("latestSessionId"), json.getValue("sessions").jsonArray.map { it.jsonObject.toRecord() })
+    }
+
+    private fun write(state: Sessions) {
         val json = buildJsonObject {
-            put("mode", record.scope.mode.name)
-            record.scope.target?.let { put("target", it) }
-            put("endpoint", record.scope.endpoint)
-            put("model", record.scope.model)
-            put("task", record.task)
-            put("changeId", record.changeId)
-            put("status", record.status.name)
-            put("restarted", record.restarted)
-            record.sideEffect?.let { put("sideEffect", it) }
-            put("history", JsonArray(record.history))
-            put("receipts", JsonArray(record.receipts))
+            put("version", TASK_STORE_VERSION)
+            state.latestSessionId?.let { put("latestSessionId", it) }
+            put("sessions", JsonArray(state.records.map { it.toJson() }))
         }
         val next = File(file.parentFile, file.name + ".new")
         try {
@@ -117,17 +254,62 @@ internal class StudioTaskStore(private val file: File) {
             Files.deleteIfExists(next.toPath())
         }
     }
+
+    private data class Sessions(val latestSessionId: String?, val records: List<StudioTaskRecord>) {
+        fun latest() = records.firstOrNull { it.sessionId == latestSessionId }
+
+        fun scoped(scope: StudioTaskScope, sessionId: String?): StudioTaskRecord? {
+            val preferredId = sessionId ?: latestSessionId
+            return records.firstOrNull { it.scope == scope && it.sessionId == preferredId }
+                ?: if (sessionId == null) records.firstOrNull { it.scope == scope } else null
+        }
+
+        fun withRecord(record: StudioTaskRecord, moveToFront: Boolean, makeLatest: Boolean): Sessions {
+            val latest = if (makeLatest || latestSessionId == null) record.sessionId else latestSessionId
+            val updated = if (moveToFront) listOf(record) + records.filterNot { it.sessionId == record.sessionId }
+                else records.map { if (it.sessionId == record.sessionId) record else it }
+            return Sessions(latest, updated.filterIndexed { index, item ->
+                index < MAX_SESSIONS || item.status == StudioTaskStatus.RUNNING || item.sessionId == latest
+            })
+        }
+    }
+
+    private companion object { val lock = Any() }
 }
 
-internal class StudioTaskExecution(private val store: StudioTaskStore, initial: StudioTaskRecord) {
-    @Volatile var record = initial
-        private set
+internal class StudioTaskExecution(private val store: StudioTaskStore, initial: StudioTaskRecord,
+    private val publish: (StudioTaskRecord) -> Unit = {},
+) {
+    private val current = MutableStateFlow(initial)
+    val records = current.asStateFlow()
+    val record: StudioTaskRecord get() = current.value
+    private var started = initial.run != null && initial.updatedAtMillis != 0L
 
-    @Synchronized fun start() = store.save(record)
+    @Synchronized fun checkpoint(transform: (StudioRun) -> StudioRun) = update {
+        it.copy(run = transform(requireNotNull(it.run)))
+    }
+
+    @Synchronized fun claim(): Boolean {
+        if (record.phase != RunPhase.QUEUED || !started) return false
+        current.value = store.claim(record) ?: return false
+        publish(record)
+        return true
+    }
+
+    @Synchronized fun start() {
+        if (record.status != StudioTaskStatus.RUNNING) throw CancellationException("任务已结束")
+        current.value = store.start(record)
+        started = true
+        publish(record)
+    }
 
     @Synchronized fun beforeTool(name: String) {
-        if (record.status != StudioTaskStatus.RUNNING) throw CancellationException("任务已结束")
-        if (name !in recoveryReadTools) update { current ->
+        ensureRunning()
+        val plan = record.agentProgress.plan
+        if (plan?.changeId == record.changeId && plan.review != StudioAgentPlanReview.APPROVED) {
+            throw ToolApprovalDenied("当前计划尚未获准执行")
+        }
+        if (name !in recoveryReadTools && name !in localInteractionTools && name !in studioOrchestrationTools) update { current ->
             if (current.sideEffect != null) current else current.copy(sideEffect = name, receipts = emptyList())
         }
     }
@@ -150,23 +332,124 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
 
     fun complete(reply: String, scope: StudioTaskScope) = update { it.complete(reply, scope) }
 
-    fun finish(status: StudioTaskStatus) = update { it.copy(status = status, receipts = emptyList()) }
+    @Synchronized fun finish(status: StudioTaskStatus, reason: String? = null) {
+        val note = reason?.let { redactTaskText(it).take(280) }
+        if (!started && status == StudioTaskStatus.CANCELLED && record.status == StudioTaskStatus.RUNNING) {
+            current.value = record.copy(status = status, receipts = emptyList(), endNote = note)
+        } else {
+            update { it.copy(status = status, receipts = emptyList(), endNote = note) }
+        }
+    }
+
+    @Synchronized fun recordGradleJob(jobId: String, project: String) {
+        ensureRunning()
+        current.value = store.recordGradleJob(record.scope, record.sessionId, StudioGradleJobRef(jobId, project, record.changeId))
+        publish(record)
+    }
+
+    @Synchronized fun updateAgentProgress(transform: (StudioAgentTaskProgress) -> StudioAgentTaskProgress) {
+        ensureRunning()
+        update { it.copy(agentProgress = transform(it.agentProgress)) }
+    }
+
+    @Synchronized fun recordDelivery(value: JsonObject) {
+        ensureRunning()
+        require(value.wireSize() <= MAX_DELIVERY_BYTES) { "交付记录超过 8 KiB 上限" }
+        update { it.copy(delivery = value) }
+    }
+
+    @Synchronized fun saveConversationSummary(previous: StudioConversationMemory, consumed: Int, summary: String) {
+        ensureRunning()
+        check(record.memory == previous) { "待整理的会话内容已变更" }
+        update { it.copy(memory = previous.compacted(consumed, summary)) }
+    }
+
+    private fun ensureRunning() {
+        if (!started || record.status != StudioTaskStatus.RUNNING) throw CancellationException("任务已结束")
+    }
 
     @Synchronized private fun update(transform: (StudioTaskRecord) -> StudioTaskRecord) {
-        val current = record
-        if (current.status != StudioTaskStatus.RUNNING) return
-        val next = transform(current)
-        if (next != current) {
-            store.save(next)
-            record = next
+        val previous = record
+        if (!started || previous.status != StudioTaskStatus.RUNNING) return
+        val next = transform(previous)
+        if (next != previous) {
+            current.value = store.save(next)
+            publish(record)
         }
     }
 }
 
-private val recoveryReadTools = setOf("read_source", "read_file", "read_project_lines", "list_files", "list_project_files", "search_project", "git_status")
+private fun StudioTaskScope.createdProject(next: StudioTaskScope, status: StudioTaskStatus) =
+    mode == TaskMode.NEW_PROJECT && next.mode == TaskMode.PROJECT && next.target != null &&
+        endpoint == next.endpoint && model == next.model && status == StudioTaskStatus.COMPLETED
+
+private fun StudioTaskRecord.toJson() = buildJsonObject {
+    put("mode", scope.mode.name)
+    scope.target?.let { put("target", it) }
+    put("endpoint", scope.endpoint)
+    put("model", scope.model)
+    put("sessionId", sessionId)
+    put("sessionTitle", sessionTitle)
+    put("updatedAtMillis", updatedAtMillis)
+    put("task", task)
+    put("changeId", changeId)
+    put("status", status.name)
+    run?.let { put("run", it.json()) }
+    endNote?.let { put("endNote", it) }
+    put("restarted", restarted)
+    sideEffect?.let { put("sideEffect", it) }
+    put("history", JsonArray(history))
+    put("receipts", JsonArray(receipts))
+    if (!agentProgress.isEmpty) put("agentProgress", agentProgress.toJson())
+    delivery?.let { put("delivery", it) }
+    if (memory != StudioConversationMemory()) put("conversationMemory", memory.toJson())
+    if (hasTurnAttachments) put("hasTurnAttachments", true)
+    if (gradleJobs.isNotEmpty()) put("gradleJobs", JsonArray(gradleJobs.map { job ->
+        buildJsonObject {
+            put("jobId", job.jobId)
+            put("project", job.project)
+            put("changeId", job.changeId)
+        }
+    }))
+}
+
+private fun JsonObject.toRecord(legacyId: String? = null, lastModified: Long = 0L) = StudioTaskRecord(
+    scope = StudioTaskScope(TaskMode.valueOf(requiredText("mode")).conversationMode, text("target"), requiredText("endpoint"), requiredText("model")),
+    task = requiredText("task"),
+    status = StudioTaskStatus.valueOf(requiredText("status")),
+    endNote = text("endNote"),
+    run = get("run")?.jsonObject?.let(StudioRun::read),
+    restarted = getValue("restarted").jsonPrimitive.boolean,
+    sideEffect = text("sideEffect"),
+    history = getValue("history").jsonArray.map { it.jsonObject },
+    receipts = getValue("receipts").jsonArray.map { it.jsonObject },
+    changeId = text("changeId") ?: checkNotNull(legacyId),
+    sessionId = text("sessionId") ?: checkNotNull(legacyId),
+    updatedAtMillis = get("updatedAtMillis")?.jsonPrimitive?.long ?: lastModified,
+    gradleJobs = get("gradleJobs")?.jsonArray.orEmpty().map { item ->
+        val job = item.jsonObject
+        StudioGradleJobRef(job.requiredText("jobId"), job.requiredText("project"), job.requiredText("changeId"))
+    },
+    sessionTitle = text("sessionTitle") ?: taskTitle(requiredText("task")),
+    agentProgress = get("agentProgress")?.jsonObject?.toStudioAgentTaskProgress() ?: StudioAgentTaskProgress(),
+    delivery = get("delivery")?.jsonObject,
+    memory = StudioConversationMemory.fromJson(get("conversationMemory") as? JsonObject),
+    hasTurnAttachments = get("hasTurnAttachments")?.jsonPrimitive?.boolean ?: false,
+)
+
+internal val recoveryReadTools = setOf("read_source", "read_file", "read_project_lines", "list_files", "list_project_files",
+    "search_project", "git_status", "git_diff", "git_log", "gradle_list_jobs", "gradle_job_status", "gradle_job_log",
+    STUDIO_READ_TASK_PROGRESS)
+internal val localInteractionTools = setOf("plan_development", STUDIO_UPDATE_TASK_PROGRESS, STUDIO_ASK_USER_QUESTION, STUDIO_REQUEST_PLAN_REVIEW)
 
 private val credentialText = Regex("(?i)Bearer [^\\s]+|sk-[A-Za-z0-9_-]+")
-internal fun redactTaskText(text: String) = text.replace(credentialText, "[credential]")
+internal fun redactTaskText(text: String, exactKey: String = ""): String {
+    val scrubbed = if (exactKey.isEmpty()) text else text.replace(exactKey, "[credential]")
+    return scrubbed.replace(credentialText, "[credential]")
+}
+
+private fun taskTitle(task: String) = task.lineSequence().firstOrNull { it.isNotBlank() }
+    ?.let { redactTaskText(it.trim()).take(120) }.orEmpty()
 
 private fun conversationMessage(role: String, text: String) = buildJsonObject {
     put("type", "message")

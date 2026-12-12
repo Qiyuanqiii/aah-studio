@@ -15,6 +15,9 @@ internal data class GuiNode(
 )
 
 internal data class GuiFrame(val window: Int, val nodes: List<GuiNode>) {
+    fun visibleText(): String = redactTaskText(nodes.asSequence().mapNotNull { it.text }
+        .filter { it.isNotBlank() }.distinct().take(8).joinToString(" · ")).take(240).ifBlank { "无可读文字" }
+
     fun observation(token: String): String = buildJsonObject {
         put("snapshot", token)
         putJsonArray("nodes") {

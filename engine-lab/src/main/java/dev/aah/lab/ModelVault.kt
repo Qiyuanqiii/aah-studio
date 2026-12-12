@@ -13,52 +13,73 @@ import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONObject
 
 class ModelVault(context: Context) {
-    private val storage = context.applicationContext
-        .getSharedPreferences("encrypted_model_settings", Context.MODE_PRIVATE)
+    private val storage = EncryptedStudioSettings(context, "encrypted_model_settings", "dev.aah.model_settings.v1")
 
-    fun load(): ProviderSettings? = synchronized(lock) {
-        try {
-            val value = storage.getString(entry, null) ?: return@synchronized null
-            val bytes = Base64.decode(value, Base64.NO_WRAP)
-            require(bytes.size > ivSize + tagBits / 8)
-            val key = checkNotNull(readKey())
-            val cipher = Cipher.getInstance(transformation).apply {
-                init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(tagBits, bytes, 0, ivSize))
+    fun load(): ProviderSettings? = try {
+        storage.load()?.let { json ->
+            val base = json.getString("base")
+            val model = json.getString("model")
+            val key = json.getString("key")
+            val effort = ModelReasoningEffort.entries.firstOrNull { it.name == json.optString("reasoningEffort") }
+                ?: ModelReasoningEffort.DEFAULT
+            // Older versions omitted an unset budget. An explicit null now preserves a cleared field.
+            if (effort == ModelReasoningEffort.DEFAULT && !json.has("maxOutputTokens")) {
+                ProviderSettings(base, model, key)
+            } else {
+                ProviderSettings(base, model, key, effort,
+                    if (json.isNull("maxOutputTokens")) null else json.getInt("maxOutputTokens"))
             }
-            val data = cipher.doFinal(bytes, ivSize, bytes.size - ivSize)
-            try {
-                val json = JSONObject(data.toString(Charsets.UTF_8))
-                ProviderSettings(json.getString("base"), json.getString("model"), json.getString("key"))
-            } finally {
-                data.fill(0)
-            }
-        } catch (_: Exception) {
-            throw IOException("无法读取加密模型配置，请重新保存设置")
         }
+    } catch (_: Exception) {
+        throw IOException("无法读取加密模型配置，请重新保存设置")
     }
 
     fun save(settings: ProviderSettings) {
-        synchronized(lock) {
-            try {
-                val key = readKey() ?: generateKey()
-                val cipher = Cipher.getInstance(transformation).apply { init(Cipher.ENCRYPT_MODE, key) }
-                val data = JSONObject().apply {
-                    put("base", settings.base)
-                    put("model", settings.model)
-                    put("key", settings.key)
-                }.toString().toByteArray(Charsets.UTF_8)
-                val encrypted = try {
-                    cipher.doFinal(data)
-                } finally {
-                    data.fill(0)
-                }
-                check(cipher.iv.size == ivSize)
-                val value = Base64.encodeToString(cipher.iv + encrypted, Base64.NO_WRAP)
-                check(storage.edit().putString(entry, value).commit())
-            } catch (_: Exception) {
-                throw IOException("无法保存加密模型配置")
-            }
+        try {
+            storage.save(JSONObject().apply {
+                put("base", settings.base)
+                put("model", settings.model)
+                put("key", settings.key)
+                put("reasoningEffort", settings.reasoningEffort.name)
+                put("maxOutputTokens", settings.maxOutputTokens ?: JSONObject.NULL)
+            })
+        } catch (_: Exception) {
+            throw IOException("无法保存加密模型配置")
         }
+    }
+}
+
+internal class EncryptedStudioSettings(context: Context, preferences: String, private val alias: String) {
+    private val storage = context.applicationContext.getSharedPreferences(preferences, Context.MODE_PRIVATE)
+
+    fun load(): JSONObject? = synchronized(lock) {
+        val value = storage.getString(entry, null) ?: return@synchronized null
+        val bytes = Base64.decode(value, Base64.NO_WRAP)
+        require(bytes.size > ivSize + tagBits / 8)
+        val key = checkNotNull(readKey())
+        val cipher = Cipher.getInstance(transformation).apply {
+            init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(tagBits, bytes, 0, ivSize))
+        }
+        val data = cipher.doFinal(bytes, ivSize, bytes.size - ivSize)
+        try {
+            JSONObject(data.toString(Charsets.UTF_8))
+        } finally {
+            data.fill(0)
+        }
+    }
+
+    fun save(settings: JSONObject) = synchronized(lock) {
+        val key = readKey() ?: generateKey()
+        val cipher = Cipher.getInstance(transformation).apply { init(Cipher.ENCRYPT_MODE, key) }
+        val data = settings.toString().toByteArray(Charsets.UTF_8)
+        val encrypted = try {
+            cipher.doFinal(data)
+        } finally {
+            data.fill(0)
+        }
+        check(cipher.iv.size == ivSize)
+        val value = Base64.encodeToString(cipher.iv + encrypted, Base64.NO_WRAP)
+        check(storage.edit().putString(entry, value).commit())
     }
 
     private fun readKey(): SecretKey? = KeyStore.getInstance(provider).run {
@@ -78,7 +99,6 @@ class ModelVault(context: Context) {
     private companion object {
         val lock = Any()
         const val provider = "AndroidKeyStore"
-        const val alias = "dev.aah.model_settings.v1"
         const val entry = "settings_v1"
         const val transformation = "AES/GCM/NoPadding"
         const val ivSize = 12

@@ -1,6 +1,8 @@
 package dev.aah.lab
 
 import org.eclipse.jgit.dircache.DirCacheEntry
+import org.eclipse.jgit.dircache.DirCacheIterator
+import org.eclipse.jgit.diff.DiffFormatter
 import org.eclipse.jgit.errors.ConfigInvalidException
 import org.eclipse.jgit.lib.Config
 import org.eclipse.jgit.lib.Constants
@@ -10,10 +12,15 @@ import org.eclipse.jgit.lib.IndexDiff
 import org.eclipse.jgit.lib.ObjectId
 import org.eclipse.jgit.lib.ObjectReader
 import org.eclipse.jgit.lib.Repository
+import org.eclipse.jgit.revwalk.RevWalk
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder
 import org.eclipse.jgit.treewalk.AbstractTreeIterator
+import org.eclipse.jgit.treewalk.CanonicalTreeParser
+import org.eclipse.jgit.treewalk.EmptyTreeIterator
+import org.eclipse.jgit.treewalk.TreeWalk
 import org.eclipse.jgit.treewalk.WorkingTreeIterator
 import org.eclipse.jgit.treewalk.WorkingTreeOptions
+import org.eclipse.jgit.treewalk.filter.TreeFilter
 import org.eclipse.jgit.util.FS
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -21,12 +28,17 @@ import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.UncheckedIOException
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
 import java.nio.file.Files
 import java.time.Instant
 
 internal data class GitStatusEntry(val id: String, val name: String, val directory: Boolean, val size: Long?)
 
 internal data class GitStatusPage(val text: String, val nextOffset: Int? = null)
+internal data class ProjectGitDiffPage(val text: String, val nextOffset: Int?, val truncated: Boolean)
+internal data class ProjectGitCommit(val id: String, val subject: String, val author: String, val authoredAt: String)
+internal data class ProjectGitLogPage(val commits: List<ProjectGitCommit>, val nextOffset: Int?, val truncated: Boolean = false)
 
 internal fun readGitStatusPage(status: String, offset: Int, maxChars: Int): GitStatusPage {
     require(offset in 0..status.length && (offset == status.length || !status[offset].isLowSurrogate())) {
@@ -60,40 +72,153 @@ internal class ProjectGitStatus(
     private var remainingEntries = 100_000
     private val directoryPaths = mutableSetOf<String>()
 
-    fun read(root: GitStatusEntry, includeIgnored: Boolean): String {
+    fun read(root: GitStatusEntry, includeIgnored: Boolean): String = withRepository(root, "状态") { repository, rootChildren ->
+        val index = repository.readDirCache()
+        val intentToAdd = mutableSetOf<String>()
+        for (position in 0 until index.entryCount) {
+            checkCancelled()
+            val entry = index.getEntry(position)
+            if (entry.fileMode == FileMode.SYMLINK || entry.fileMode == FileMode.GITLINK) {
+                throw ProjectAccessException("Git 状态无法通过所选文件提供程序核实符号链接或子模块 ${entry.pathString}")
+            }
+            if (entry.isIntentToAdd) intentToAdd += entry.pathString
+        }
+        val workTree = ProviderTreeIterator(repository, entries(rootChildren, "", setOf(root.id)))
+        val diff = IndexDiff(repository, Constants.HEAD, workTree)
+        diff.diff()
+        shortStatus(diff, intentToAdd, includeIgnored)
+    }
+
+    fun diff(root: GitStatusEntry, staged: Boolean, path: String, offset: Int): ProjectGitDiffPage {
+        require(offset in 0..MAX_DIFF_CHARS) { "Git 差异续页位置无效" }
+        return withRepository(root, "差异") { repository, rootChildren ->
+            val paths = DiffPaths(path, staged)
+            val index = repository.readDirCache()
+            for (position in 0 until index.entryCount) {
+                checkCancelled()
+                val entry = index.getEntry(position)
+                if (!paths.allows(entry.pathString, directory = false)) continue
+                if (entry.stage != 0) throw ProjectAccessException("Git 索引中有未合并的文件 ${displayPath(entry.pathString)}，请使用 git_status 查看")
+                if (!staged && (entry.fileMode == FileMode.SYMLINK || entry.fileMode == FileMode.GITLINK)) {
+                    throw ProjectAccessException("Git 无法通过所选文件提供程序核实符号链接或子模块 ${displayPath(entry.pathString)}")
+                }
+            }
+            val indexTree = DirCacheIterator(index)
+            val patch = ByteArrayOutputStream()
+            DiffFormatter(patch).use { formatter ->
+                formatter.setRepository(repository)
+                formatter.setDetectRenames(false)
+                formatter.setBinaryFileThreshold(512 * 1024)
+                formatter.setQuotePaths(true)
+                formatter.pathFilter = paths
+                val entries = if (staged) {
+                    repository.newObjectReader().use { reader ->
+                        val head = repository.resolve("${Constants.HEAD}^{tree}")
+                        val headTree = if (head == null) EmptyTreeIterator() else CanonicalTreeParser().apply { reset(reader, head) }
+                        formatter.scan(headTree, indexTree)
+                    }
+                } else {
+                    formatter.scan(indexTree, ProviderTreeIterator(repository, entries(rootChildren, "", setOf(root.id))))
+                }
+
+                val text = StringBuilder()
+                val readLimit = minOf(MAX_DIFF_CHARS, offset + DIFF_PAGE_CHARS + 2)
+                var truncated = false
+                for (entry in entries) {
+                    checkCancelled()
+                    patch.reset()
+                    formatter.format(entry)
+                    val pathForDisplay = if (entry.newPath == "/dev/null") entry.oldPath else entry.newPath
+                    val content = decodeDiff(patch) ?: "[Non-UTF-8 diff omitted for ${displayPath(pathForDisplay)}]\n"
+                    val left = readLimit - text.length
+                    if (content.length > left) {
+                        val end = if (content[left].isLowSurrogate()) left - 1 else left
+                        text.append(content, 0, end)
+                        truncated = readLimit == MAX_DIFF_CHARS
+                        break
+                    }
+                    text.append(content)
+                }
+                val page = readGitStatusPage(text.toString(), offset, DIFF_PAGE_CHARS)
+                ProjectGitDiffPage(page.text, page.nextOffset, truncated && page.nextOffset == null)
+            }
+        }
+    }
+
+    fun log(root: GitStatusEntry, limit: Int, offset: Int): ProjectGitLogPage {
+        require(limit in 1..50 && offset in 0 until MAX_LOG_COMMITS) { "Git 历史请求的条数或续页位置无效" }
+        return withRepository(root, "历史") { repository, _ ->
+            val head = repository.resolve(Constants.HEAD) ?: return@withRepository ProjectGitLogPage(emptyList(), null)
+            RevWalk(repository).use { walk ->
+                walk.setRetainBody(false)
+                walk.markStart(walk.parseCommit(head))
+                repeat(offset) {
+                    checkCancelled()
+                    if (walk.next() == null) return@withRepository ProjectGitLogPage(emptyList(), null)
+                }
+                val commits = mutableListOf<ProjectGitCommit>()
+                repeat(minOf(limit, MAX_LOG_COMMITS - offset)) {
+                    checkCancelled()
+                    val commit = walk.next() ?: return@withRepository ProjectGitLogPage(commits, null)
+                    walk.parseBody(commit)
+                    val author = commit.authorIdent
+                    commits += ProjectGitCommit(
+                        commit.name,
+                        logText(commit.shortMessage, 200),
+                        logText(author?.name.orEmpty(), 100),
+                        author?.whenAsInstant?.toString().orEmpty(),
+                    )
+                    commit.disposeBody()
+                }
+                val next = offset + commits.size
+                checkCancelled()
+                val more = walk.next() != null
+                ProjectGitLogPage(commits, next.takeIf { more && it < MAX_LOG_COMMITS }, more && next == MAX_LOG_COMMITS)
+            }
+        }
+    }
+
+    private inner class DiffPaths(private val prefix: String, private val staged: Boolean) : TreeFilter() {
+        fun allows(path: String, directory: Boolean): Boolean {
+            if (path.length > 1024 || path.count { it == '/' } >= 40) return false
+            if (prefix.isNotEmpty() && path != prefix && !path.startsWith("$prefix/") &&
+                (!directory || !prefix.startsWith("$path/"))) return false
+            return if (directory) ProjectRepositoryContext.allowsDirectory(path) else ProjectRepositoryContext.allowsFile(path)
+        }
+
+        override fun include(walk: TreeWalk): Boolean {
+            checkCancelled()
+            return allows(walk.pathString, walk.isSubtree) && (staged || walk.getFileMode(0) != FileMode.MISSING)
+        }
+
+        override fun shouldBeRecursive(): Boolean = true
+        override fun clone(): TreeFilter = this
+    }
+
+    private inline fun <T> withRepository(
+        root: GitStatusEntry,
+        operation: String,
+        read: (Repository, Map<String, GitStatusEntry>) -> T,
+    ): T {
         val rootChildren = children(root)
         val git = rootChildren[Constants.DOT_GIT]
             ?: throw ProjectAccessException("所选目录中没有可读取的 .git 目录")
         if (!git.directory) throw ProjectAccessException("此 Git 工作区使用外部 .git 元数据，请选择包含完整 .git 目录的项目")
-        val snapshot = ProjectBuildSnapshot(Files.createTempDirectory(cacheDirectory.toPath(), "git-status-").toFile())
+        val snapshot = ProjectBuildSnapshot(Files.createTempDirectory(cacheDirectory.toPath(), "git-read-").toFile())
         return snapshot.use {
             val gitDir = snapshot.root.resolve(Constants.DOT_GIT).apply { mkdir() }
             try {
                 prepareGitDirectory(git, gitDir)
                 // JGit's default system config discovery could launch a host git executable.
                 FS.DETECTED.setGitSystemConfig(null)
-                FileRepositoryBuilder().setGitDir(gitDir).setWorkTree(snapshot.root).setMustExist(true).build().use { repository ->
-                    val index = repository.readDirCache()
-                    val intentToAdd = mutableSetOf<String>()
-                    for (position in 0 until index.entryCount) {
-                        checkCancelled()
-                        val entry = index.getEntry(position)
-                        if (entry.fileMode == FileMode.SYMLINK || entry.fileMode == FileMode.GITLINK) {
-                            throw ProjectAccessException("Git 状态无法通过所选文件提供程序核实符号链接或子模块 ${entry.pathString}")
-                        }
-                        if (entry.isIntentToAdd) intentToAdd += entry.pathString
-                    }
-                    val workTree = ProviderTreeIterator(repository, entries(rootChildren, "", setOf(root.id)))
-                    val diff = IndexDiff(repository, Constants.HEAD, workTree)
-                    diff.diff()
-                    shortStatus(diff, intentToAdd, includeIgnored)
-                }
+                FileRepositoryBuilder().setGitDir(gitDir).setWorkTree(snapshot.root).setMustExist(true).build()
+                    .use { repository -> read(repository, rootChildren) }
             } catch (error: UncheckedIOException) {
                 throw error.cause ?: error
             } catch (error: ProjectAccessException) {
                 throw error
             } catch (error: IOException) {
-                throw ProjectAccessException("无法读取完整的 Git 状态：${error.message.orEmpty()}", error)
+                throw ProjectAccessException("无法读取完整的 Git $operation：${error.message.orEmpty()}", error)
             } catch (error: ConfigInvalidException) {
                 throw ProjectAccessException("无法读取 Git 配置：${error.message.orEmpty()}", error)
             }
@@ -128,7 +253,7 @@ internal class ProjectGitStatus(
 
         val head = metadata[Constants.HEAD] ?: throw ProjectAccessException(".git 缺少 HEAD 文件")
         copyReference(git, head, Constants.HEAD, target, mutableSetOf())
-        for (name in listOf("index", "packed-refs")) metadata[name]?.let { copy(it, target.resolve(name), ".git/$name") }
+        for (name in listOf("index", "packed-refs", "shallow")) metadata[name]?.let { copy(it, target.resolve(name), ".git/$name") }
         metadata["info"]?.let { info ->
             val files = children(info)
             for (name in listOf("exclude", "attributes")) files[name]?.let { copy(it, target.resolve("info/$name"), ".git/info/$name") }
@@ -294,8 +419,8 @@ internal class ProjectGitStatus(
             init(entries)
         }
 
-        override fun createSubtreeIterator(reader: ObjectReader): AbstractTreeIterator {
-            if (isEntryIgnored && dirCacheIterator == null) return createEmptyTreeIterator()
+        override fun createSubtreeIterator(reader: ObjectReader?): AbstractTreeIterator {
+            if (!walksIgnoredDirectories() && isEntryIgnored && dirCacheIterator == null) return createEmptyTreeIterator()
             val entry = current() as ProviderFile
             if (entry.document.id in entry.ancestors || entry.ancestors.size >= 80) {
                 throw ProjectAccessException("Git 工作区目录包含循环引用或层级过深：${entry.path}")
@@ -352,9 +477,31 @@ internal class ProjectGitStatus(
     }.joinToString("\n")
 
     private companion object {
+        const val MAX_DIFF_CHARS = 1_000_000
+        const val DIFF_PAGE_CHARS = 6_000
+        const val MAX_LOG_COMMITS = 10_000
         val LOOSE_DIRECTORY = Regex("[a-f0-9]{2}")
         val LOOSE_NAME = Regex("[a-f0-9]{38}")
         val PACK_NAME = Regex("pack-[a-f0-9]{40}\\.(pack|idx)")
+
+        fun decodeDiff(output: ByteArrayOutputStream): String? = try {
+            Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(output.toByteArray())).toString().takeIf { text ->
+                text.none { it.isISOControl() && it !in "\t\r\n\u000C" }
+            }
+        } catch (_: CharacterCodingException) {
+            null
+        }
+
+        fun logText(text: String, limit: Int): String {
+            val end = minOf(text.length, limit)
+            val boundary = if (text.getOrNull(end)?.isLowSurrogate() == true) end - 1 else end
+            return buildString(boundary) {
+                for (index in 0 until boundary) {
+                    val char = text[index]
+                    append(if (char.isISOControl()) ' ' else char)
+                }
+            }
+        }
 
         fun safeName(name: String): Boolean = name.isNotEmpty() && name != "." && name != ".." &&
             '/' !in name && '\\' !in name && ':' !in name && '\u0000' !in name

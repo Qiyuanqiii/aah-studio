@@ -1,5 +1,5 @@
 <resources>
-    <color name="aah_studio_window_background">#14131A</color>
+    <color name="aah_studio_window_background">#17191B</color>
 
     <style name="Theme.AahStudio.Launch" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/aah_studio_window_background</item>

@@ -24,6 +24,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 
+internal class ProjectChangeConflict(val path: String?, message: String) : ProjectAccessException(message)
+
 /** Stores exact task changes in app-private storage, independently of the conversation checkpoint. */
 internal class ProjectChangeJournal(private val directory: File) {
     data class Task(val id: String, val task: String, val updatedAt: Long, val changeCount: Int, val undone: Boolean)
@@ -42,17 +44,18 @@ internal class ProjectChangeJournal(private val directory: File) {
     }
 
     inner class Edit internal constructor(val project: String, private val taskId: String, private val task: String) {
+        fun preflight(expected: Map<String, Image?>, target: Target) = synchronized(lock) {
+            val record = writableRecord(taskFile(project, taskId), target)
+            val otherChanges by lazy { latestOtherChanges(project, taskId) }
+            for ((path, before) in expected) {
+                checkBefore(path, before, record, target) { otherChanges[path] ?: 0 }
+            }
+        }
+
         fun record(path: String, before: Image?, after: Image, target: Target, mutate: ((String) -> Unit) -> Unit) = synchronized(lock) {
             val file = taskFile(project, taskId)
-            var record = load(file) ?: Record(taskId, task)
-            if (record.undoStarted) throw ProjectAccessException("此任务已经开始撤销，请新建任务后再修改项目")
-            record = settlePending(file, record, target)
-                ?: throw ProjectAccessException("请检查上次未完成的项目更改 ${record.pending?.path.orEmpty()}")
-            val previous = record.changes[path]
-            if (target.image(path) != before || previous != null &&
-                (previous.after != before || (latestOtherChanges(project, taskId)[path] ?: 0) > previous.revision)) {
-                throw ProjectAccessException("$path 在任务期间已被修改，请检查文件后开始新任务")
-            }
+            val record = writableRecord(file, target)
+            checkBefore(path, before, record, target) { latestOtherChanges(project, taskId)[path] ?: 0 }
             var step = Step(path, before, after, nextRevision(projectDirectory(project)))
             save(file, record.copy(pending = step))
             try {
@@ -69,6 +72,21 @@ internal class ProjectChangeJournal(private val directory: File) {
                 throw error
             }
             save(file, record.apply(step))
+        }
+
+        private fun writableRecord(file: File, target: Target): Record {
+            val record = load(file) ?: Record(taskId, task)
+            if (record.undoStarted) throw ProjectChangeConflict(null, "此任务已经开始撤销，请新建任务后再修改项目")
+            return settlePending(file, record, target)
+                ?: throw ProjectChangeConflict(record.pending?.path, "请检查上次未完成的项目更改 ${record.pending?.path.orEmpty()}")
+        }
+
+        private inline fun checkBefore(path: String, before: Image?, record: Record, target: Target, laterRevision: () -> Long) {
+            val previous = record.changes[path]
+            if (target.image(path) != before || previous != null &&
+                (previous.after != before || laterRevision() > previous.revision)) {
+                throw ProjectChangeConflict(path, "$path 在任务期间已被修改，请检查文件后开始新任务")
+            }
         }
 
         // Called after a creation rollback confirms a document it just created was removed.
@@ -93,6 +111,13 @@ internal class ProjectChangeJournal(private val directory: File) {
             val paths = record.changes.keys + listOfNotNull(record.pending?.path)
             if (paths.isEmpty()) null else Task(record.id, record.task, record.updatedAt, paths.size, record.undone)
         }.sortedByDescending(Task::updatedAt).toList()
+    }
+
+    // A read-only delivery may have no journal. Once undo starts, invalidate its receipt as well.
+    fun confirmedFiles(project: String, taskId: String): List<String>? = synchronized(lock) {
+        val record = load(taskFile(project, taskId)) ?: return emptyList()
+        if (record.undone || record.undoStarted) return null
+        record.changes.values.filter { !it.after.directory && it.path != record.pending?.path }.map { it.path }
     }
 
     fun review(project: String, taskId: String): List<Change> = synchronized(lock) {

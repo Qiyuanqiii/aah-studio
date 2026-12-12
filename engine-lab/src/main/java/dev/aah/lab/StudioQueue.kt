@@ -1,0 +1,314 @@
+package dev.aah.lab
+
+import android.app.*
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.*
+import androidx.lifecycle.Lifecycle
+import java.io.File
+import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+
+/** The session store owns the durable state. Only the foreground service drains the queue. */
+internal class StudioQueue private constructor(val app: Context) {
+    val store = StudioTaskStore(File(app.filesDir, "studio-task.json"))
+    val project = ProjectSession(app)
+    val library = StudioLibrary(File(app.filesDir, "library"))
+    val interactions = StudioAgentInteractionController()
+    private val jobs = ConcurrentHashMap<String, StudioTaskExecution>()
+    private val files = ConcurrentHashMap<String, StudioTurnAttachments>()
+    val records = MutableStateFlow<List<StudioTaskRecord>>(emptyList())
+    val active = MutableStateFlow<StudioTaskExecution?>(null)
+    val error = MutableStateFlow("")
+    private var current: Job? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    @Volatile private var screen = WeakReference<CodingActivity>(null)
+    private var initialized = false
+
+    fun attach(activity: CodingActivity) {
+        screen = WeakReference(activity)
+        interactions.foreground = { screen.get()?.lifecycle?.currentState == Lifecycle.State.RESUMED }
+        if (initialized) return
+        initialized = true
+        scope.launch {
+            try {
+                val saved = withContext(Dispatchers.IO) {
+                    try { library.migrate(app, project) }
+                    catch (failure: Exception) { error.value = "旧 APK 归档失败 · ${failure.message}" }
+                    store.tasks()
+                }
+                for (item in saved) {
+                    if (item.status != StudioTaskStatus.RUNNING) {
+                        publish(item)
+                        continue
+                    }
+                    val run = item.run ?: StudioRun(RunKind.MODEL, item.target?.substringAfterLast("%2F") ?: "本机",
+                        ApprovalMode.REQUEST, phase = RunPhase.ACTIVE, attempt = 1)
+                    val resumed = when {
+                        item.hasTurnAttachments -> run.copy(phase = RunPhase.REVIEW, reason = "请在会话重新选择附件并提交")
+                        item.run?.phase == RunPhase.WAITING -> run.copy(reason = "待重新确认 · " + run.step)
+                        else -> run.interrupted(item.canRestart(item.scope))
+                    }
+                    val record = withContext(Dispatchers.IO) { store.save(item.copy(run = resumed)) }
+                    register(record)
+                }
+                if (next() != null && screen.get()?.lifecycle?.currentState == Lifecycle.State.RESUMED) start()
+            } catch (e: Exception) {
+                error.value = "恢复任务失败 · ${e.message}"
+            }
+        }
+    }
+
+    fun host(): CodingActivity = screen.get()?.takeUnless { it.isDestroyed || it.isFinishing }
+        ?: throw TaskHold(RunPhase.WAITING, "请返回 AAH 继续")
+    fun foreground(): CodingActivity = host().takeIf {
+        it.lifecycle.currentState == Lifecycle.State.RESUMED && !app.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+    } ?: throw TaskHold(RunPhase.WAITING, "请在前台重新确认")
+
+    @Volatile private var clock: RunClock? = null
+    private fun publish(item: StudioTaskRecord) {
+        if (active.value?.record?.changeId == item.changeId) clock?.transition(SystemClock.elapsedRealtime(), item.phase)
+        records.update { list -> listOf(item) + list.filterNot { it.changeId == item.changeId } }
+    }
+    private fun register(item: StudioTaskRecord) {
+        jobs[item.changeId] = StudioTaskExecution(store, item, ::publish)
+        publish(item)
+    }
+
+    fun submit(item: StudioTaskRecord, attachments: StudioTurnAttachments = StudioTurnAttachments()): StudioTaskRecord {
+        val saved = store.start(item)
+        if (!attachments.isEmpty) files[saved.changeId] = attachments
+        register(saved)
+        start()
+        return saved
+    }
+
+    fun next() = jobs.values.filter { it.record.phase == RunPhase.QUEUED }.minByOrNull { it.record.run!!.queued }
+
+    fun start() {
+        if (next() == null || active.value != null) return
+        try {
+            foreground()
+            app.startForegroundService(Intent(app, StudioTaskService::class.java))
+        } catch (e: RuntimeException) {
+            stopForSystem("系统暂不允许后台执行，请返回前台继续")
+        }
+    }
+
+    fun stopForSystem(reason: String) {
+        jobs.values.forEach { execution ->
+            if (execution.record.phase.busy || execution.record.phase == RunPhase.QUEUED)
+                execution.checkpoint { it.copy(phase = RunPhase.REVIEW, reason = reason) }
+        }
+        current?.cancel()
+    }
+
+    fun pause(id: String) {
+        val task = jobs[id] ?: return
+        task.checkpoint {
+            when (it.phase) {
+                RunPhase.QUEUED -> it.copy(phase = RunPhase.PAUSED)
+                RunPhase.ACTIVE -> it.copy(phase = RunPhase.PAUSING, reason = "等待当前步骤结束")
+                else -> it
+            }
+        }
+        if (active.value == task && task.record.run?.pending?.isEmpty() == true &&
+            task.record.run?.kind == RunKind.MODEL) current?.cancel(TaskHold(RunPhase.PAUSED, "已在工具边界暂停"))
+    }
+
+    fun resume(id: String, strict: Boolean, extra: Boolean) {
+        val task = jobs[id] ?: return
+        if (task.record.phase.group != 1 || task == active.value) return
+        task.checkpoint { run ->
+            run.copy(phase = RunPhase.QUEUED, queued = System.currentTimeMillis(),
+                approval = if (strict || run.pending.isNotEmpty()) ApprovalMode.REQUEST else run.approval,
+                limit = run.limit + if (extra) 24 else 0, minutes = run.minutes + if (extra) 12 else 0,
+                rounds = run.rounds + if (extra) 1 else 0).note("用户确认继续")
+        }
+        start()
+    }
+
+    fun retry(item: StudioTaskRecord): String? = try {
+        val retry = item.retryRecord()
+        val latest = store.load(item.scope, item.sessionId)
+        val attempt = if (latest?.changeId == item.changeId) retry
+            else retry.copy(sessionId = java.util.UUID.randomUUID().toString(), previousChangeId = null)
+        if (records.value.any { it.run?.fact("retryOf") == item.changeId && !it.phase.ended }) null
+        else submit(attempt).changeId
+    } catch (e: Exception) {
+        error.value = "重试失败 · ${e.message}"
+        null
+    }
+
+    fun cancel(id: String) {
+        val task = jobs[id] ?: return
+        val record = task.record
+        if (record.phase.ended) return
+        task.finish(StudioTaskStatus.CANCELLED, "用户已取消")
+        if (active.value == task) {
+            current?.cancel()
+            screen.get()?.gradleWorker?.discardPendingBuild()
+        }
+        jobs.remove(id)
+        files.remove(id)
+        scope.launch {
+            record.gradleJobs.filter { it.changeId == id }.forEach { ref ->
+                try { host().gradleWorker.cancelJob(ref.jobId) }
+                catch (failure: Exception) { error.value = "未能停止 Gradle 作业 · ${failure.message}" }
+            }
+        }
+    }
+
+    suspend fun drain(show: (StudioTaskRecord) -> Unit) {
+        while (true) {
+            val task = next() ?: return
+            if (!task.claim()) { jobs.remove(task.record.changeId, task); continue }
+            active.value = task
+            val record = task.record
+            val run = requireNotNull(record.run)
+            show(record)
+            val timing = RunClock(run.elapsed, SystemClock.elapsedRealtime())
+            clock = timing
+            fun elapsed() = timing.elapsed(SystemClock.elapsedRealtime())
+            val runner = StudioRunner(this, task, files[record.changeId] ?: StudioTurnAttachments())
+            val job = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    withContext(Dispatchers.IO) {
+                        if (run.remaining <= 0L) throw TaskHold(RunPhase.BUDGET, "有效运行时间已用完")
+                        val result = runner.runTask()
+                        ensureActive()
+                        task.checkpoint { it.copy(elapsed = elapsed(), step = result.second, reason = result.second) }
+                        val target = task.record.target
+                        val completed = if (target != null && record.scope.mode == TaskMode.NEW_PROJECT)
+                            record.scope.copy(mode = TaskMode.PROJECT, target = target) else record.scope
+                        task.complete(result.first, completed)
+                    }
+                } catch (failure: Exception) {
+                    val message = runner.safe(failure.message ?: failure.javaClass.simpleName).take(400)
+                    val hold = when {
+                        failure is TaskHold -> failure
+                        task.record.phase == RunPhase.REVIEW -> TaskHold(RunPhase.REVIEW, task.record.run!!.reason)
+                        failure is ProjectAccessException || failure is SecurityException -> TaskHold(RunPhase.REVIEW, message)
+                        failure is CancellationException -> TaskHold(RunPhase.REVIEW, "执行中断，请核对记录")
+                        else -> null
+                    }
+                    task.checkpoint {
+                        val phase = hold?.phase ?: it.phase
+                        it.copy(phase = phase, elapsed = elapsed(), reason = hold?.message ?: message).note(message)
+                    }
+                    if (hold == null) task.finish(if (failure is ToolApprovalDenied) StudioTaskStatus.CANCELLED
+                        else StudioTaskStatus.FAILED, message)
+                }
+            }
+            current = job
+            val ticker = scope.launch(Dispatchers.IO) {
+                while (isActive) {
+                    val remaining = run.minutes * 60000L - elapsed()
+                    if (remaining <= 0L) {
+                        job.cancel(TaskHold(RunPhase.BUDGET, "有效运行时间已用完"))
+                        break
+                    }
+                    delay(minOf(5000L, remaining))
+                    task.checkpoint { it.copy(elapsed = elapsed()) }
+                    if (app.getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE)
+                        withContext(Dispatchers.Main) { pause(record.changeId) }
+                }
+            }
+            try { job.join() } finally {
+                ticker.cancel()
+                current = null
+                clock = null
+                active.value = null
+                if (task.record.phase.ended) {
+                    jobs.remove(record.changeId)
+                    files.remove(record.changeId)
+                }
+            }
+        }
+    }
+
+    companion object {
+        @Volatile private var shared: StudioQueue? = null
+        fun get(context: Context) = shared ?: synchronized(this) {
+            shared ?: StudioQueue(context.applicationContext).also { shared = it }
+        }
+    }
+}
+
+internal const val OPEN_STUDIO_TASK = "dev.aah.openTask"
+
+class StudioTaskService : Service() {
+    private val queue by lazy { StudioQueue.get(this) }
+    private var loop: Job? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    override fun onBind(intent: Intent?) = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val current = queue.active.value?.record
+        val action = intent?.action
+        if (action != null) {
+            if (current != null && current.acceptsControl(intent.getStringExtra("id"), intent.getIntExtra("attempt", -1))) {
+                if (action == "pause") queue.pause(current.changeId)
+                if (action == "cancel") queue.cancel(current.changeId)
+            }
+            if (loop == null) stopSelf()
+            return START_NOT_STICKY
+        }
+        try {
+            show(current ?: queue.next()?.record)
+            if (loop?.isActive != true) loop = scope.launch {
+                yield()
+                try { queue.drain(::show) }
+                catch (e: Exception) {
+                    queue.error.value = "执行服务中断 · ${e.message}"
+                    queue.stopForSystem("服务已中断，请核对后继续")
+                } finally {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+        } catch (e: RuntimeException) {
+            queue.stopForSystem("无法启动前台服务 · ${e.javaClass.simpleName}")
+            stopSelf()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun show(record: StudioTaskRecord?) {
+        val channel = "studio.execution"
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(channel, "任务进度", NotificationManager.IMPORTANCE_LOW))
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        val open = packageManager.getLaunchIntentForPackage(packageName)!!.apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(OPEN_STUDIO_TASK, record?.changeId)
+        }
+        val builder = Notification.Builder(this, channel)
+            .setSmallIcon(R.drawable.studio_symbol_list).setOngoing(true)
+            .setContentTitle(if (record?.run?.kind == RunKind.BUILD) "AAH 正在构建" else "AAH 正在执行任务")
+            .setUsesChronometer(true).setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setContentIntent(PendingIntent.getActivity(this, record?.changeId.hashCode(), open, flags))
+        if (Build.VERSION.SDK_INT >= 31) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        if (record != null) for ((key, label) in listOf("pause" to "暂停", "cancel" to "取消")) {
+            val intent = Intent(this, StudioTaskService::class.java).setAction(key)
+                .putExtra("id", record.changeId).putExtra("attempt", record.run?.attempt)
+            val request = "${record.changeId}-${record.run?.attempt}".hashCode()
+            builder.addAction(Notification.Action.Builder(null, label, PendingIntent.getService(this, request, intent, flags)).build())
+        }
+        startForeground(620, builder.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        queue.stopForSystem("系统后台运行时限已到，请返回前台继续")
+        stopSelf()
+    }
+    override fun onDestroy() {
+        if (loop?.isActive == true) queue.stopForSystem("系统已停止执行服务")
+        scope.cancel()
+        super.onDestroy()
+    }
+}

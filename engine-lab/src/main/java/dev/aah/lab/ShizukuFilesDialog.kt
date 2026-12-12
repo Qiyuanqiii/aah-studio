@@ -332,7 +332,7 @@ internal fun ShizukuFilesDialog(
                                 text = result.text
                             }) { ToolButtonLabel(StudioSymbol.Edit, "编辑文本") }
                         }
-                        TextButton(enabled = !busy, onClick = { onUseDocument(result) }) { Text("用于本地文件任务") }
+                        TextButton(enabled = !busy, onClick = { onUseDocument(result) }) { Text("添加到会话") }
                     }
                 }
             }

@@ -24,15 +24,22 @@ internal object ToolApprovalPolicy {
             return if (mode == ApprovalMode.FULL) ApprovalDecision.ALLOW else ApprovalDecision.DENY
         }
         val review = when (name) {
-            "read_source", "device_status" -> Review.None
+            "read_source", "device_status", "plan_development", "ask_user_question", "read_task_progress", "update_task_progress", "request_plan_review" -> Review.None
 
             // The same read_file/list_files names are used by both private and granted projects.
             "read_file", "list_files", "list_project_files", "search_project", "read_project_lines",
-            "git_status", "read_document", "find_document_text", "observe_ui", "wait_ui_text",
+            "git_status", "git_diff", "git_log", "gradle_list_jobs", "gradle_job_status", "gradle_job_log",
+            "read_document", "find_document_text", "observe_ui", "wait_ui_text",
+            "list_skills", "read_skill", "project_workflow", "present",
             "list_database_tables", "count_database_rows", "read_database_rows",
             "create_directory", "create_project", "initialize_project" -> Review.RequestMode
 
-            "patch_source", "write_file", "replace_in_file", "compile_test", "build_apk",
+            "patch_source", "write_file", "replace_in_file", "apply_project_patch", "compile_test", "build_apk",
+            "gradle_start_job", "gradle_cancel_job",
+            "install_project_apk", "verify_project_ui", "project_parallel_research",
+            "web_search", "web_fetch", "mcp_list_tools", "mcp_call_tool",
+            "set_alarm", "cancel_alarm", "list_alarms", "create_calendar_event", "cancel_calendar_event", "list_calendar_events",
+            "search_browser", "launch_app", "read_current_screen", "click_screen",
             "open_display_settings", "launch_target", "click_ui" -> Review.Always
 
             else -> return ApprovalDecision.DENY

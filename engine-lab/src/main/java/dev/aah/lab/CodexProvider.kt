@@ -2,8 +2,10 @@ package dev.aah.lab
 
 import fi.iki.elonen.NanoHTTPD
 import java.io.DataInputStream
+import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -16,6 +18,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -27,7 +30,18 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
-class ProviderSettings(val base: String, val model: String, val key: String) {
+enum class ModelReasoningEffort(internal val wireValue: String?) {
+    DEFAULT(null), OFF("none"), LOW("low"), HIGH("high"), MAX("max"),
+}
+
+internal val HttpUrl.isOfficialDeepSeek: Boolean
+    get() = isHttps && host == "api.deepseek.com" && port == 443
+
+class ProviderSettings(
+    val base: String, val model: String, val key: String,
+    val reasoningEffort: ModelReasoningEffort = defaultReasoningEffort(base),
+    val maxOutputTokens: Int? = defaultMaxOutputTokens(base),
+) {
     internal val responsesUrl = requireNotNull(base.trimEnd('/').toHttpUrlOrNull()) {
         "Base URL 须为 HTTPS 服务地址"
     }.also {
@@ -40,20 +54,31 @@ class ProviderSettings(val base: String, val model: String, val key: String) {
         require(model.isNotBlank() && model.none(Char::isISOControl) &&
             key.isNotEmpty() && key.all { it.code in 33..126 }
         ) { "请检查模型名和 API Key" }
+        require(maxOutputTokens == null || maxOutputTokens > 0) { "单次输出 token 须为正整数" }
     }
 
     companion object {
         const val DEFAULT_BASE = "https://api.deepseek.com"
         const val DEFAULT_MODEL = "deepseek-flash"
+
+        private fun usesOfficialDeepSeek(base: String) = base.toHttpUrlOrNull()?.isOfficialDeepSeek == true
+
+        internal fun defaultReasoningEffort(base: String) =
+            if (usesOfficialDeepSeek(base)) ModelReasoningEffort.HIGH else ModelReasoningEffort.DEFAULT
+
+        internal fun defaultMaxOutputTokens(base: String): Int? = if (usesOfficialDeepSeek(base)) 256_000 else null
     }
 }
 
-class CodexProvider internal constructor(
+class CodexProvider @JvmOverloads internal constructor(
     private val settings: ProviderSettings,
     allowed: Set<String>,
     private val mode: TaskMode,
     private val onError: (String) -> Unit,
     upstream: OkHttpClient.Builder,
+    private val requestLimit: Int = mode.modelRequests,
+    private val reserveRequest: () -> Boolean = { true },
+    private val usage: (Long) -> Unit = {},
 ) : AutoCloseable {
     constructor(settings: ProviderSettings, allowed: Set<String>, mode: TaskMode = TaskMode.CODE, onError: (String) -> Unit = {}) :
         this(settings, allowed, mode, onError, OkHttpClient.Builder())
@@ -70,7 +95,14 @@ class CodexProvider internal constructor(
         get() = synchronized(lock) { latestFailure }
 
     fun canContinueAfterTransportFailure() = synchronized(lock) {
-        !closed && latestFailure?.retryable == true && requests < mode.modelRequests
+        !closed && latestFailure?.retryable == true && requests < requestLimit
+    }
+
+    fun prepareOutputContinuation(): Boolean = synchronized(lock) {
+        if (closed || outputContinuationUsed || requests >= requestLimit ||
+            latestFailure?.kind != RelayFailureKind.MODEL_OUTPUT_LIMIT) return@synchronized false
+        outputContinuationUsed = true
+        true
     }
 
     private val allowed = allowed.toSet()
@@ -80,12 +112,13 @@ class CodexProvider internal constructor(
     private var started = false
     private var closed = false
     private var latestFailure: RelayFailure? = null
+    private var outputContinuationUsed = false
     private val http = upstream
         .followRedirects(false)
         .followSslRedirects(false)
         .retryOnConnectionFailure(false)
         .readTimeout(95, TimeUnit.SECONDS)
-        .callTimeout(110, TimeUnit.SECONDS)
+        .callTimeout(mode.timeoutMillis, TimeUnit.MILLISECONDS)
         .build()
     private val server = object : NanoHTTPD("127.0.0.1", 0) {
         override fun serve(session: IHTTPSession): Response = relay(session)
@@ -158,7 +191,7 @@ class CodexProvider internal constructor(
             .build()
         val call = synchronized(lock) {
             if (closed) return error(409, "中继已关闭")
-            if (requests >= mode.modelRequests) null
+            if (requests >= requestLimit || !reserveRequest()) null
             else http.newCall(request).also {
                 calls.add(it)
                 requests++
@@ -176,10 +209,7 @@ class CodexProvider internal constructor(
                     return responseValidationError("模型服务未返回 SSE 事件流")
                 }
                 reading = true
-                val limit = if (mode.androidProject) PROJECT_RESPONSE_BYTES else MAX_RESPONSE_BYTES
-                val events = readResponsesEvents(responseBody.source(), offered, limit)
-                clearLastFailure()
-                response(NanoHTTPD.Response.Status.OK, "text/event-stream", events)
+                validatedResponse(responseBody.source(), offered).also { clearLastFailure() }
             }
         } catch (failure: ResponsesStreamException) {
             reportFailure(RelayFailure.stream(failure.issue))
@@ -216,8 +246,12 @@ class CodexProvider internal constructor(
             ) throw RejectedToolChoice()
             else -> throw IllegalArgumentException()
         }
-        payload.put("tools", selected).put("stream", true)
-            .put("store", false).put("max_output_tokens", mode.outputTokens)
+        payload.put("tools", selected).put("stream", true).put("store", false)
+        val tokenLimit = settings.maxOutputTokens
+        if (tokenLimit == null) payload.remove("max_output_tokens") else payload.put("max_output_tokens", tokenLimit)
+        val reasoning = payload.optJSONObject("reasoning") ?: JSONObject()
+        reasoning.put("effort", settings.reasoningEffort.wireValue)
+        if (reasoning.length() == 0) payload.remove("reasoning") else payload.put("reasoning", reasoning)
         return names
     }
 
@@ -229,7 +263,7 @@ class CodexProvider internal constructor(
     private fun reportFailure(failure: RelayFailure): NanoHTTPD.Response {
         val reported = synchronized(lock) {
             if (closed) return error(409, "中继已关闭")
-            failure.withinBudget(requests < mode.modelRequests).also { latestFailure = it }
+            failure.withinBudget(requests < requestLimit).also { latestFailure = it }
         }
         try {
             onError(reported.detail)
@@ -247,11 +281,48 @@ class CodexProvider internal constructor(
         return response(status, "application/json", JSONObject().put("error", message).toString())
     }
 
+    private fun validatedResponse(source: BufferedSource, offered: Set<String>): NanoHTTPD.Response {
+        val staging = responseStorage { File.createTempFile("aah-response-", ".sse") }
+        try {
+            val input = responseStorage { staging.inputStream() }
+            try {
+                responseStorage { staging.outputStream() }.use { writer ->
+                    // Android keeps the open descriptors after unlinking. Even an app stop leaves no response file.
+                    responseStorage { Files.delete(staging.toPath()) }
+                    val output = writer.buffered()
+                    readResponsesEvents(source, offered, MAX_RESPONSE_BYTES, usage) { line ->
+                        responseStorage {
+                            output.write(line.toByteArray(Charsets.UTF_8))
+                            output.write('\n'.code)
+                        }
+                    }
+                    responseStorage { output.flush() }
+                }
+                val bytes = responseStorage { input.channel.size() }
+                return NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK,
+                    "text/event-stream; charset=utf-8", input.buffered(), bytes).relayHeaders()
+            } catch (failure: Throwable) {
+                runCatching { input.close() }.exceptionOrNull()?.let(failure::addSuppressed)
+                throw failure
+            }
+        } finally {
+            staging.delete()
+        }
+    }
+
+    private inline fun <T> responseStorage(action: () -> T): T = try {
+        action()
+    } catch (failure: IOException) {
+        throw ResponsesStreamException(ResponsesStreamIssue.STORAGE, failure)
+    }
+
     private fun response(
         status: NanoHTTPD.Response.IStatus,
         mime: String,
         body: String,
-    ): NanoHTTPD.Response = NanoHTTPD.newFixedLengthResponse(status, "$mime; charset=utf-8", body).apply {
+    ): NanoHTTPD.Response = NanoHTTPD.newFixedLengthResponse(status, "$mime; charset=utf-8", body).relayHeaders()
+
+    private fun NanoHTTPD.Response.relayHeaders(): NanoHTTPD.Response = apply {
         closeConnection(true)
         addHeader("Cache-Control", "no-store")
     }
@@ -259,8 +330,7 @@ class CodexProvider internal constructor(
     private companion object {
         val JSON = "application/json".toMediaType()
         const val MAX_REQUEST_BYTES = 512 * 1024
-        const val MAX_RESPONSE_BYTES = 2_000_000L
-        const val PROJECT_RESPONSE_BYTES = 4_000_000L
+        const val MAX_RESPONSE_BYTES = 256L * 1024 * 1024
     }
 }
 
@@ -272,6 +342,7 @@ internal enum class RelayFailureKind(val retryable: Boolean = false) {
     UPSTREAM_AUTH,
     UPSTREAM_THROTTLED,
     UPSTREAM_REJECTED,
+    MODEL_OUTPUT_LIMIT,
     MODEL_BUDGET,
     UPSTREAM_TEMPORARY(true),
     TRANSPORT_TEMPORARY(true),
@@ -300,8 +371,11 @@ internal data class RelayFailure(
             return RelayFailure(kind, if (kind.retryable) code else 422, "上游模型服务返回 HTTP $code", code)
         }
 
-        fun stream(issue: ResponsesStreamIssue): RelayFailure =
-            if (issue == ResponsesStreamIssue.ENDED_EARLY) transport(502, issue.detail) else invalidResponse(issue.detail)
+        fun stream(issue: ResponsesStreamIssue): RelayFailure = when (issue) {
+            ResponsesStreamIssue.ENDED_EARLY -> transport(502, issue.detail)
+            ResponsesStreamIssue.OUTPUT_LIMIT -> RelayFailure(RelayFailureKind.MODEL_OUTPUT_LIMIT, 422, "本地中继 · ${issue.detail}")
+            else -> invalidResponse(issue.detail)
+        }
 
         fun transport(code: Int, detail: String) =
             RelayFailure(RelayFailureKind.TRANSPORT_TEMPORARY, code, "本地中继 · $detail")
@@ -323,6 +397,7 @@ internal data class RelayFailure(
 
 internal enum class ResponsesStreamIssue(val detail: String) {
     BYTE_LIMIT("模型事件流超过字节上限"),
+    STORAGE("无法暂存模型响应"),
     ENDED_EARLY("模型事件流在完成事件前结束"),
     INVALID_JSON("模型事件 JSON 格式或字段无效"),
     OUTPUT_LIMIT("模型响应未完成，已达到输出 token 上限（max_output_tokens）"),
@@ -333,32 +408,40 @@ internal enum class ResponsesStreamIssue(val detail: String) {
     UNAUTHORIZED_TOOL("模型调用了本轮未授权的工具"),
 }
 
-internal class ResponsesStreamException(val issue: ResponsesStreamIssue) : IOException(issue.detail)
+internal class ResponsesStreamException(val issue: ResponsesStreamIssue, cause: Throwable? = null) : IOException(issue.detail, cause)
 
-internal fun readResponsesEvents(source: BufferedSource, offered: Set<String>, byteLimit: Long): String {
-    val result = StringBuilder()
-    val data = mutableListOf<String>()
+private const val MAX_SSE_EVENT_BYTES = 8L * 1024 * 1024
+
+internal fun readResponsesEvents(source: BufferedSource, offered: Set<String>, byteLimit: Long, usage: (Long) -> Unit = {}, writeLine: (String) -> Unit) {
+    var data: StringBuilder? = null
     var remaining = byteLimit
-    while (remaining > 0) {
-        val bytes = source.indexOf('\n'.code.toByte(), 0, remaining)
+    var eventRemaining = MAX_SSE_EVENT_BYTES
+    while (remaining > 0 && eventRemaining > 0) {
+        val scanLimit = minOf(remaining, eventRemaining)
+        val bytes = source.indexOf('\n'.code.toByte(), 0, scanLimit)
         if (bytes < 0) {
-            val issue = if (source.buffer.size >= remaining) ResponsesStreamIssue.BYTE_LIMIT
+            val issue = if (source.buffer.size >= scanLimit) ResponsesStreamIssue.BYTE_LIMIT
             else ResponsesStreamIssue.ENDED_EARLY
             throw ResponsesStreamException(issue)
         }
         val line = source.readUtf8(bytes).removeSuffix("\r")
         source.skip(1)
         remaining -= bytes + 1
-        result.append(line).append('\n')
-        if (line.startsWith("data:")) data += line.removePrefix("data:").removePrefix(" ")
-        if (line.isNotEmpty() || data.isEmpty()) continue
-
+        eventRemaining -= bytes + 1
+        writeLine(line)
+        if (line.startsWith("data:")) {
+            val value = line.removePrefix("data:").removePrefix(" ")
+            data = data?.append('\n')?.append(value) ?: StringBuilder(value)
+        }
+        if (line.isNotEmpty()) continue
+        eventRemaining = MAX_SSE_EVENT_BYTES
+        val frame = data ?: continue
+        data = null
         val event = try {
-            Json.parseToJsonElement(data.joinToString("\n")) as? JsonObject ?: invalidEvent()
+            Json.parseToJsonElement(frame.toString()) as? JsonObject ?: invalidEvent()
         } catch (_: SerializationException) {
             invalidEvent()
         }
-        data.clear()
         val type = event.string("type") ?: invalidEvent()
         if ("item" in event || type == "response.output_item.added" || type == "response.output_item.done") {
             checkOutputItem(event["item"] as? JsonObject ?: invalidEvent(), offered)
@@ -368,7 +451,9 @@ internal fun readResponsesEvents(source: BufferedSource, offered: Set<String>, b
                 val response = event["response"] as? JsonObject ?: invalidEvent()
                 val output = response["output"] as? JsonArray ?: invalidEvent()
                 output.forEach { checkOutputItem(it as? JsonObject ?: invalidEvent(), offered) }
-                return result.toString()
+                val tokens = (response["usage"] as? JsonObject)?.get("total_tokens") as? JsonPrimitive
+                tokens?.content?.toLongOrNull()?.takeIf { it > 0 }?.let(usage)
+                return
             }
             "response.incomplete" -> {
                 val response = event["response"] as? JsonObject
