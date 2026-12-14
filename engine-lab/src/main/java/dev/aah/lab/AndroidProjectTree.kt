@@ -241,6 +241,17 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         readText(requireDocument(path), path)
     }
 
+    fun readScriptInput(path: String): String = access {
+        requireFilePath(path)
+        val file = requireDocument(path)
+        // Bound the actual stream, not potentially stale SAF metadata. Never run on a prefix.
+        try {
+            readText(file, path, PROJECT_SCRIPT_INPUT_BYTES.toLong())
+        } catch (oversized: ProjectFileLimitException) {
+            throw IllegalArgumentException(PROJECT_SCRIPT_INPUT_TOO_LARGE, oversized)
+        }
+    }
+
     fun listRepositoryFiles(directory: String, after: String, glob: String = ""): ProjectFilePage =
         listRepositoryPage(directory, after, limit = 192, recursive = true, glob = glob)
 
@@ -822,8 +833,8 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         }
     }
 
-    private fun readText(file: Entry, path: String): String {
-        val bytes = readBytes(file, path)
+    private fun readText(file: Entry, path: String, limit: Long = MAX_TEXT_BYTES): String {
+        val bytes = readBytes(file, path, limit = limit)
         val text = try {
             Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
         } catch (error: CharacterCodingException) {
@@ -833,9 +844,9 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         return text
     }
 
-    private fun readBytes(file: Entry, path: String, cancellable: Boolean = true): ByteArray {
+    private fun readBytes(file: Entry, path: String, cancellable: Boolean = true, limit: Long = MAX_TEXT_BYTES): ByteArray {
         val output = ByteArrayOutputStream()
-        copyFile(file, path, MAX_TEXT_BYTES, output, cancellable)
+        copyFile(file, path, limit, output, cancellable)
         return output.toByteArray()
     }
 

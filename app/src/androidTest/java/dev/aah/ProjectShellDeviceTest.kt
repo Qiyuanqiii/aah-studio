@@ -68,6 +68,19 @@ class ProjectShellDeviceTest {
         }
     }
 
+    @Test fun aLargeHtmlInputRunsInFullOrDoesNotRunAtAll() {
+        requireFixture()
+        runBlocking {
+            val app = InstrumentationRegistry.getInstrumentation().targetContext
+            val html = "<html>\n" + "中".repeat(16_379) + "\n</html>"
+            val result = withTimeout(30_000) { runProjectScript(app, "wc -c < /workspace/input", html) }
+            assertEquals("49152", stdout(result))
+            val failure = runCatching { runProjectScript(app, "wc -c", html + "\n") }.exceptionOrNull()
+            assertTrue(failure is IllegalArgumentException)
+            assertTrue("read_project_lines" in failure?.message.orEmpty())
+        }
+    }
+
     private fun requireFixture() = assumeTrue(InstrumentationRegistry.getArguments().getString("projectShellFixture") == "true")
 
     private fun stdout(result: String) = result.substringAfter("stdout:\n").substringBefore("\nstderr:").trim()

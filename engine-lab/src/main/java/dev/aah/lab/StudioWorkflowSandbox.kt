@@ -29,13 +29,11 @@ internal suspend fun evaluateStudioWorkflowStep(context: Context, script: String
                 }
                 sandbox.createIsolate(parameters).use { isolate ->
                     val data = projectSandboxString(input.toString())
-                    val code = "JSON.stringify((\n$script\n)(JSON.parse($data)))"
+                    val code = "($workflowResultAdapter)(JSON.stringify((\n$script\n)(JSON.parse($data))))"
                     try {
                         isolate.evaluateJavaScriptAsync(code).awaitProjectSandboxFuture()
                     } catch (oversized: EvaluationResultSizeLimitExceededException) {
-                        throw IllegalStateException(
-                            "Workflow stage output exceeds $STUDIO_WORKFLOW_STAGE_BYTES UTF-8 bytes.", oversized,
-                        )
+                        throw IllegalStateException(WORKFLOW_STAGE_TOO_LARGE, oversized)
                     } catch (error: JavaScriptException) {
                         throw IllegalStateException("JavaScript workflow: ${error.message ?: error.javaClass.simpleName}", error)
                     }
@@ -45,3 +43,34 @@ internal suspend fun evaluateStudioWorkflowStep(context: Context, script: String
     } ?: error("JavaScript workflow stage timed out after ${STAGE_TIMEOUT_MS / 1000} seconds.")
 
 private const val STAGE_TIMEOUT_MS = 8_000L
+
+// The isolate enforces its return limit before Kotlin can inspect a result. Only a completed
+// workflow may return a preview. Never alter a call, its arguments or the state of a later stage.
+private val workflowResultAdapter = """
+    json => {
+        const prefix = '{"done":';
+        if (typeof json !== 'string' || json.length * 3 <= $STUDIO_WORKFLOW_STAGE_BYTES || !json.startsWith(prefix)) return json;
+        let bytes = 0;
+        for (const ch of json) {
+            const cp = ch.codePointAt(0);
+            bytes += cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : 4;
+            if (bytes > $STUDIO_WORKFLOW_STAGE_BYTES) break;
+        }
+        if (bytes <= $STUDIO_WORKFLOW_STAGE_BYTES) return json;
+        const result = JSON.parse(json);
+        const validDepth = (value, depth) => !value || typeof value !== 'object' ||
+            (depth <= $MAX_WORKFLOW_JSON_DEPTH && Object.keys(value).every(key => validDepth(value[key], depth + 1)));
+        if (Object.keys(result).length !== 1 || !validDepth(result, 1)) return json;
+        const text = typeof result.done === 'string' ? result.done : json.slice(prefix.length, -1);
+        const edge = i => {
+            const c = text.charCodeAt(i);
+            return c >= 0xdc00 && c <= 0xdfff ? i - 1 : i;
+        };
+        return JSON.stringify({done: {
+            truncated: true,
+            message: 'Partial result only. Return counts or selected matches instead. Do not repeat completed writes.',
+            previewStart: text.slice(0, edge(512)),
+            previewEnd: text.slice(edge(text.length - 512))
+        }});
+    }
+""".trimIndent()

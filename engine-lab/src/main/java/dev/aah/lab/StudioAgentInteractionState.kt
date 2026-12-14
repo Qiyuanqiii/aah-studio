@@ -21,6 +21,14 @@ internal data class StudioAgentTaskProgress(
 
 internal enum class StudioAgentTodoStatus { PENDING, IN_PROGRESS, COMPLETED, BLOCKED }
 
+// A saved todo is a checkpoint, not proof that its task is still running.
+internal fun StudioTaskStatus.inProgressTodoLabel(): String = when (this) {
+    StudioTaskStatus.RUNNING -> "进行中"
+    StudioTaskStatus.FAILED, StudioTaskStatus.INTERRUPTED -> "已中断"
+    StudioTaskStatus.CANCELLED -> "已取消"
+    StudioTaskStatus.COMPLETED -> "未确认"
+}
+
 internal data class StudioAgentTodo(val text: String, val status: StudioAgentTodoStatus)
 
 internal sealed interface StudioAgentPendingPrompt {

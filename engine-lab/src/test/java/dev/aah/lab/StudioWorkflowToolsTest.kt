@@ -190,6 +190,35 @@ class StudioWorkflowToolsTest {
         assertTrue(failure.message.orEmpty().contains("nested too deeply"))
     }
 
+    @Test fun oversizedStateStopsTheEntireBatchWithoutReplayingThePreviousWrite() {
+        var writes = 0
+        val state = "<html>" + "文".repeat(6_000) + "</html>"
+        val failure = assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                runStudioWorkflow(SCRIPT, setOf("write_file"), { _, _ ->
+                    writes++
+                    "saved"
+                }) { _, input ->
+                    if (input["stage"] == JsonPrimitive(0)) WRITE_STEP
+                    else """{"calls":[{"name":"write_file","arguments":{"path":"B.kt","content":"b"}}],"state":"$state"}"""
+                }
+            }
+        }
+        assertEquals(1, writes)
+        val message = failure.message.orEmpty()
+        assertTrue("16384" in message && "Do not repeat" in message)
+        assertTrue("search_project" in message && "read_project_lines" in message)
+        assertFalse("<html>" in message)
+    }
+
+    @Test fun exactStageByteLimitStillReturnsTheOriginalValue() = runBlocking {
+        val html = "<html>" + "🧪".repeat(4_090) + "</html>"
+        val step = """{"done":"$html"}"""
+        assertEquals(16 * 1024, step.toByteArray().size)
+        val result = runStudioWorkflow(SCRIPT, emptySet(), { _, _ -> error("unexpected call") }) { _, _ -> step }
+        assertEquals(JsonPrimitive(html).toString(), result)
+    }
+
     @Test fun runsBothQuestionsTogetherAndReturnsTheActualStatusesInOrder() = runBlocking {
         val started = Channel<String>(2)
         val answers = Channel<Unit>()

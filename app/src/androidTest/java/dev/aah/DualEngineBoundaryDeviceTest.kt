@@ -8,6 +8,7 @@ import dev.aah.lab.AgentEngineKind
 import dev.aah.lab.AgentExtensionTool
 import dev.aah.lab.CodexProvider
 import dev.aah.lab.EngineSession
+import dev.aah.lab.ModelReasoningEffort
 import dev.aah.lab.ProviderSettings
 import dev.aah.lab.RunResult
 import dev.aah.lab.SampleTools
@@ -265,6 +266,47 @@ class DualEngineBoundaryDeviceTest {
         val kotlin = starts.count { "AAH 回合已开始" in it }
         assertEquals(if (engine == AgentEngineKind.CODEX) 2 else 0, rust)
         assertEquals(if (engine == AgentEngineKind.KOTLIN) 2 else 0, kotlin)
+    }
+
+    @Test fun kotlinBoundsTheFilteredBodyBeforeReservingARequest() = runBlocking {
+        val limit = 512 * 1024
+        val configured = ProviderSettings(settings.base, settings.model, settings.key, ModelReasoningEffort.HIGH, 256000)
+        val sizes = mutableListOf<Int>()
+        var reject = false
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val buffer = Buffer().apply { requireNotNull(chain.request().body).writeTo(this) }
+            sizes += buffer.size.toInt()
+            assertTrue(buffer.size <= limit)
+            val sent = JSONObject(buffer.readUtf8())
+            assertEquals("high", sent.getJSONObject("reasoning").getString("effort"))
+            assertEquals(256000, sent.getInt("max_output_tokens"))
+            assertTrue("current_task" in sent.getJSONArray("input").toString())
+            val response = eventStream(chain.request(), answer("checked"), sizes.size)
+            if (reject) response.newBuilder().code(413).message("Content Too Large").build() else response
+        }.build()
+        ProjectRecoveryTools.measuredProvider(configured, TaskMode.CODE, emptySet(), client, 8) {}.use { connection ->
+            suspend fun submit(padding: Int, image: String? = null): RunResult {
+                val prior = Json.parseToJsonElement(answer("/".repeat(padding)).toString()).jsonObject
+                return EngineSession(app, AgentEngineKind.KOTLIN).run(provider = connection, tools = noTools,
+                    workspace = app.cacheDir, log = {}, model = configured.model, task = "current_task",
+                    restrictedTools = emptySet(), restoredItems = listOf(prior), imageInput = image,
+                    authorizeTool = { _, _ -> fail("unexpected approval") })
+            }
+            assertEquals("completed", submit(0).status)
+            val room = limit - sizes.single()
+            assertEquals("completed", submit(room).status)
+            assertEquals(limit, sizes.last())
+            // This request fits before model settings are applied. Only the repacked one may leave.
+            assertEquals("completed", submit(room + 1).status)
+            assertTrue(sizes.last() < limit)
+            assertEquals("failed", submit(0, "data:image/jpeg;base64," + "A".repeat(limit)).status)
+            assertEquals(3, sizes.size)
+            assertEquals(3, connection.requestCount)
+            reject = true
+            assertEquals("failed", submit(0).status)
+            assertEquals(4, sizes.size)
+            assertEquals(4, connection.requestCount)
+        }
     }
 
     @Test fun kotlinCancellationReleasesInFlightModelConnection() = runBlocking {

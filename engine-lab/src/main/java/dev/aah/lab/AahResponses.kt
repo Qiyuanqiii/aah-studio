@@ -9,7 +9,7 @@ internal data class AahBatch(val calls: Collection<AahCall>, val answer: String?
 
 /** In-memory Responses history for one run. Only completed batches enter the history. */
 internal class AahResponses(private val turn: AgentTurn) {
-    private val input = turn.restoredItems.toMutableList()
+    private val history = AahRequestHistory(turn.restoredItems)
     private val tools = JsonArray(turn.tools.map { spec ->
         buildJsonObject {
             put("type", "function")
@@ -36,7 +36,7 @@ internal class AahResponses(private val turn: AgentTurn) {
     }
 
     fun addUserInput(text: String, image: String? = null) {
-        input.add(message("user", text, image))
+        history.user(message("user", text, image))
     }
 
     private fun message(role: String, text: String, image: String? = null) = buildJsonObject {
@@ -48,23 +48,29 @@ internal class AahResponses(private val turn: AgentTurn) {
         })
     }
 
-    fun request() = buildJsonObject {
+    fun request(limit: Int = MAX_MODEL_REQUEST_BYTES): JsonObject {
+        // Read the shared budget only once, even when the outgoing history needs shortening.
+        val snapshot = progress?.summary(turn.remainingRequests?.invoke())
+        return history.request(limit, turn.log) { input, notice -> request(input, snapshot, notice) }
+    }
+
+    private fun request(input: List<JsonObject>, snapshot: String?, notice: String) = buildJsonObject {
         put("model", turn.model)
         put("store", false)
         put("stream", true)
         put("include", JsonArray(listOf(JsonPrimitive("reasoning.encrypted_content"))))
         put("tools", tools)
         put("tool_choice", "auto")
-        if (progress == null) {
-            put("instructions", turn.instructions)
-            put("input", JsonArray(input.toList()))
+        if (snapshot == null) {
+            put("instructions", turn.instructions + notice)
+            put("input", JsonArray(input))
         } else {
             put("parallel_tool_calls", true)
             // Keep the current snapshot out of history and all call/output pairs intact.
             put("input", buildJsonArray {
                 add(message("developer", turn.instructions))
                 input.forEach { add(it) }
-                add(message("developer", progress.summary(turn.remainingRequests?.invoke())))
+                add(message("developer", snapshot + notice))
             })
         }
     }
@@ -113,7 +119,7 @@ internal class AahResponses(private val turn: AgentTurn) {
                     if (!turn.accepts(call.name, call.arguments)) {
                         throw IOException("模型调用的工具或参数未通过验证")
                     }
-                    // The original call and its receipt stay paired in input, including on replay.
+                    // The execution ledger survives even when a full batch leaves the replay window.
                     val prior = served[call.id] ?: calls[call.id]
                     if (prior != null) {
                         if (prior != call) throw IOException("模型重复使用工具调用 ID，但工具或参数已改变")
@@ -130,7 +136,7 @@ internal class AahResponses(private val turn: AgentTurn) {
             items.add(JsonObject(replay))
         }
         if (!hasCalls && answer.isNullOrBlank()) throw IOException("模型未返回有效的最终答复")
-        input.addAll(items)
+        history.batch(items, calls.values)
         remaining -= calls.size
         return AahBatch(calls.values, if (hasCalls) null else answer)
     }
@@ -138,7 +144,7 @@ internal class AahResponses(private val turn: AgentTurn) {
     fun record(call: AahCall, result: JsonObject) {
         val text = result.getValue("contentItems").jsonArray.joinToString("\n") { it.jsonObject.string("text") }
         val success = result["success"] == JsonPrimitive(true)
-        input.add(buildJsonObject {
+        history.record(call.name, success, buildJsonObject {
             put("type", "function_call_output")
             put("call_id", call.id)
             put("output", if (success) text else "Tool failed\n$text")

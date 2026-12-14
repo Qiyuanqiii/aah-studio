@@ -26,4 +26,11 @@ internal class AgentTurn(
     val remainingRequests: (() -> Int)? = null,
 )
 
-internal class AahRequestFailure(val status: Int) : IOException("模型请求失败（HTTP $status）")
+internal const val MAX_MODEL_REQUEST_BYTES = 512 * 1024
+
+internal class AahRequestFailure(
+    val status: Int,
+    detail: String = "模型请求失败（HTTP $status）",
+    // Present only for local serialization, before quota reservation or an HTTP call.
+    val localInputLimit: Int? = null,
+) : IOException(detail)

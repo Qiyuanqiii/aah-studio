@@ -164,7 +164,8 @@ internal class AndroidProjectTools(
                 }
             }
         }
-        return runProjectScript(context, script, if (path.isEmpty()) "" else tree.readFile(path))
+        val input = if (path.isEmpty()) "" else runInterruptible(Dispatchers.IO) { tree.readScriptInput(path) }
+        return runProjectScript(context, script, input)
     }
 
     override fun replaceInFile(path: String, old: String, new: String): String {

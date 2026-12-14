@@ -120,6 +120,14 @@ class StudioAgentInteractionTest {
         }
     }
 
+    @Test fun staleTodoDoesNotImplyTheTaskIsStillRunningOrFinishedTheStep() {
+        assertEquals("进行中", StudioTaskStatus.RUNNING.inProgressTodoLabel())
+        assertEquals("已中断", StudioTaskStatus.FAILED.inProgressTodoLabel())
+        assertEquals("已中断", StudioTaskStatus.INTERRUPTED.inProgressTodoLabel())
+        assertEquals("已取消", StudioTaskStatus.CANCELLED.inProgressTodoLabel())
+        assertEquals("未确认", StudioTaskStatus.COMPLETED.inProgressTodoLabel())
+    }
+
     @Test fun preservesProgressAndDeliveryWithinTheScopeAndConversation(): Unit = runBlocking {
         val execution = execution()
         execution.beforeTool(STUDIO_UPDATE_TASK_PROGRESS)

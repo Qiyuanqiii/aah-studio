@@ -160,7 +160,8 @@ internal fun StudioAgentProgress(execution: StudioTaskExecution?, saved: StudioT
             progress.todos.forEach { todo ->
                 val (status, tint) = when (todo.status) {
                     StudioAgentTodoStatus.PENDING -> "待办" to colors.onSurfaceVariant
-                    StudioAgentTodoStatus.IN_PROGRESS -> "进行中" to colors.primary
+                    StudioAgentTodoStatus.IN_PROGRESS -> record.status.inProgressTodoLabel() to
+                        if (record.status == StudioTaskStatus.RUNNING) colors.primary else colors.onSurfaceVariant
                     StudioAgentTodoStatus.COMPLETED -> "完成" to colors.onSurfaceVariant
                     StudioAgentTodoStatus.BLOCKED -> "受阻" to colors.error
                 }

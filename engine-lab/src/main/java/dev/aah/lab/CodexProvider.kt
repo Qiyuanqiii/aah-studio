@@ -165,7 +165,7 @@ class CodexProvider @JvmOverloads internal constructor(
         if (size == null || size <= 0 || headers.containsKey("transfer-encoding")) {
             return localError(400, "请求须包含有效的 Content-Length")
         }
-        if (size > MAX_REQUEST_BYTES) return localError(413, "请求超过大小上限")
+        if (size > MAX_MODEL_REQUEST_BYTES) return localError(413, "请求超过大小上限")
 
         val (payload, offered) = try {
             val body = ByteArray(size.toInt())
@@ -191,15 +191,25 @@ class CodexProvider @JvmOverloads internal constructor(
 
     /** The Kotlin engine stays in process. Only the Rust client needs a loopback server. */
     internal suspend fun respond(request: JsonObject): JsonArray {
-        val serialized = request.toString()
-        val payload: JSONObject
+        val inputBytes = request.toString().toByteArray(Charsets.UTF_8).size
+        val body: ByteArray
         val offered: Set<String>
         try {
-            if (serialized.toByteArray(Charsets.UTF_8).size > MAX_REQUEST_BYTES) {
-                throw ModelFailure(RelayFailure(RelayFailureKind.LOCAL_REQUEST, 413, "模型请求超过大小上限"))
+            if (inputBytes > MAX_MODEL_REQUEST_BYTES) {
+                throw ModelFailure(RelayFailure(RelayFailureKind.LOCAL_REQUEST, 413, "本地模型请求超过 512 KiB 上限，未发送"))
             }
-            payload = JSONObject(serialized)
+            // The relay filters only the envelope. Preserve the already validated Responses
+            // input verbatim: Android JSONObject escapes slashes again in HTML and images.
+            val payload = JSONObject(JsonObject(request - "input").toString())
             offered = filterRequest(payload)
+            val envelope = Json.parseToJsonElement(payload.toString()) as JsonObject
+            val filtered = request["input"]?.let { JsonObject(envelope + ("input" to it)) } ?: envelope
+            body = filtered.toString().toByteArray(Charsets.UTF_8)
+            if (body.size > MAX_MODEL_REQUEST_BYTES) {
+                val overhead = body.size - inputBytes
+                throw AahRequestFailure(413, "本地模型请求加上模型设置后超过 512 KiB，未发送",
+                    localInputLimit = MAX_MODEL_REQUEST_BYTES - overhead)
+            }
         } catch (_: JSONException) {
             throw rejectLocalRequest()
         } catch (_: IllegalArgumentException) {
@@ -208,7 +218,7 @@ class CodexProvider @JvmOverloads internal constructor(
             throw AahRequestFailure(recordFailure(failure.reason).status)
         }
         return try {
-            val call = newCall(payload)
+            val call = newCall(body)
             // EngineSession runs on IO. Interrupt a blocked read immediately on pause/cancel.
             suspendCancellableCoroutine { continuation ->
                 continuation.invokeOnCancellation { call.cancel() }
@@ -229,8 +239,9 @@ class CodexProvider @JvmOverloads internal constructor(
 
     private class ModelFailure(val reason: RelayFailure) : Exception()
 
-    private fun newCall(payload: JSONObject): Call {
-        val body = payload.toString().toByteArray(Charsets.UTF_8)
+    private fun newCall(payload: JSONObject) = newCall(payload.toString().toByteArray(Charsets.UTF_8))
+
+    private fun newCall(body: ByteArray): Call {
         val request = Request.Builder().url(settings.responsesUrl)
             .header("Authorization", "Bearer ${settings.key}")
             .header("Accept", "text/event-stream")
@@ -394,7 +405,6 @@ class CodexProvider @JvmOverloads internal constructor(
 
     private companion object {
         val JSON = "application/json".toMediaType()
-        const val MAX_REQUEST_BYTES = 512 * 1024
         const val MAX_RESPONSE_BYTES = 256L * 1024 * 1024
     }
 }
