@@ -39,7 +39,7 @@ internal class StudioExtensionTools(
     fun tools(): List<AgentExtensionTool> = buildList {
         web?.let { addAll(it.tools()) }
         mcp?.let { addAll(it.tools()) }
-        projectTree?.let { addAll(studioSkillTools(it)) }
+        addAll(studioSkillTools(projectTree))
     }
 
     suspend fun close() {

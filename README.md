@@ -6,7 +6,7 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 
 <img alt="AAH Studio 手机对话" src="docs/preview/studio-chat.png" width="22%"> <img alt="平板上的工程构建与任务记录" src="docs/preview/studio-build.png" width="76%">
 
-[双引擎规格与对比](docs/AAH_ENGINE_SPEC.md) · [ARM64 与 DeepSeek 实测](docs/ENGINE_BENCHMARK.md) · [工程首轮复测](docs/AAH_PROJECT_TURN_SPEC.md) · [交互设计与验收](docs/STUDIO_INTERACTION_SPEC.md) · [早期工作台记录](docs/STUDIO_WORKBENCH_SPEC.md) · [实机验证](docs/VERIFICATION.md) · [架构](docs/ARCHITECTURE.md)
+[双引擎规格与对比](docs/AAH_ENGINE_SPEC.md) · [内置技能](docs/BUILTIN_SKILLS.md) · [ARM64 与 DeepSeek 实测](docs/ENGINE_BENCHMARK.md) · [工程首轮复测](docs/AAH_PROJECT_TURN_SPEC.md) · [交互设计与验收](docs/STUDIO_INTERACTION_SPEC.md) · [早期工作台记录](docs/STUDIO_WORKBENCH_SPEC.md) · [实机验证](docs/VERIFICATION.md) · [架构](docs/ARCHITECTURE.md)
 
 ## 快速开始
 

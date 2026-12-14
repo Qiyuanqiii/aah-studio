@@ -109,7 +109,7 @@ internal suspend fun runStudioWorkflow(
                     failure.message.orEmpty()
                 }
                 lastSuccessfulWrite = call.takeIf { success && name == "write_file" }
-                val text = output.prefixWithinJsonBytes(MAX_PROJECT_RESULT_BYTES)
+                val text = output.workflowResultText()
                 buildJsonObject {
                     put("name", name)
                     put("success", success)
@@ -222,6 +222,8 @@ private fun JsonElement?.requiredString(name: String): String =
         ?: throw IllegalArgumentException("$name must be a string.")
 
 private fun String.fitsUtf8(maxBytes: Int) = length <= maxBytes && toByteArray(Charsets.UTF_8).size <= maxBytes
+
+internal fun String.workflowResultText() = prefixWithinJsonBytes(MAX_PROJECT_RESULT_BYTES)
 
 private fun String.prefixWithinJsonBytes(maxBytes: Int): String {
     var offset = 0
