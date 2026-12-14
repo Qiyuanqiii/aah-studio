@@ -9,8 +9,8 @@ android {
         applicationId = "dev.aah"
         minSdk = 30
         targetSdk = 36
-        versionCode = 19
-        versionName = "0.17.2"
+        versionCode = 20
+        versionName = "0.1.0 Beta"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += labAbi.get() }
     }
