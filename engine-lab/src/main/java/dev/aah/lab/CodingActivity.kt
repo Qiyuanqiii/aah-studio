@@ -600,6 +600,7 @@ open class CodingActivity : ComponentActivity() {
                     } else {
                         StudioLibraryPage(queue, displayed.second, close = { libraryPage = null },
                             selectVersion = { if (libraryPage == displayed.second) libraryPage = it },
+                            startWorkEnabled = controlsEnabled,
                             startWork = {
                                 if (controlsEnabled) {
                                     if (project.uri == null) beginProject()

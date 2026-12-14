@@ -2,7 +2,6 @@ package dev.aah.lab
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -11,13 +10,18 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -40,8 +44,12 @@ internal fun StudioAgentPrompt(
 }
 
 @Composable
-private fun StudioPromptBody(content: @Composable () -> Unit, actions: @Composable () -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+internal fun StudioPromptBody(
+    maximumHeight: Dp = 420.dp,
+    content: @Composable () -> Unit,
+    actions: @Composable () -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth().heightIn(max = maximumHeight)) {
         // With a landscape keyboard, pinning the actions can consume the entire viewport.
         val compact = maxHeight < 190.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
         val scroll = rememberScrollState()
@@ -51,7 +59,8 @@ private fun StudioPromptBody(content: @Composable () -> Unit, actions: @Composab
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 content()
             }
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) { actions() }
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) { actions() }
         }
     }
 }
@@ -62,58 +71,67 @@ private fun StudioQuestionPrompt(
     controller: StudioAgentInteractionController,
     onCancel: (() -> Unit)?,
 ) {
-    var choice by rememberSaveable { mutableStateOf<Int?>(null) }
+    val customIndex = question.choices.size
+    var selected by rememberSaveable { mutableStateOf<Int?>(null) }
     var freeAnswer by rememberSaveable { mutableStateOf("") }
     var tooLong by rememberSaveable { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    val inputFocus = remember { FocusRequester() }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val validAnswer = studioAgentAnswerText(freeAnswer) != null
-    val invalid = tooLong || freeAnswer.isNotBlank() && !validAnswer
+    val answer = StudioQuestionSelection(question.choices.size, selected, freeAnswer, tooLong)
     StudioPromptBody(content = {
         Text(question.question, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-        if (question.choices.isNotEmpty()) {
-            Column(Modifier.selectableGroup()) {
-                question.choices.forEachIndexed { index, option ->
-                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .selectable(choice == index, role = Role.RadioButton, onClick = {
-                            focus.clearFocus()
-                            keyboard?.hide()
-                            choice = index
-                            tooLong = false
-                        }),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        RadioButton(selected = choice == index, onClick = null)
-                        Column(Modifier.weight(1f).padding(vertical = 5.dp)) {
-                            Text(option.label, style = MaterialTheme.typography.bodyLarge)
-                            option.description?.let {
-                                Text(it, style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
+        Column(
+            if (question.choices.isEmpty()) Modifier else Modifier.selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            question.choices.forEachIndexed { index, option ->
+                StudioChoiceRow(option.label, option.description, selected = answer.choiceIndex == index) {
+                    if (editing) {
+                        focus.clearFocus()
+                        keyboard?.hide()
                     }
+                    selected = index
                 }
             }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (question.choices.isNotEmpty()) {
+                    RadioButton(selected = answer.custom, onClick = {
+                        selected = customIndex
+                        inputFocus.requestFocus()
+                    }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .semantics { contentDescription = "使用自定义回答" })
+                }
+                OutlinedTextField(
+                    value = freeAnswer,
+                    onValueChange = { text ->
+                        // Traversing the form with Tab must not submit a previous draft instead of the chosen option.
+                        selected = customIndex
+                        tooLong = text.length > STUDIO_AGENT_ANSWER_LIMIT
+                        if (!tooLong) freeAnswer = text
+                    },
+                    modifier = Modifier.weight(1f).focusRequester(inputFocus).onFocusChanged { editing = it.isFocused },
+                    shape = MaterialTheme.shapes.medium, maxLines = 4,
+                    label = { Text(if (question.choices.isEmpty()) "回答" else "自定义回答") },
+                    isError = answer.invalid,
+                    supportingText = if (!answer.invalid) null else {
+                        {
+                            Text(if (tooLong) "回答最多 ${STUDIO_AGENT_ANSWER_LIMIT} 个字符，请缩短后再输入。" else "请检查回答中的特殊字符。",
+                                Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                        }
+                    },
+                )
+            }
         }
-        OutlinedTextField(
-            value = if (choice == null) freeAnswer else "",
-            onValueChange = { text ->
-                choice = null
-                tooLong = text.length > STUDIO_AGENT_ANSWER_LIMIT
-                if (!tooLong) freeAnswer = text
-            },
-            modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) choice = null },
-            shape = MaterialTheme.shapes.medium, maxLines = 4,
-            label = { Text(if (question.choices.isEmpty()) "回答" else "自定义回答") },
-            isError = choice == null && invalid,
-            supportingText = if (choice != null || !invalid) null else {
-                { Text(if (tooLong) "回答最多 ${STUDIO_AGENT_ANSWER_LIMIT} 个字符，请缩短后再输入。" else "请检查回答中的特殊字符。") }
-            },
-        )
     }, actions = {
-        if (onCancel != null) TextButton(onClick = onCancel) { Text("取消任务") }
-        Button(enabled = choice != null || !tooLong && validAnswer, onClick = {
-            if (controller.answerQuestion(question.id, choice, freeAnswer)) {
+        if (onCancel != null) TextButton(onClick = {
+            focus.clearFocus()
+            keyboard?.hide()
+            onCancel()
+        }) { Text("取消任务") }
+        Button(enabled = answer.canSubmit, onClick = {
+            if (controller.answerQuestion(question.id, answer.choiceIndex, answer.freeAnswer)) {
                 focus.clearFocus()
                 keyboard?.hide()
             }

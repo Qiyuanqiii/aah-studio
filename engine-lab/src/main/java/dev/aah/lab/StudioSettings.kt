@@ -3,7 +3,6 @@ package dev.aah.lab
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -13,10 +12,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -59,6 +62,13 @@ internal fun StudioSettings(
         focusedContainerColor = colors.surfaceContainerLowest,
     )
     ToolDialogFrame(page.title, StudioSymbol.Settings, dismiss, onBack = back, onRequestDismiss = back ?: dismiss) {
+        val focus = LocalFocusManager.current
+        val keyboard = LocalSoftwareKeyboardController.current
+        LaunchedEffect(page) {
+            // The outgoing page is still composed during the transition.
+            focus.clearFocus()
+            keyboard?.hide()
+        }
         StudioSwitch(page, "settings", layered = true, order = { it.ordinal }) { shown ->
             val root = shown == SettingsPage.ROOT
             Column(Modifier.fillMaxSize().background(colors.surface), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -75,9 +85,10 @@ internal fun StudioSettings(
                     if (!root) {
                         OutlinedTextField(base, { base = it }, Modifier.fillMaxWidth(), label = { Text("Base URL") },
                             singleLine = true, enabled = editable, shape = fieldShape, colors = fieldColors,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next))
                         OutlinedTextField(model, { model = it }, Modifier.fillMaxWidth(), label = { Text("模型") },
-                            singleLine = true, enabled = editable, shape = fieldShape, colors = fieldColors)
+                            singleLine = true, enabled = editable, shape = fieldShape, colors = fieldColors,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next))
                     }
                     val keyFocus = remember { FocusRequester() }
                     val keyHint = when {
@@ -95,29 +106,25 @@ internal fun StudioSettings(
                             { Text(keyHint, Modifier.semantics { if (missingKey) liveRegion = LiveRegionMode.Polite }) }
                         },
                         singleLine = true, enabled = editable, shape = fieldShape, colors = fieldColors,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                         visualTransformation = PasswordVisualTransformation())
                     if (root) {
                         val host = address.toHttpUrlOrNull()?.let { if (it.port == 443) it.host else "${it.host}:${it.port}" }
                         ToolRow("模型与连接", StudioSymbol.Layers, { page = SettingsPage.MODEL },
                             supporting = listOfNotNull(model.trim().ifEmpty { null }, host).joinToString(" · "))
                     } else {
-                        Column {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("思考强度", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-                            FlowRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                ModelReasoningEffort.entries.forEach { effort ->
-                                    FilterChip(selected = reasoningEffort == effort, enabled = editable,
-                                        onClick = { reasoningOverride = effort }, label = { Text(effort.studioLabel) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = colors.primaryContainer,
-                                            selectedLabelColor = colors.onPrimaryContainer))
-                                }
+                            StudioChoices(ModelReasoningEffort.entries.map { it.studioLabel }, reasoningEffort.ordinal,
+                                enabled = editable, role = Role.RadioButton) { index ->
+                                reasoningOverride = ModelReasoningEffort.entries[index]
+                                keyboard?.hide()
                             }
                         }
                         OutlinedTextField(outputTokens, { outputOverride = it }, Modifier.fillMaxWidth(),
                             label = { Text("单次输出上限（token）") }, placeholder = { Text("留空跟随模型") },
                             singleLine = true, enabled = editable, shape = fieldShape, colors = fieldColors,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done))
                     }
                     if (error.isNotBlank()) ToolNotice(error, error = true)
                     if (editable) Button(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = fieldShape, onClick = {
@@ -137,11 +144,13 @@ internal fun StudioSettings(
                     }) { Text(if (submitAfterSettings) "保存并发送" else "保存模型") }
                     if (root) {
                         HorizontalDivider(Modifier.padding(vertical = 4.dp), color = colors.outlineVariant)
-                        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("新任务引擎", Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.titleSmall)
-                            StudioChoices(AgentEngineKind.entries.map { it.title }, engine.ordinal) { index ->
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("新任务引擎", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                            // Independent of the running task's model and approval lock.
+                            StudioChoices(AgentEngineKind.entries.map { it.title }, engine.ordinal, role = Role.RadioButton) { index ->
                                 val selected = AgentEngineKind.entries[index]
                                 if (selected != engine) saveEngine(selected)
+                                keyboard?.hide()
                             }
                         }
                         Column {
