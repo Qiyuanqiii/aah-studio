@@ -553,11 +553,7 @@ internal class StudioRunner(
                 }
                 "web_search" -> addDetail("搜索", args.approvalString("query"))
                 "web_fetch" -> addDetail("网页", args.approvalString("url"))
-                "mcp_list_tools", "mcp_call_tool" -> {
-                    addDetail("服务器", extensionSettings.mcpEndpoint)
-                    addDetail("工具", args.approvalString("name"))
-                    addDetail("参数", args["arguments"]?.toString()?.take(650))
-                }
+                "mcp_list_tools", "mcp_call_tool" -> addAll(extensionSettings.mcpApprovalDetails(args, key))
                 "read_skill" -> addDetail("技能", args.approvalString("name"))
                 "project_parallel_research" -> (args["tasks"] as? JsonArray).orEmpty().take(2).forEach { item ->
                     addDetail("子任务", (item as? JsonPrimitive)?.content?.take(300))

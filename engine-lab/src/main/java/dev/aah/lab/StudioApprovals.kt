@@ -29,7 +29,7 @@ private val ApprovalMode.details: String
     get() = when (this) {
         ApprovalMode.REQUEST -> "发送任务前确认。读取授权文件、修改、构建和联网等操作逐项询问。"
         ApprovalMode.AUTO -> "自动读取授权文件、初始化工程。修改、构建、联网和操作设备仍需确认。"
-        ApprovalMode.FULL -> "跳过常规审批，可直接清空文件、运行工程脚本、联网和操作设备。"
+        ApprovalMode.FULL -> "跳过常规审批，可直接清空文件、运行工程脚本、联网和操作设备。调用 MCP 工具仍须逐次确认。"
     }
 
 @Composable
