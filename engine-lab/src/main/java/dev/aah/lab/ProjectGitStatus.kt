@@ -253,10 +253,17 @@ internal class ProjectGitStatus(
 
         val head = metadata[Constants.HEAD] ?: throw ProjectAccessException(".git 缺少 HEAD 文件")
         copyReference(git, head, Constants.HEAD, target, mutableSetOf())
-        for (name in listOf("index", "packed-refs", "shallow")) metadata[name]?.let { copy(it, target.resolve(name), ".git/$name") }
+        // Reuse one scratch buffer within this snapshot. Each provider stream still
+        // receives the same reads and byte accounting (including the EOF check).
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        for (name in listOf("index", "packed-refs", "shallow"))
+            metadata[name]?.let { copy(it, target.resolve(name), ".git/$name", buffer) }
         metadata["info"]?.let { info ->
             val files = children(info)
-            for (name in listOf("exclude", "attributes")) files[name]?.let { copy(it, target.resolve("info/$name"), ".git/info/$name") }
+            val localInfo = target.resolve("info")
+            if ("exclude" in files || "attributes" in files) localInfo.mkdir()
+            for (name in listOf("exclude", "attributes"))
+                files[name]?.let { copy(it, localInfo.resolve(name), ".git/info/$name", buffer) }
         }
 
         val objects = metadata["objects"] ?: throw ProjectAccessException(".git 缺少对象目录")
@@ -277,7 +284,10 @@ internal class ProjectGitStatus(
                     other !in objectsInDirectory
                 }
             ) throw ProjectAccessException(".git 对象包缺少对应的索引或数据文件")
-            for ((name, document) in objectsInDirectory) copy(document, target.resolve("objects/$prefix/$name"), ".git/objects/$prefix/$name")
+            if (objectsInDirectory.isEmpty()) continue
+            val local = target.resolve("objects/$prefix").apply { mkdir() }
+            for ((name, document) in objectsInDirectory)
+                copy(document, local.resolve(name), ".git/objects/$prefix/$name", buffer)
         }
     }
 
@@ -316,9 +326,16 @@ internal class ProjectGitStatus(
         output.toByteArray().toString(Charsets.UTF_8).removePrefix("\uFEFF")
     }
 
-    private fun copy(document: GitStatusEntry, target: File, path: String) {
-        target.parentFile?.mkdirs()
-        stream(document, path).use { source -> target.outputStream().use { source.copyTo(it) } }
+    private fun copy(document: GitStatusEntry, target: File, path: String, buffer: ByteArray) {
+        stream(document, path).use { source ->
+            target.outputStream().use { output ->
+                while (true) {
+                    val size = source.read(buffer)
+                    if (size < 0) break
+                    output.write(buffer, 0, size)
+                }
+            }
+        }
     }
 
     private fun children(directory: GitStatusEntry): Map<String, GitStatusEntry> {

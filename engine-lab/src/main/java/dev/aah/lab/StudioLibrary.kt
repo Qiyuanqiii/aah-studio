@@ -89,15 +89,32 @@ internal data class StudioVersion(
 internal fun sourceFingerprint(source: Map<String, String>) = studioDigest(
     source.toSortedMap().entries.joinToString("\n") { "${it.key} ${it.value}" })
 
-internal fun InputStream.studioHash(): String = use {
+private const val HASH_BUFFER_BYTES = 64 * 1024
+private const val SOURCE_FILE_BYTES = 1024L * 1024
+
+internal fun InputStream.studioHash(): String = studioHash(ByteArray(HASH_BUFFER_BYTES))
+
+private fun InputStream.studioHash(buffer: ByteArray): String = use {
     val digest = MessageDigest.getInstance("SHA-256")
-    val buffer = ByteArray(64 * 1024)
     while (true) {
         val n = read(buffer)
         if (n < 0) break
         digest.update(buffer, 0, n)
     }
-    digest.digest().joinToString("") { "%02x".format(it) }
+    digest.digest().toHexString()
+}
+
+// The file or ZIP entry size is only a hint: reject both truncation and trailing bytes.
+private fun InputStream.readSourceBytes(length: Long): ByteArray? {
+    require(length in 0..SOURCE_FILE_BYTES)
+    val bytes = ByteArray(length.toInt())
+    var at = 0
+    while (at < bytes.size) {
+        val count = read(bytes, at, bytes.size - at)
+        if (count <= 0) return null
+        at += count
+    }
+    return bytes.takeIf { read() == -1 }
 }
 
 private val sensitive = Regex("""(?i)(-----BEGIN [A-Z ]*PRIVATE KEY|bearer\s+\S+|sk-[a-z0-9_-]{12,}|(?:api[_-]?key|password|secret|token)\s*[:=]\s*["']?[\w\-./+]{6,})""")
@@ -114,13 +131,16 @@ internal class SourceInput(val text: Map<String, String>, val omitted: List<Stri
             val omitted = mutableListOf<String>()
             var size = 0L
             fun add(path: String, length: Long, open: () -> InputStream) {
-                if (!ProjectRepositoryContext.allowsFile(path) || length !in 0..1048576L || size + length > 12L * 1024 * 1024) {
+                if (!ProjectRepositoryContext.allowsFile(path) || length !in 0..SOURCE_FILE_BYTES || size + length > 12L * 1024 * 1024) {
                     omitted += path
                     return
                 }
-                val bytes = open().use { it.readBytes() }
+                val bytes = open().use { it.readSourceBytes(length) } ?: run {
+                    omitted += path
+                    return
+                }
                 val text = bytes.toString(Charsets.UTF_8)
-                if (bytes.size.toLong() != length || !text.toByteArray().contentEquals(bytes) || !archiveTextSafe(text, credentials))
+                if (!text.toByteArray().contentEquals(bytes) || !archiveTextSafe(text, credentials))
                     omitted += path
                 else {
                     files[path] = text
@@ -164,29 +184,31 @@ internal class StudioLibrary(private val root: File) {
         try {
             val hashes = mutableMapOf<String, String>()
             val sizes = mutableMapOf<String, String>()
-            fun persist(group: String, path: String, expected: String, input: () -> InputStream) {
+            val verifyBuffer = ByteArray(HASH_BUFFER_BYTES)
+            fun persist(group: String, path: String, expected: String, write: (FileOutputStream) -> Unit) {
                 check(ProjectRepositoryContext.allowsDirectory(path))
                 val dest = tmp.resolve(group).resolve(studioDigest(path) + if (path.endsWith(".apk")) ".apk" else "")
                 dest.parentFile!!.mkdirs()
                 FileOutputStream(dest).use { out ->
-                    input().use { it.copyTo(out) }
+                    write(out)
                     out.fd.sync()
                 }
-                check(dest.inputStream().studioHash() == expected) { "归档校验失败 · $path" }
+                check(dest.inputStream().studioHash(verifyBuffer) == expected) { "归档校验失败 · $path" }
                 sizes["$group/$path"] = dest.length().toString()
                 if (group == "files") hashes[path] = expected
             }
             source?.text?.forEach { (path, text) ->
                 check(archiveTextSafe(text, credentials)) { "文件含有凭据 · $path" }
-                persist("source", path, studioDigest(text), { text.byteInputStream() })
+                persist("source", path, source.stamps.getValue(path)) { it.write(text.toByteArray()) }
             }
             texts.forEach { (path, text) ->
                 check(ProjectRepositoryContext.allowsFile(path) && archiveTextSafe(text, credentials)) { "无法交付受保护文件 · $path" }
-                persist("files", path, studioDigest(text), { text.byteInputStream() })
+                val bytes = text.toByteArray()
+                persist("files", path, bytes.studioDigest()) { it.write(bytes) }
             }
             outputs.forEach { (path, file) ->
                 require(path.endsWith(".apk") && !expectedApk.isNullOrEmpty() && packageName.isNotBlank())
-                persist("files", path, expectedApk, file::inputStream)
+                persist("files", path, expectedApk) { out -> file.inputStream().use { it.copyTo(out) } }
             }
             val previous = list().firstOrNull { it.project == project }
             val version = StudioVersion(id, project, name, record?.changeId.orEmpty(), record?.sessionId.orEmpty(),
@@ -213,10 +235,14 @@ internal class StudioLibrary(private val root: File) {
         writeIndex(folder(version.id), version.copy(evidence = version.evidence + (key to redactTaskText(receipt).take(6000))))
     }
 
+    private fun storedFile(version: StudioVersion, path: String, source: Boolean): File {
+        val group = if (source) "source" else "files"
+        return folder(version.id).resolve(group).resolve(studioDigest(path) + if (path.endsWith(".apk")) ".apk" else "")
+    }
+
     fun file(version: StudioVersion, path: String, source: Boolean = false): File {
         val expected = (if (source) version.source else version.files).getValue(path)
-        val group = if (source) "source" else "files"
-        val file = folder(version.id).resolve(group).resolve(studioDigest(path) + if (path.endsWith(".apk")) ".apk" else "")
+        val file = storedFile(version, path, source)
         check(file.isFile && file.inputStream().studioHash() == expected) { "版本文件缺失或校验失败 · $path" }
         return file
     }
@@ -241,7 +267,15 @@ internal class StudioLibrary(private val root: File) {
 
     fun sources(version: StudioVersion): Map<String, String> {
         check(version.restorable) { "没有完整的源码快照" }
-        return version.source.keys.associateWith { file(version, it, true).readText() }
+        return version.source.mapValues { (path, expected) ->
+            val stored = storedFile(version, path, true)
+            val length = stored.length()
+            // Preserve the streaming verifier for older, larger archives.
+            if (length > SOURCE_FILE_BYTES) return@mapValues file(version, path, true).readText()
+            val bytes = if (stored.isFile) stored.inputStream().use { it.readSourceBytes(length) } else null
+            check(bytes != null && bytes.studioDigest() == expected) { "版本文件缺失或校验失败 · $path" }
+            bytes.toString(Charsets.UTF_8)
+        }
     }
 
     fun remove(version: StudioVersion) = synchronized(lock) {
