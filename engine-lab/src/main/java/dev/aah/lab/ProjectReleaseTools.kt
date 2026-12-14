@@ -284,7 +284,7 @@ internal class ProjectReleaseTools(
             val delivered = files.associateWith { path ->
                 tree.deliveryText(path).also { if (path.isSvg()) checkSvgDocument(it) }
             }
-            val credentials = listOf(ModelVault(queue.app).load()?.key.orEmpty(), StudioExtensionVault(queue.app).load().mcpToken)
+            val credentials = listOf(ModelVault(queue.app).loadApiKey()?.key.orEmpty(), StudioExtensionVault(queue.app).load().mcpToken)
             val version = library.list().find { version ->
                 version.change == execution.record.changeId && version.project == tree.uri.toString() &&
                     version.files == delivered.mapValues { studioDigest(it.value) }

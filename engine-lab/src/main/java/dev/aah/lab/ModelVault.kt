@@ -10,12 +10,27 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import org.json.JSONObject
 
 class ModelVault(context: Context) {
     private val storage = EncryptedStudioSettings(context, "encrypted_model_settings", "dev.aah.model_settings.v1")
 
+    internal val plans = ChatGptAccounts(object : PlanStore {
+        private val encrypted = EncryptedStudioSettings(context, "encrypted_chatgpt_accounts", "dev.aah.chatgpt.v1")
+        override fun read(): JsonObject? = encrypted.load()?.let { Json.parseToJsonElement(it.toString()).jsonObject }
+        override fun write(state: JsonObject) = encrypted.save(JSONObject(state.toString()))
+    })
+
     fun load(): ProviderSettings? = try {
+        plans.load(BuildConfig.LOCAL_CHATGPT, ::loadApiKey)
+    } catch (_: Exception) {
+        throw IOException("无法读取加密连接配置，请重新保存设置")
+    }
+
+    internal fun loadApiKey(): ProviderSettings? = try {
         storage.load()?.let { json ->
             val base = json.getString("base")
             val model = json.getString("model")
@@ -36,6 +51,11 @@ class ModelVault(context: Context) {
 
     fun save(settings: ProviderSettings) {
         try {
+            settings.chatGpt?.let {
+                check(BuildConfig.LOCAL_CHATGPT)
+                plans.select(it)
+                return
+            }
             storage.save(JSONObject().apply {
                 put("base", settings.base)
                 put("model", settings.model)
@@ -43,6 +63,7 @@ class ModelVault(context: Context) {
                 put("reasoningEffort", settings.reasoningEffort.name)
                 put("maxOutputTokens", settings.maxOutputTokens ?: JSONObject.NULL)
             })
+            plans.useApiKey()
         } catch (_: Exception) {
             throw IOException("无法保存加密模型配置")
         }

@@ -79,7 +79,7 @@ internal class StudioRunner(
     private var compiler: AndroidProjectTools? = null
     private val library = StudioLibrary(File(filesDir, "library"))
     private fun capture(root: File) {
-        input = SourceInput.read(root, listOf(key.ifEmpty { ModelVault(this).load()?.key.orEmpty() }, extensionSettings.mcpToken))
+        input = SourceInput.read(root, listOf(key.ifEmpty { ModelVault(this).loadApiKey()?.key.orEmpty() }, extensionSettings.mcpToken))
         execution.checkpoint { it.copy(evidence = JsonObject(it.evidence + ("input" to JsonPrimitive(input!!.fingerprint)))) }
     }
 
@@ -159,9 +159,8 @@ internal class StudioRunner(
             boundary()
             return summary to "编译测试已结束"
         }
-        val providerSettings = ModelVault(this).load()?.takeIf {
-            it.model == record.scope.model && it.responsesUrl.toString() == record.scope.endpoint
-        } ?: throw TaskHold(RunPhase.REVIEW, "请恢复原模型与服务地址")
+        val providerSettings = ModelVault(this).load()?.takeIf(record.scope::matches)
+            ?: throw TaskHold(RunPhase.REVIEW, "请恢复原模型与服务地址，以及原计费账户")
         key = providerSettings.key
         if (record.hasTurnAttachments && attachments.isEmpty) throw TaskHold(RunPhase.REVIEW, "请重新选择附件后提交")
         val configured = getSharedPreferences("studio-approval", MODE_PRIVATE).getString("mode", null)
@@ -432,6 +431,7 @@ internal class StudioRunner(
         "引擎  ${state.engine.title}",
         "模型  ${approvalDetail(provider.model)}",
         "服务  ${approvalDetail(provider.responsesUrl.host)}",
+        if (provider.chatGpt == null) "计费  API Key" else "计费  ChatGPT 方案",
     )
 
     private fun modelToolApproval(name: String, args: JsonObject, scope: String): StudioApprovalPrompt {
