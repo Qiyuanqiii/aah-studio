@@ -315,6 +315,32 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         readRepositoryPage(file, path, ProjectTextPosition(), 4096, 160)
     }
 
+    fun checkSkillImport(skill: StudioSkillImport) = access(write = true, refreshModules = false) {
+        requireRootDirectory()
+        require(validStudioSkillName(skill.name) && isValidPath(skill.path) && ProjectRepositoryContext.allowsFile(skill.path))
+        for (root in projectSkillRoots) {
+            val folder = "$root/skills/" + skill.name
+            if (resolve(folder) != null) throw ProjectAccessException("已存在 $folder，本次不会覆盖。请先检查工程中的同名技能。")
+        }
+    }
+
+    /** UI-only, create-only operation. General file tools keep their existing scope. */
+    fun importStudioSkill(skill: StudioSkillImport) = access(write = true, refreshModules = false) {
+        checkNotNull(changes) { "导入技能需要工程更改记录" }
+        checkSkillImport(skill) // Repeat under the write lock; the preview is not a reservation.
+        createDocuments { creation ->
+            // Roll back shared parents on failure, but never own them on undo: other skills can use them.
+            val agents = child(rootId, ".agents") ?: creation.addDirectory(rootId, ".agents")
+            val skills = child(agents.id, "skills") ?: creation.addDirectory(agents.id, "skills")
+            val folder = creation.addDirectory(skills.id, skill.name, this, skill.path.substringBeforeLast('/'))
+            creation.addFile(this, folder.id, skill.path, skill.content, textBytes(skill.content, skill.path),
+                onlyNewSiblings = true)
+            check(readStudioSkill(skill.name, ProjectTextPosition()).first == skill.path) {
+                "工程中的同名技能已变化，已中止导入"
+            }
+        }
+    }
+
     fun listStudioSkills(after: String?): StudioSkillCatalog = access(refreshModules = false) {
         require(after == null || validStudioSkillName(after)) { "技能续页位置无效" }
         val candidates = sortedMapOf<String, MutableList<Pair<String, Entry>>>()

@@ -17,7 +17,7 @@ internal fun StudioProjects(
     project: ProjectSession, enabled: Boolean, openProject: () -> Unit, createProject: () -> Unit,
     chooseProject: () -> Unit, chooseWorkspace: () -> Unit, forget: (Boolean) -> Unit,
     editor: () -> Unit, build: () -> Unit, onArtifact: () -> Unit,
-    privateWorkspace: () -> Unit, onReview: () -> Unit, onGradle: (() -> Unit)?,
+    privateWorkspace: () -> Unit, onReview: () -> Unit, onGradle: (() -> Unit)?, importSkill: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val hasProject = project.uri != null
@@ -50,6 +50,7 @@ internal fun StudioProjects(
                 if (project.apk != null) StudioArtifactCard(project, onArtifact)
                 HorizontalDivider(color = colors.outlineVariant)
                 Column {
+                    ToolRow("导入技能", StudioSymbol.Download, importSkill, "SKILL.md 或 ZIP 压缩包", enabled)
                     ToolRow("更换工程", StudioSymbol.FolderOpen, chooseProject, enabled = enabled)
                     ToolRow("新建工程", StudioSymbol.Plus, createProject, enabled = enabled)
                 }

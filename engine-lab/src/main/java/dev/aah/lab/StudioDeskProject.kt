@@ -27,14 +27,14 @@ import kotlinx.coroutines.runInterruptible
 @Composable
 internal fun DeskFiles(project: ProjectSession, enabled: Boolean, select: () -> Unit,
                       open: (String?) -> Unit, forget: () -> Unit,
-                      createProject: () -> Unit, onReview: () -> Unit, refreshKey: Int = 0) {
+                      createProject: () -> Unit, onReview: () -> Unit, importSkill: () -> Unit, refreshKey: Int = 0) {
     val uri = project.uri
     if (uri == null) {
         DeskOpenProject(enabled, select, createProject)
         return
     }
     key(uri) {
-        DeskProjectDirectory(uri, enabled, select, open, forget, createProject, onReview, refreshKey)
+        DeskProjectDirectory(uri, enabled, select, open, forget, createProject, onReview, importSkill, refreshKey)
     }
 }
 
@@ -47,6 +47,7 @@ private fun DeskProjectDirectory(
     forget: () -> Unit,
     createProject: () -> Unit,
     onReview: () -> Unit,
+    importSkill: () -> Unit,
     refreshKey: Int,
 ) {
     val context = LocalContext.current
@@ -154,6 +155,9 @@ private fun DeskProjectDirectory(
                 Modifier.fillMaxWidth().weight(1f),
                 contentPadding = PaddingValues(vertical = 4.dp),
             ) {
+                if (directory.isEmpty()) item {
+                    ToolRow("导入技能", StudioSymbol.Download, importSkill, "SKILL.md 或 ZIP 压缩包", enabled)
+                }
                 if (!loading && error.isBlank() && files.files.isEmpty() && files.after == null) {
                     item {
                         Text(

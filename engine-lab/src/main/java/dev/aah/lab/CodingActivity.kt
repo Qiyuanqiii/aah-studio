@@ -490,6 +490,12 @@ open class CodingActivity : ComponentActivity() {
                     { showGradleJobs = true }
                 } else null
                 val review: () -> Unit = { reviewId = null; reviewingChanges = true }
+                val importSkill = rememberStudioSkillPicker(project, changeJournal,
+                    writable = controlsEnabled && currentProject != null && activeTask?.record?.target != currentProject &&
+                        records.none { it.target == currentProject && it.phase == RunPhase.QUEUED },
+                    onChanged = { fileRevision++ },
+                    onReview = { reviewId = it; reviewingChanges = true },
+                    report = { notice = it })
                 val tools = buildList {
                     if (mode == TaskMode.PROJECT && project.uri != null) {
                         if (!wide) {
@@ -497,6 +503,7 @@ open class CodingActivity : ComponentActivity() {
                             add(StudioProjectAction(StudioSymbol.Build, "构建 APK", run = ::localBuild))
                         }
                         add(StudioProjectAction(StudioSymbol.Git, "变更审阅", run = review))
+                        add(StudioProjectAction(StudioSymbol.Download, "导入技能", run = importSkill))
                         if (visibleRecord?.delivery != null) {
                             add(StudioProjectAction(StudioSymbol.Package, deliveryTitle) { showDelivery = true })
                         }
@@ -644,7 +651,7 @@ open class CodingActivity : ComponentActivity() {
                                 DeskTab.SESSION -> session()
                                 DeskTab.FILES -> DeskFiles(project, controlsEnabled, select = { chooseTree.launch(project.uri) },
                                     open = ::openProjectFile, forget = { forgetWorkspace = false },
-                                    createProject = ::beginProject, onReview = review, refreshKey = fileRevision)
+                                    createProject = ::beginProject, onReview = review, importSkill = importSkill, refreshKey = fileRevision)
                                 DeskTab.BUILD -> DeskBuild(project, controlsEnabled, buildScreenshot,
                                     select = { chooseTree.launch(project.uri) }, build = ::localBuild,
                                     install = ::install, export = ::export, verify = ::prepareUiCheck,
@@ -665,7 +672,7 @@ open class CodingActivity : ComponentActivity() {
                             onSettings = ::openSettings,
                         ) { displayedPage ->
                             if (displayedPage == StudioPage.PROJECTS) {
-                                StudioProjects(project = project, enabled = controlsEnabled, onReview = review,
+                                StudioProjects(project = project, enabled = controlsEnabled, onReview = review, importSkill = importSkill,
                                     onGradle = gradleJobs, openProject = { showMode(TaskMode.PROJECT) },
                                     createProject = ::beginProject,
                                     chooseProject = { chooseTree.launch(project.uri) },
