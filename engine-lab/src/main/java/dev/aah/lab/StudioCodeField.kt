@@ -3,6 +3,7 @@ package dev.aah.lab
 import android.graphics.Paint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
@@ -107,7 +108,7 @@ internal fun StudioCodeField(
     val field = if (value.text == content) value else TextFieldValue(content)
     fun update(next: TextFieldValue) {
         value = next
-        if (editable && next.text != content) onChange(next.text)
+        if (enabled && editable && next.text != content) onChange(next.text)
     }
     val scroll = rememberScrollState()
     val density = LocalDensity.current
@@ -150,11 +151,17 @@ internal fun StudioCodeField(
                 }
             }
         }
-        if (editable) Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (editable) Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             TextButton(enabled = enabled, onClick = { update(indentCode(field, false)) }) { Text("缩进") }
             TextButton(enabled = enabled, onClick = { update(indentCode(field, true)) }) { Text("减少缩进") }
-            Spacer(Modifier.weight(1f))
-            Text("第 ${firstLine + content.take(field.selection.start).count { it == '\n' }} 行",
+            val cursor = field.selection.start
+            val line = firstLine + content.take(cursor).count { it == '\n' }
+            val column = cursor - content.lastIndexOf('\n', cursor - 1)
+            Text("第 $line 行，第 $column 列",
                 Modifier.padding(end = 8.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
     }

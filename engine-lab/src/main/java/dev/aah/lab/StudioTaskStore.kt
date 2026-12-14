@@ -35,6 +35,22 @@ internal data class StudioTaskScope(val mode: TaskMode, val target: String?, val
 
 internal val TaskMode.conversationMode: TaskMode get() = if (this == TaskMode.DEVICE) TaskMode.CODE else this
 
+// A blank conversation never inherits a hidden task from the same folder or model.
+internal fun nextStudioTurn(scope: StudioTaskScope, text: String, displayed: StudioTaskRecord?): StudioTaskRecord {
+    if (displayed == null || scope.mode == TaskMode.NEW_PROJECT || (displayed.run != null && displayed.run.kind != RunKind.MODEL)) {
+        return StudioTaskRecord(scope, text)
+    }
+    return displayed.forNext(text, scope, newConversation = displayed.status == StudioTaskStatus.RUNNING)
+}
+
+// Validate the connection before switching the project, which can release the current build.
+internal fun StudioTaskRecord.checkConversationProvider(provider: ProviderSettings?) {
+    if (run?.kind != RunKind.MODEL) return
+    check(provider != null && provider.model == scope.model && provider.responsesUrl.toString() == scope.endpoint) {
+        "请先恢复原模型与服务地址"
+    }
+}
+
 internal enum class StudioTaskStatus { RUNNING, COMPLETED, CANCELLED, FAILED, INTERRUPTED }
 
 internal data class StudioGradleJobRef(val jobId: String, val project: String, val changeId: String)

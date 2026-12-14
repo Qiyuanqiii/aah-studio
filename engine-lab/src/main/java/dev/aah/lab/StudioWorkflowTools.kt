@@ -55,7 +55,7 @@ internal class StudioWorkflowTools(
         },
         extensionTool(
             name = "project_parallel_research",
-            description = "Run one or two independent coding subtasks in parallel Codex turns. " +
+            description = "Run one or two independent coding subtasks in parallel using the current engine. " +
                 "Each agent can edit, build, and verify within the current task's tools and approvals. " +
                 "Give each agent a concrete goal and prefer nonoverlapping files. Their tool actions are serialized. " +
                 "Returns each turn's status and message in task order.",

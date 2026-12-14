@@ -1,17 +1,15 @@
 package dev.aah.lab
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -22,37 +20,28 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
@@ -64,120 +53,106 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import java.time.LocalTime
 
 internal enum class StudioPage(val title: String, val symbol: StudioSymbol) {
-    HOME("首页", StudioSymbol.Home),
-    SESSION("会话", StudioSymbol.Chat),
+    SESSION("对话", StudioSymbol.Chat),
     PROJECTS("工程", StudioSymbol.Folder),
+    TASKS("任务", StudioSymbol.History),
+    LIBRARY("作品", StudioSymbol.Layers),
 }
 
 @Composable
-internal fun StudioShell(
+internal fun StudioDestinations(
     page: StudioPage,
+    showNavigation: Boolean,
     onPage: (StudioPage) -> Unit,
-    projectName: String?,
-    sessionTitle: String,
-    artifactName: String?,
-    running: Boolean,
-    homeText: String,
-    onHomeText: (String) -> Unit,
-    onHomeSend: () -> Unit,
-    onContinue: () -> Unit,
-    resources: List<StudioProjectAction>,
-    attachments: @Composable () -> Unit,
-    onSettings: () -> Unit,
-    homeEnabled: Boolean = !running,
-    content: @Composable (StudioPage) -> Unit,
+    content: @Composable () -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    val density = LocalDensity.current
-    val keyboardVisible = WindowInsets.ime.getBottom(density) > 0
-    val state = rememberSaveableStateHolder()
+    val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val navigate: (StudioPage) -> Unit = { next ->
-        if (next != page) {
-            focus.clearFocus()
-            keyboard?.hide()
-            onPage(next)
-        }
-    }
-
-    Surface(Modifier.fillMaxSize(), color = colors.background) {
-        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
-            val compactWithKeyboard = keyboardVisible && maxHeight < 310.dp
-            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                if (!compactWithKeyboard) PhoneHeader(page, sessionTitle, navigate, onSettings)
-                StudioSwitch(page, "phone destinations", Modifier.weight(1f).fillMaxWidth(),
-                    order = { it.ordinal }) { destination ->
-                    state.SaveableStateProvider(destination.name) {
-                        if (destination == StudioPage.HOME) {
-                            StudioHome(projectName, artifactName, running, homeEnabled, homeText,
-                                onHomeText, onHomeSend, onContinue, resources, attachments)
-                        } else {
-                            content(destination)
-                        }
+    Surface(color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.fillMaxWidth().weight(1f)) { content() }
+            if (showNavigation && !keyboardVisible) {
+                PhoneNavigation(page) { next ->
+                    if (next != page) {
+                        focus.clearFocus()
+                        keyboard?.hide()
+                        onPage(next)
                     }
-                }
-                AnimatedVisibility(
-                    visible = !keyboardVisible && page != StudioPage.SESSION,
-                    enter = expandVertically(tween(225, easing = StudioEase), expandFrom = Alignment.Top) +
-                        fadeIn(tween(160)),
-                    exit = shrinkVertically(tween(175), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
-                ) {
-                    PhoneNavigation(page, navigate)
                 }
             }
         }
     }
 }
 
+// Keep editor and scroll state below a full-page destination without drawing an obscured workspace.
 @Composable
-private fun PhoneHeader(page: StudioPage, sessionTitle: String, onPage: (StudioPage) -> Unit, onSettings: () -> Unit) {
-    val home = page == StudioPage.HOME
-    val colors = MaterialTheme.colorScheme
-    Row(
-        Modifier.widthIn(max = 600.dp).fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        StudioIconButton(
-            symbol = if (home) StudioSymbol.Menu else StudioSymbol.Back,
-            label = if (home) "打开工程列表" else "返回首页",
-            tint = colors.onSurface,
-            fill = colors.surfaceContainerLow,
-            onClick = { onPage(if (home) StudioPage.PROJECTS else StudioPage.HOME) },
-        )
-        AnimatedContent(
-            page, modifier = Modifier.weight(1f), contentAlignment = Alignment.Center,
-            transitionSpec = {
-                (slideInVertically(tween(200, easing = StudioEase)) { it / 3 } + fadeIn(tween(150, 45))
-                    togetherWith slideOutVertically(tween(130)) { -it / 4 } + fadeOut(tween(90))).using(null)
-            },
-            label = "phone title",
-        ) { shown ->
-            Text(
-                when (shown) {
-                    StudioPage.HOME -> "AAH Studio"
-                    StudioPage.SESSION -> sessionTitle
-                    StudioPage.PROJECTS -> shown.title
-                },
-                modifier = Modifier.fillMaxWidth().studioActive(shown == page).semantics { heading() },
-                style = MaterialTheme.typography.titleMedium,
-                color = colors.onBackground,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+internal fun StudioWorkspaceLayer(
+    panel: Pair<StudioPage, String>?,
+    overlays: @Composable (Pair<StudioPage, String>) -> Unit,
+    active: Boolean = true,
+    workspace: @Composable () -> Unit,
+) {
+    val panels = updateTransition(panel, "studio panels")
+    Box(Modifier.fillMaxSize().studioActive(panel == null).drawWithContent {
+        if (panels.currentState == null || panels.targetState == null) drawContent()
+    }) {
+        CompositionLocalProvider(LocalStudioActive provides (active && panel == null)) { workspace() }
+    }
+    CompositionLocalProvider(LocalStudioActive provides active) {
+        StudioSwitch(panel, "studio panels", layered = true, transition = panels, keyOf = { it?.first },
+            order = { it?.first?.ordinal ?: 0 }) { displayed ->
+            if (displayed != null) overlays(displayed)
         }
-        StudioIconButton(StudioSymbol.Settings, "模型与界面设置", colors.onSurface,
-            colors.surfaceContainerLow, onSettings)
+    }
+}
+
+@Composable
+internal fun StudioShell(
+    page: StudioPage,
+    target: String,
+    targets: List<StudioProjectAction>,
+    controlsEnabled: Boolean,
+    onHistory: (() -> Unit)?,
+    onNew: (() -> Unit)?,
+    onSettings: () -> Unit,
+    content: @Composable (StudioPage) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val state = rememberSaveableStateHolder()
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val showHeader = WindowInsets.ime.getBottom(LocalDensity.current) == 0 || maxHeight >= 310.dp
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (showHeader) {
+                Row(
+                    Modifier.widthIn(max = 600.dp).fillMaxWidth()
+                        .padding(start = 8.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (page == StudioPage.SESSION) {
+                        StudioTarget(target, targets, controlsEnabled, Modifier.weight(1f))
+                        if (onHistory != null) StudioIconButton(StudioSymbol.History, "历史对话",
+                            enabled = controlsEnabled, onClick = onHistory)
+                        if (onNew != null) StudioIconButton(StudioSymbol.Edit, "新对话",
+                            enabled = controlsEnabled, onClick = onNew)
+                    } else {
+                        Text(page.title, Modifier.weight(1f).padding(start = 12.dp).semantics { heading() },
+                            style = MaterialTheme.typography.titleLarge, color = colors.onBackground)
+                    }
+                    StudioIconButton(StudioSymbol.Settings, "设置", onClick = onSettings)
+                }
+            }
+            StudioSwitch(page, "phone destinations", Modifier.weight(1f).fillMaxWidth(),
+                order = { it.ordinal }) { destination ->
+                state.SaveableStateProvider(destination.name) { content(destination) }
+            }
+        }
     }
 }
 
@@ -195,7 +170,6 @@ private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
     ) {
         Row(
             Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 5.dp, vertical = 4.dp)
-                .studioActive(page != StudioPage.SESSION)
                 .drawBehind {
                     val center = size.width * (position + .5f) / StudioPage.entries.size
                     val x = if (layoutDirection == LayoutDirection.Rtl) size.width - center else center
@@ -236,66 +210,6 @@ private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
                         textAlign = TextAlign.Center)
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun StudioHome(
-    projectName: String?,
-    artifactName: String?,
-    running: Boolean,
-    homeEnabled: Boolean,
-    value: String,
-    onValue: (String) -> Unit,
-    onSend: () -> Unit,
-    onContinue: () -> Unit,
-    resources: List<StudioProjectAction>,
-    attachments: @Composable () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    val greeting = when (LocalTime.now().hour) {
-        in 0..5 -> "夜深了"
-        in 6..10 -> "早上好"
-        in 11..13 -> "中午好"
-        in 14..17 -> "下午好"
-        else -> "晚上好"
-    }
-    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val viewportHeight = maxHeight
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = viewportHeight)
-                    .padding(horizontal = 22.dp, vertical = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Text(
-                    greeting, Modifier.semantics { heading() },
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(18.dp))
-                PhoneProjectCard(
-                    title = when {
-                        running -> "查看正在运行的任务"
-                        !projectName.isNullOrBlank() -> "继续 $projectName"
-                        else -> "打开工程"
-                    },
-                    detail = if (running) projectName else artifactName,
-                    onClick = onContinue,
-                )
-            }
-        }
-        Column(Modifier.widthIn(max = 520.dp).fillMaxWidth()
-            .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 6.dp)) {
-            attachments()
-            PhoneComposer(
-                value, onValue, onSend, modifier = Modifier.fillMaxWidth(),
-                canSend = homeEnabled && value.isNotBlank(),
-                resources = resources, controlsEnabled = homeEnabled,
-            )
         }
     }
 }
@@ -393,82 +307,6 @@ private fun FolderIllustration(modifier: Modifier) {
                 drawRoundRect(Color.White.copy(alpha = .68f), Offset(18f, 48f), Size(15f, 3f), CornerRadius(1.5f))
             }
         }
-    }
-}
-
-@Composable
-internal fun PhoneComposer(
-    value: String,
-    onValue: (String) -> Unit,
-    onSend: () -> Unit,
-    modifier: Modifier,
-    canSend: Boolean,
-    resources: List<StudioProjectAction>,
-    controlsEnabled: Boolean,
-    running: Boolean = false,
-    onCancel: () -> Unit = {},
-    label: String = "发送任务",
-    fieldLabel: String = "新任务指令",
-    hint: String = "给 AAH 一条指令",
-) {
-    val colors = MaterialTheme.colorScheme
-    val focusManager = LocalFocusManager.current
-    val keyboard = LocalSoftwareKeyboardController.current
-    var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(26.dp)
-    val border by animateColorAsState(
-        if (focused) colors.primary else colors.outlineVariant,
-        spring(stiffness = 700f), label = "composer outline",
-    )
-    val send = {
-        if (canSend && controlsEnabled && !running) {
-            focusManager.clearFocus()
-            keyboard?.hide()
-            onSend()
-        }
-    }
-    Row(
-        modifier.background(colors.surface, shape).border(1.dp, border, shape)
-            .padding(horizontal = 4.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        StudioResourcesButton(resources, controlsEnabled) {
-            focusManager.clearFocus()
-            keyboard?.hide()
-        }
-        BasicTextField(
-            value = value,
-            onValueChange = onValue,
-            modifier = Modifier.weight(1f).heightIn(min = 48.dp).onFocusChanged { focused = it.isFocused }
-                .semantics { contentDescription = fieldLabel },
-            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
-            cursorBrush = SolidColor(colors.primary),
-            maxLines = 3,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-            keyboardActions = KeyboardActions(onSend = { send() }),
-            decorationBox = { innerTextField ->
-                Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.CenterStart) {
-                    if (value.isEmpty()) {
-                        Text(
-                            hint, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyLarge,
-                            color = colors.onSurfaceVariant,
-                            textAlign = TextAlign.Start,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    innerTextField()
-                }
-            },
-        )
-        StudioIconButton(
-            if (running) StudioSymbol.Stop else StudioSymbol.Send,
-            if (running) "取消任务" else label,
-            when { running -> colors.error; canSend -> colors.onPrimary; else -> colors.onSurfaceVariant },
-            when { running -> colors.errorContainer; canSend -> colors.primary; else -> colors.surfaceContainerLow },
-            onClick = if (running) onCancel else send, enabled = canSend || running,
-        )
     }
 }
 

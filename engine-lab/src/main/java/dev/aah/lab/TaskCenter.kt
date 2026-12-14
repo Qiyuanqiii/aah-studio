@@ -13,36 +13,57 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal fun studioTime(time: Long) = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(time))
 
+private val StudioTaskRecord.projectLabel: String?
+    get() = run?.project?.takeUnless { it.isBlank() || task == "本机构建 APK · $it" }
+
 @Composable
 internal fun StudioPageFrame(title: String, back: () -> Unit, actions: @Composable RowScope.() -> Unit = {},
-    content: @Composable ColumnScope.() -> Unit) {
+    detail: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     BackHandler(enabled = LocalStudioActive.current, onBack = back)
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+    // Match the phone destination header. A tablet drawer has no persistent bottom navigation.
+    val root = !detail && LocalConfiguration.current.screenWidthDp < 600
+    val colors = MaterialTheme.colorScheme
+    Surface(Modifier.fillMaxSize(), color = if (root) colors.background else colors.surface) {
         Box(Modifier.safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
-            Column(Modifier.widthIn(max = 1100.dp).fillMaxSize().padding(horizontal = 16.dp)) {
-                Row(Modifier.fillMaxWidth().heightIn(min = 64.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = back) { StudioMark(StudioSymbol.Back, description = "返回") }
-                    Text(title, Modifier.weight(1f), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge,
+            Column(Modifier.widthIn(max = 1100.dp).fillMaxSize()) {
+                Row(Modifier.fillMaxWidth().heightIn(min = if (root) 54.dp else 64.dp)
+                    .padding(start = if (root) 20.dp else 16.dp, end = if (root) 8.dp else 16.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    if (!root) StudioIconButton(StudioSymbol.Back, "返回", onClick = back)
+                    Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     actions()
                 }
-                content()
+                Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = if (root) 20.dp else 16.dp),
+                    content = content)
             }
         }
     }
@@ -50,48 +71,60 @@ internal fun StudioPageFrame(title: String, back: () -> Unit, actions: @Composab
 
 @Composable
 internal fun TaskCenter(queue: StudioQueue, records: List<StudioTaskRecord>, id: String,
-    select: (String) -> Unit, close: () -> Unit, notifications: () -> Unit, version: (String) -> Unit, open: (StudioTaskRecord) -> Unit) {
+    select: (String) -> Unit, close: () -> Unit, notifications: () -> Unit, version: (String) -> Unit,
+    open: (StudioTaskRecord) -> Unit, composeTask: () -> Unit) {
     val selected = records.find { it.changeId == id }
-    var group by rememberSaveable { mutableIntStateOf(selected?.phase?.group ?: records.minOfOrNull { it.phase.group } ?: 0) }
-    LaunchedEffect(selected?.phase) { selected?.let { group = it.phase.group } }
+    var tab by rememberSaveable { mutableStateOf<Int?>(null) }
+    val group = selected?.phase?.group ?: tab ?: records.minOfOrNull { it.phase.group } ?: 0
+    LaunchedEffect(selected?.phase?.group) { selected?.let { tab = it.phase.group } }
     var budget by rememberSaveable { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
-    StudioPageFrame("任务中心", { if (id.isEmpty()) close() else select("") }, actions = {
-        if (Build.VERSION.SDK_INT >= 33 && !context.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
-            TextButton(onClick = notifications) { Text("开启通知") }
-        TextButton(onClick = { budget = true }) { Text("预算") }
-    }) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val wide = maxWidth >= 740.dp
-            val lists = List(3) { key(it) { rememberLazyListState() } }
-            val groups = remember(records) { records.sortedByDescending { it.updatedAtMillis }.groupBy { it.phase.group } }
-            val current = selected ?: groups[group]?.firstOrNull()?.takeIf { wide }
-            StudioListDetail(wide, 350.dp, current?.changeId, "task detail", list = {
+    val lists = List(3) { key(it) { rememberLazyListState() } }
+    val groups = remember(records) { records.sortedByDescending { it.updatedAtMillis }.groupBy { it.phase.group } }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 744.dp && records.isNotEmpty()
+        val detail = !wide && selected != null
+        val current = selected ?: groups[group]?.firstOrNull()?.takeIf { wide && id.isEmpty() }
+        StudioPageFrame(if (detail) "任务详情" else StudioPage.TASKS.title, { if (detail) select("") else close() }, detail = detail, actions = {
+            if (!detail && Build.VERSION.SDK_INT >= 33 && !context.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
+                TextButton(onClick = notifications) { Text("开启通知") }
+            TextButton(onClick = { budget = true }) { Text("预算") }
+        }) {
+            StudioListDetail(wide, 304.dp, current?.changeId, "task detail", list = {
                 Column(Modifier.fillMaxSize()) {
                     StudioChoices(listOf("执行中", "等我处理", "已结束"), group) {
-                        if (it != group) { group = it; select("") }
+                        tab = it
+                        select("")
+                    }
+                    if (id.isNotEmpty() && selected == null && records.isNotEmpty()) {
+                        Text("未找到原任务", Modifier.padding(12.dp), color = colors.error)
                     }
                     StudioSwitch(group, "task groups", order = { it }) { index ->
                         val rows = groups[index].orEmpty()
                         if (rows.isEmpty()) {
-                            Text(listOf("暂无排队或运行中的任务", "暂无待处理任务", "暂无已结束任务")[index],
-                                Modifier.padding(18.dp), color = colors.onSurfaceVariant)
-                        } else LazyColumn(state = lists[index]) {
+                            val title = listOf("暂无执行中的任务", "暂无待处理任务", "暂无已结束任务")[index]
+                            if (records.isEmpty() && id.isEmpty() && index == 0) {
+                                StudioEmptyState(StudioSymbol.History, title, "输入任务", composeTask)
+                            } else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(title, Modifier.padding(16.dp), color = colors.onSurfaceVariant)
+                            }
+                        } else LazyColumn(state = lists[index], contentPadding = PaddingValues(vertical = 8.dp)) {
                             items(rows, key = { it.changeId }) { item ->
                                 val focused = current?.changeId == item.changeId
-                                val highlight by animateColorAsState(if (focused) colors.primaryContainer else colors.surface,
+                                val highlight by animateColorAsState(if (focused) colors.primaryContainer else Color.Transparent,
                                     tween(155), label = "selected task")
                                 Surface(selected = focused, onClick = { select(item.changeId) },
-                                    shape = MaterialTheme.shapes.large, color = highlight) {
-                                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                        Text(item.task, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Text(item.phase.title, color = colors.primary, style = MaterialTheme.typography.labelMedium)
-                                            Text(item.run?.project.orEmpty(), Modifier.weight(1f), maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                                            Text(remember(item.updatedAtMillis) { studioTime(item.updatedAtMillis) },
+                                    shape = MaterialTheme.shapes.medium, color = highlight) {
+                                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(item.task, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(item.phase.title, color = if (item.phase == RunPhase.FAILED) colors.error else colors.primary,
                                                 style = MaterialTheme.typography.labelMedium)
+                                            Text(item.projectLabel.orEmpty(), Modifier.weight(1f), maxLines = 1, color = colors.onSurfaceVariant,
+                                                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                                            Text(remember(item.updatedAtMillis) { studioTime(item.updatedAtMillis) },
+                                                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                                         }
                                     }
                                 }
@@ -100,87 +133,154 @@ internal fun TaskCenter(queue: StudioQueue, records: List<StudioTaskRecord>, id:
                     }
                 }
             }) { changeId ->
-                records.find { it.changeId == changeId }?.let { TaskDetail(it, queue, version, open, select) }
+                records.find { it.changeId == changeId }?.let { item ->
+                    // Retrying a superseded turn creates a new session in the same scope.
+                    val retry = if (item.status == StudioTaskStatus.FAILED) records.firstOrNull {
+                        !it.phase.ended && it.scope == item.scope && it.run?.fact("retryOf") == changeId
+                    } else null
+                    TaskDetail(item, queue, version, open, select, retry)
+                }
             }
         }
     }
-    if (budget) BudgetDialog { budget = false }
+    if (budget && LocalStudioActive.current) BudgetDialog { budget = false }
 }
 
 @Composable
 private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (String) -> Unit,
-    open: (StudioTaskRecord) -> Unit, select: (String) -> Unit) {
+    open: (StudioTaskRecord) -> Unit, select: (String) -> Unit, retry: StudioTaskRecord?) {
     val colors = MaterialTheme.colorScheme
     val run = item.run
     val id = item.changeId
     val active by queue.active.collectAsState()
-    var strict by rememberSaveable { mutableStateOf(false) }
-    var logs by rememberSaveable { mutableStateOf(false) }
+    var strict by rememberSaveable(id) { mutableStateOf(false) }
+    var viewer by rememberSaveable(id) { mutableStateOf("") }
+    var clipped by remember(item.task) { mutableStateOf(false) }
     val app = LocalContext.current
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text(item.phase.title, color = colors.primary, style = MaterialTheme.typography.titleMedium)
-        Text(item.task, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Text(listOfNotNull(run?.project, item.scope.model.ifBlank { null }, studioTime(item.updatedAtMillis)).joinToString(" · "),
-            color = colors.onSurfaceVariant)
-        val reason = item.endNote ?: run?.reason.orEmpty()
-        if (reason.isNotBlank()) Text(reason)
-        if (run != null) {
-            run.fact("criteria")?.let { Text(it) }
-            run.fact("preflight")?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
-            run.fact("plan")?.let { plan ->
-                var expanded by rememberSaveable { mutableStateOf(false) }
-                TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起计划" else "开发计划") }
-                StudioDisclosure(expanded) { Text(plan) }
+    val missingAttachments = item.status == StudioTaskStatus.RUNNING && item.phase.group == 1 && queue.needsAttachments(item)
+    val note = item.displayTaskNote(run?.reason.orEmpty())
+    val reason = when {
+        missingAttachments -> "此任务未保留附件。请回到对话，重新选择附件并提交新任务。"
+        item.phase == RunPhase.DONE && note in listOf("已构建 APK", "编译测试已结束", "任务完成") -> ""
+        else -> note
+    }
+    val step = run?.step?.takeUnless { it.isBlank() || it == note || it.startsWith("Codex 进程已退出") }
+    val plan = run?.fact("plan")
+    val criteria = run?.fact("criteria")
+    val linked by produceState<Result<Boolean>?>(null, id, item.phase, run?.fact("version"), run?.fact("files")) {
+        value = try {
+            Result.success(withContext(Dispatchers.IO) { queue.library.list().any { it.change == id } })
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { Result.failure(e) }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 12.dp, horizontal = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(item.phase.title, color = if (item.phase == RunPhase.FAILED) colors.error else colors.primary,
+                style = MaterialTheme.typography.labelLarge)
+            Text(studioTime(item.updatedAtMillis), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        }
+        Text(item.task, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            onTextLayout = { clipped = it.hasVisualOverflow })
+        val engine = run?.takeIf { it.kind == RunKind.MODEL }?.let { "${it.engine.title} 引擎" }
+        val details = listOfNotNull(item.projectLabel, engine, item.scope.model.ifBlank { null },
+            run?.approval?.studioTitle?.takeIf { engine != null })
+        if (details.isNotEmpty())
+            Text(details.joinToString(" · "), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        if (reason.isNotBlank() && !item.phase.ended) Text(reason)
+        val resume = !missingAttachments && item.phase.group == 1 &&
+            item.status == StudioTaskStatus.RUNNING && active?.record?.changeId != id
+        if (resume && run?.kind == RunKind.MODEL && run.approval != ApprovalMode.REQUEST) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .toggleable(value = strict, role = Role.Checkbox, onValueChange = { strict = it }),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Checkbox(checked = strict, onCheckedChange = null)
+                Text("后续操作改为请求审批", style = MaterialTheme.typography.bodyMedium)
             }
-            if (run.step.isNotBlank() && run.step != reason && !run.step.startsWith("Codex 进程已退出")) Text(run.step, fontWeight = FontWeight.Medium)
+        }
+        val extra = item.phase == RunPhase.BUDGET
+        if (resume && extra) Text("继续将增加 24 次请求、12 分钟和 1 次修复。", style = MaterialTheme.typography.bodyMedium)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (run != null) {
+                if (item.phase == RunPhase.ACTIVE || item.phase == RunPhase.QUEUED)
+                    Button(onClick = { queue.pause(id) }) { Text("暂停") }
+                if (resume) Button(onClick = { queue.resume(id, strict, extra) }) {
+                    Text(if (extra) "追加预算并继续" else "核对并继续")
+                }
+                if (retry != null) Button(onClick = { select(retry.changeId) }) {
+                    Text(if (retry.sessionId == item.sessionId) "查看重试任务" else "查看新对话中的重试")
+                } else if (item.status == StudioTaskStatus.FAILED && !item.hasTurnAttachments && run.pending.isEmpty())
+                    Button(onClick = { queue.retry(item)?.let(select) }) { Text("重试") }
+            }
+            if (linked?.getOrNull() == true) Button(onClick = { version(id) }) { Text("查看作品版本") }
+            if (missingAttachments) Button(onClick = { open(item) }) { Text("回到对话") }
+            else OutlinedButton(onClick = { open(item) }) { Text("回到对话") }
+            if (item.status == StudioTaskStatus.RUNNING && run != null)
+                TextButton(onClick = { viewer = "取消任务" }) { Text("取消任务", color = colors.error) }
+        }
+        if (linked?.isFailure == true) Text("无法读取关联作品", color = colors.error)
+        if (reason.isNotBlank() && item.phase.ended) SelectionContainer { Text(reason) }
+        if (!item.phase.ended) step?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        if (clipped || plan != null || criteria != null) {
+            val title = if (plan != null) "开发计划" else "任务要求"
+            ToolRow(title, StudioSymbol.Files, { viewer = title })
+        }
+        if (run != null && (run.log.isNotBlank() || run.executed.isNotEmpty() || run.fact("preflight") != null))
+            ToolRow("执行日志", StudioSymbol.Terminal, { viewer = "执行日志" })
+        run?.fact("retryOf")?.let { prior -> ToolRow("上次执行", StudioSymbol.History, { select(prior) }) }
+        if (!item.agentProgress.isEmpty && (plan == null || item.agentProgress.todos.isNotEmpty() || item.hasAgentInteraction))
+            StudioAgentProgress(null, item)
+        if (run != null) {
+            HorizontalDivider(color = colors.outlineVariant)
             val seconds = run.elapsed / 1000
-            if (run.attempt > 0) Text("第 ${run.attempt} 次执行   ${seconds / 60} 分 ${seconds % 60} 秒 / ${run.minutes} 分钟", style = MaterialTheme.typography.bodyMedium)
+            if (run.attempt > 0) {
+                val duration = if (seconds < 60) "$seconds 秒" else "${seconds / 60} 分 ${seconds % 60} 秒"
+                val attempt = if (run.attempt > 1) "第 ${run.attempt} 次执行   " else ""
+                val limit = if (item.phase.ended) "" else " / ${run.minutes} 分钟"
+                Text("${attempt}用时 $duration$limit", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            }
             if (run.kind == RunKind.MODEL) Text("模型请求 ${run.requests} / ${run.limit}   修复 ${run.repairs} / ${run.rounds}" +
-                if (run.tokens > 0) "   ${run.tokens} tokens" else "")
+                if (run.tokens > 0) "   ${run.tokens} tokens" else "", style = MaterialTheme.typography.bodyMedium)
             if (!item.phase.ended) {
                 val battery = app.getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
                 val thermal = app.getSystemService(PowerManager::class.java).currentThermalStatus
                 Text(listOfNotNull(if (battery in 0..100) "电量 $battery%" else null,
                     listOf("温度正常", "轻微发热", "中度发热", "严重发热", "温度过高", "紧急降温", "即将关机").getOrNull(thermal))
-                    .joinToString(" · "), style = MaterialTheme.typography.bodyMedium)
-            }
-            if (item.phase.group == 1 && active?.record?.changeId != id && run.kind == RunKind.MODEL && run.approval != ApprovalMode.REQUEST)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = strict, onCheckedChange = { strict = it })
-                    Text("后续操作改为请求审批")
-                }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (item.phase == RunPhase.ACTIVE || item.phase == RunPhase.QUEUED)
-                    Button(onClick = { queue.pause(id) }) { Text("暂停") }
-                if (item.phase.group == 1 && item.status == StudioTaskStatus.RUNNING && active?.record?.changeId != id) {
-                    val extra = item.phase == RunPhase.BUDGET
-                    Button(onClick = { queue.resume(id, strict, extra) }) {
-                        Text(if (extra) "增加 24 次请求、12 分钟及 1 次修复" else "核对并继续")
-                    }
-                }
-                if (item.status == StudioTaskStatus.FAILED && !item.hasTurnAttachments && run.pending.isEmpty())
-                    Button(onClick = { queue.retry(item)?.let(select) }) { Text("重试") }
-                run.fact("retryOf")?.let { prior ->
-                    OutlinedButton(onClick = { select(prior) }) { Text("上次执行") }
-                }
-                if (item.status == StudioTaskStatus.RUNNING) OutlinedButton(onClick = { queue.cancel(id) }) { Text("取消任务") }
-                OutlinedButton(onClick = { open(item) }) { Text("回到会话") }
-            }
-        } else OutlinedButton(onClick = { open(item) }) { Text("回到会话") }
-        val linked by produceState(false, id, item.phase) {
-            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                queue.library.list().any { it.change == id }
+                    .joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
             }
         }
-        if (linked) ToolRow("查看作品版本", StudioSymbol.Layers, { version(id) })
-        if (!item.agentProgress.isEmpty && (run?.fact("plan") == null || item.agentProgress.todos.isNotEmpty() ||
-            item.hasAgentInteraction)) StudioAgentProgress(null, item)
-        run?.executed?.values?.distinct()?.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
-        if (run?.log?.isNotBlank() == true) {
-            HorizontalDivider(color = colors.outlineVariant)
-            TextButton(onClick = { logs = !logs }) { Text(if (logs) "收起日志" else "执行日志") }
-            StudioDisclosure(logs) { SelectionContainer { Text(run.log, style = MaterialTheme.typography.bodySmall) } }
+    }
+    if (!LocalStudioActive.current) return
+    if (viewer == "取消任务" && item.status == StudioTaskStatus.RUNNING) {
+        AlertDialog(onDismissRequest = { viewer = "" }, containerColor = colors.surface, title = { Text("取消任务？") },
+            text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(item.task, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Text("将停止任务及关联的构建作业。已写入的更改会保留。")
+            } },
+            confirmButton = { TextButton(onClick = { viewer = ""; queue.cancel(id) }) { Text("取消任务", color = colors.error) } },
+            dismissButton = { TextButton(onClick = { viewer = "" }) { Text("返回") } })
+    } else if (viewer.isNotEmpty() && viewer != "取消任务") {
+        val log = viewer == "执行日志"
+        ToolDialogFrame(viewer, if (log) StudioSymbol.Terminal else StudioSymbol.Files, { viewer = "" }) {
+            SelectionContainer(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (log && run != null) {
+                        run.fact("preflight")?.let { Text(it, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
+                        run.executed.values.distinct().forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                        if (run.log.isNotBlank()) Text(item.displayTaskLog(), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                    } else {
+                        Text(item.task)
+                        if (criteria != null) {
+                            Text("验收条件", style = MaterialTheme.typography.titleMedium)
+                            Text(criteria)
+                        }
+                        if (plan != null) {
+                            Text("步骤", style = MaterialTheme.typography.titleMedium)
+                            Text(plan)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -189,14 +289,19 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
 private fun BudgetDialog(close: () -> Unit) {
     val prefs = LocalContext.current.getSharedPreferences("studio-budget", Context.MODE_PRIVATE)
     val options = listOf(Triple("requests", 48, 1..240), Triple("minutes", 30, 1..180), Triple("repairs", 3, 0..12))
-    val values = remember { options.map { prefs.getInt(it.first, it.second).toString() }.toMutableStateList() }
-    AlertDialog(onDismissRequest = close, title = { Text("新任务预算") }, text = {
+    var values by rememberSaveable { mutableStateOf(options.map { prefs.getInt(it.first, it.second).toString() }) }
+    AlertDialog(onDismissRequest = close, containerColor = MaterialTheme.colorScheme.surface, title = { Text("新任务预算") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             options.forEachIndexed { i, (_, _, range) ->
-                OutlinedTextField(values[i], { values[i] = it }, singleLine = true,
-                    isError = values[i].toIntOrNull() !in range, label = { Text(listOf("模型请求次数", "有效运行分钟", "修复次数")[i] + " ($range)") })
+                val invalid = values[i].toIntOrNull() !in range
+                OutlinedTextField(values[i], { value -> values = values.toMutableList().also { it[i] = value } },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true, isError = invalid,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number,
+                        imeAction = if (i == options.lastIndex) ImeAction.Done else ImeAction.Next),
+                    label = { Text(listOf("模型请求次数", "有效运行分钟", "修复次数")[i] + "（${range.first}–${range.last}）") })
             }
-            Text("每回合最多 24 次模型请求、48 次工具调用，最长 12 分钟。单次输出上限随模型设置。")
+            Text("单回合最多 24 次请求、48 次工具调用和 12 分钟，部分任务上限更低。单次输出按模型设置。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }, confirmButton = {
         Button(enabled = options.indices.all { values[it].toIntOrNull() in options[it].third }, onClick = {

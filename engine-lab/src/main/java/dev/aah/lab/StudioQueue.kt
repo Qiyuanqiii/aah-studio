@@ -49,7 +49,7 @@ internal class StudioQueue private constructor(val app: Context) {
                     val run = item.run ?: StudioRun(RunKind.MODEL, item.target?.substringAfterLast("%2F") ?: "本机",
                         ApprovalMode.REQUEST, phase = RunPhase.ACTIVE, attempt = 1)
                     val resumed = when {
-                        item.hasTurnAttachments -> run.copy(phase = RunPhase.REVIEW, reason = "请在会话重新选择附件并提交")
+                        item.hasTurnAttachments -> run.copy(phase = RunPhase.REVIEW, reason = "请在对话中重新选择附件并提交")
                         item.run?.phase == RunPhase.WAITING -> run.copy(reason = "待重新确认 · " + run.step)
                         else -> run.interrupted(item.canRestart(item.scope))
                     }
@@ -120,6 +120,8 @@ internal class StudioQueue private constructor(val app: Context) {
             task.record.run?.kind == RunKind.MODEL) current?.cancel(TaskHold(RunPhase.PAUSED, "已在工具边界暂停"))
     }
 
+    fun needsAttachments(item: StudioTaskRecord) = item.hasTurnAttachments && files[item.changeId] == null
+
     fun resume(id: String, strict: Boolean, extra: Boolean) {
         val task = jobs[id] ?: return
         if (task.record.phase.group != 1 || task == active.value) return
@@ -188,7 +190,7 @@ internal class StudioQueue private constructor(val app: Context) {
                         task.complete(result.first, completed)
                     }
                 } catch (failure: Exception) {
-                    val message = runner.safe(failure.message ?: failure.javaClass.simpleName).take(400)
+                    val message = runner.safe(failure.message ?: failure.javaClass.simpleName).take(STUDIO_FAILURE_LIMIT)
                     val hold = when {
                         failure is TaskHold -> failure
                         task.record.phase == RunPhase.REVIEW -> TaskHold(RunPhase.REVIEW, task.record.run!!.reason)

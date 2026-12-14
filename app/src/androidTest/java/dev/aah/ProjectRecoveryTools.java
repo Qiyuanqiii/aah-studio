@@ -14,6 +14,7 @@ import dev.aah.lab.TaskMode;
 
 import java.io.File;
 import java.util.function.Consumer;
+import java.util.function.LongConsumer;
 
 import kotlin.Unit;
 import okhttp3.OkHttpClient;
@@ -69,9 +70,29 @@ public final class ProjectRecoveryTools {
             client.newBuilder());
     }
 
-    public static Uri createFixture(Context context, Uri workspace, String directory, String applicationId) {
+    static CodexProvider scopedProvider(ProviderSettings settings, java.util.Set<String> tools, OkHttpClient client) {
+        return new CodexProvider(settings, tools, TaskMode.CODE, line -> Unit.INSTANCE, client.newBuilder());
+    }
+
+    static CodexProvider measuredProvider(ProviderSettings settings, TaskMode mode, java.util.Set<String> tools,
+                                            OkHttpClient client, LongConsumer usage) {
+        return measuredProvider(settings, mode, tools, client, 12, usage);
+    }
+
+    static CodexProvider measuredProvider(ProviderSettings settings, TaskMode mode, java.util.Set<String> tools,
+                                         OkHttpClient client, int requestLimit, LongConsumer usage) {
+        return new CodexProvider(settings, tools, mode,
+            line -> Unit.INSTANCE, client.newBuilder(), requestLimit, () -> true,
+            tokens -> { usage.accept(tokens); return Unit.INSTANCE; });
+    }
+
+    static String readSource(Context context, Uri uri, String path) {
+        return new AndroidProjectTree(context, uri).readFile(path);
+    }
+
+    static Uri createFixture(Context context, Uri workspace, String directory, String applicationId, String name) {
         AndroidProjectTree tree = new AndroidProjectTree(context, workspace);
-        return tree.createChildProject(directory, applicationId, "Recovery fixture").getFirst().getUri();
+        return tree.createChildProject(directory, applicationId, name).getFirst().getUri();
     }
 
     public static SampleTools open(Context context, Uri uri, Consumer<String> report, Consumer<File> artifact) {

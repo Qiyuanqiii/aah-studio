@@ -1,9 +1,8 @@
 package dev.aah.lab
 
 import android.net.Uri
-import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,54 +15,73 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
-import kotlinx.coroutines.withContext
-import java.io.IOException
 
 @Composable
 internal fun DeskFiles(project: ProjectSession, enabled: Boolean, select: () -> Unit,
-                      open: (String?) -> Unit, forget: () -> Unit) {
+                      open: (String?) -> Unit, forget: () -> Unit,
+                      createProject: () -> Unit, onReview: () -> Unit, refreshKey: Int = 0) {
     val uri = project.uri
     if (uri == null) {
-        DeskOpenProject(select, enabled)
+        DeskOpenProject(enabled, select, createProject)
         return
     }
     key(uri) {
-        DeskProjectDirectory(uri, project.name, enabled, select, open, forget)
+        DeskProjectDirectory(uri, enabled, select, open, forget, createProject, onReview, refreshKey)
     }
 }
 
 @Composable
 private fun DeskProjectDirectory(
     uri: Uri,
-    projectName: String,
     enabled: Boolean,
     select: () -> Unit,
     open: (String?) -> Unit,
     forget: () -> Unit,
+    createProject: () -> Unit,
+    onReview: () -> Unit,
+    refreshKey: Int,
 ) {
     val context = LocalContext.current
     var directory by rememberSaveable { mutableStateOf("") }
     var refresh by remember(uri, directory) { mutableIntStateOf(0) }
-    var requestedAfter by remember(uri, directory, enabled) { mutableStateOf("") }
-    var files by remember(uri, directory, enabled) { mutableStateOf(ProjectFilePage(emptyList())) }
+    var requestedPages by rememberSaveable(directory) { mutableIntStateOf(1) }
+    var loadedPages by remember(directory, refreshKey) { mutableIntStateOf(0) }
+    var files by remember(directory) { mutableStateOf(ProjectFilePage(emptyList())) }
     var error by remember(uri, directory) { mutableStateOf("") }
     var loading by remember(uri, directory) { mutableStateOf(true) }
-    LaunchedEffect(uri, directory, requestedAfter, refresh, enabled) {
+    LaunchedEffect(uri, directory, requestedPages, refresh, refreshKey) {
         error = ""
         loading = true
         try {
-            val page = runInterruptible(Dispatchers.IO) { AndroidProjectTree(context, uri).browseRepository(directory, requestedAfter) }
-            files = if (requestedAfter.isEmpty()) page
-                else page.copy(files = (files.files + page.files).distinctBy(ProjectFile::path))
+            // Keep the displayed rows and scroll anchor until all previously requested pages are fresh.
+            val target = directory
+            val current = if (loadedPages == 0) ProjectFilePage(emptyList()) else files
+            val pending = requestedPages - loadedPages
+            files = runInterruptible(Dispatchers.IO) {
+                val tree = AndroidProjectTree(context, uri)
+                val entries = current.files.toMutableList()
+                var after = current.after
+                for (i in 0 until pending) {
+                    val page = tree.browseRepository(target, after.orEmpty())
+                    entries.addAll(page.files)
+                    after = page.after
+                    if (after == null) break
+                }
+                ProjectFilePage(entries.distinctBy(ProjectFile::path), after)
+            }
+            loadedPages = requestedPages
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (failure: Exception) {
+            if (loadedPages == 0) files = ProjectFilePage(emptyList())
             error = failure.message ?: "读取工程目录失败"
         } finally {
             loading = false
@@ -71,30 +89,27 @@ private fun DeskProjectDirectory(
     }
     val colors = MaterialTheme.colorScheme
     var menu by remember { mutableStateOf(false) }
+    fun up() { directory = directory.substringBeforeLast('/', "") }
+    BackHandler(enabled = LocalStudioActive.current && enabled && !menu && directory.isNotEmpty(), onBack = ::up)
     Column(Modifier.fillMaxSize().padding(bottom = 6.dp)) {
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                Modifier.weight(1f).padding(end = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                StudioMark(StudioSymbol.FolderOpen, Modifier.size(18.dp), colors.primary)
-                Text(
-                    directory.ifEmpty { projectName.ifBlank { "工程目录" } },
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            StudioToolAction(StudioSymbol.Edit, "管理文件", enabled) { open(null) }
+            if (directory.isNotEmpty()) {
+                StudioIconButton(StudioSymbol.Back, "返回上一级", enabled = enabled, onClick = ::up)
+            } else StudioMark(StudioSymbol.FolderOpen, Modifier.size(18.dp), colors.primary)
+            Text(
+                directory.ifEmpty { "根目录" }, Modifier.weight(1f),
+                style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            StudioToolAction(StudioSymbol.Edit, "文件编辑器", enabled) { open(null) }
+            StudioToolAction(StudioSymbol.Git, "变更审阅", enabled, onReview)
             Box {
-                StudioToolAction(StudioSymbol.Settings, "目录设置", enabled) { menu = true }
+                StudioIconButton(StudioSymbol.Settings, "目录设置", enabled = enabled, onClick = { menu = true })
                 DropdownMenu(
-                    expanded = menu, onDismissRequest = { menu = false },
+                    expanded = menu && enabled, onDismissRequest = { menu = false },
                     shape = MaterialTheme.shapes.large,
                     containerColor = colors.surface,
                     border = BorderStroke(1.dp, colors.outlineVariant),
@@ -109,7 +124,16 @@ private fun DeskProjectDirectory(
                         },
                     )
                     DropdownMenuItem(
-                        text = { Text("移除授权") },
+                        text = { Text("新建工程") },
+                        leadingIcon = { StudioIconTile(StudioSymbol.Plus, size = 28.dp) },
+                        modifier = Modifier.padding(horizontal = 4.dp).clip(MaterialTheme.shapes.medium),
+                        onClick = {
+                            menu = false
+                            createProject()
+                        },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("移除工程授权") },
                         leadingIcon = { StudioIconTile(StudioSymbol.Unlink, size = 28.dp) },
                         modifier = Modifier.padding(horizontal = 4.dp).clip(MaterialTheme.shapes.medium),
                         onClick = {
@@ -125,31 +149,11 @@ private fun DeskProjectDirectory(
         } else {
             HorizontalDivider(color = colors.outlineVariant)
         }
-        if (error.isNotBlank()) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                StudioMark(StudioSymbol.Warning, Modifier.size(18.dp), colors.error)
-                Text(error, Modifier.weight(1f), color = colors.error, style = MaterialTheme.typography.bodyMedium)
-                StudioToolAction(StudioSymbol.Refresh, "重试") { refresh++ }
-            }
-        }
         key(directory) {
             LazyColumn(
                 Modifier.fillMaxWidth().weight(1f),
                 contentPadding = PaddingValues(vertical = 4.dp),
             ) {
-                if (directory.isNotEmpty()) {
-                    item {
-                        DeskFileRow(
-                            "返回上一级", StudioSymbol.Back, enabled && !loading,
-                            directory = false,
-                            onClick = { directory = directory.substringBeforeLast('/', "") },
-                        )
-                    }
-                }
                 if (!loading && error.isBlank() && files.files.isEmpty() && files.after == null) {
                     item {
                         Text(
@@ -161,140 +165,100 @@ private fun DeskProjectDirectory(
                     }
                 }
                 items(files.files, key = ProjectFile::path) { file ->
-                    val name = file.path.substringAfterLast('/')
-                    val symbol = when {
-                        file.directory -> StudioSymbol.Folder
-                        name.endsWith(".kt") || name.endsWith(".java") || name.endsWith(".kts") -> StudioSymbol.Code
-                        else -> StudioSymbol.File
-                    }
-                    DeskFileRow(name, symbol, enabled && !loading, file.directory) {
+                    ProjectFileRow(file, enabled && !loading) {
                         if (file.directory) directory = file.path else open(file.path)
                     }
                 }
-                files.after?.takeUnless { error.isNotEmpty() }?.let { after ->
+                if (error.isNotBlank()) {
                     item {
-                        StudioToolAction(StudioSymbol.Down, "加载更多", enabled && !loading) { requestedAfter = after }
+                        ToolNotice(error, error = true)
+                        StudioToolAction(StudioSymbol.Refresh, "重试", enabled && !loading) { refresh++ }
+                    }
+                } else if (files.after != null) {
+                    item {
+                        StudioToolAction(StudioSymbol.Down, "加载更多", enabled && !loading) { requestedPages++ }
                     }
                 }
             }
         }
     }
 }
+
 @Composable
-private fun DeskFileRow(
-    name: String,
-    symbol: StudioSymbol,
-    enabled: Boolean,
-    directory: Boolean,
-    onClick: () -> Unit,
+private fun DeskOpenProject(enabled: Boolean, select: () -> Unit, create: () -> Unit) {
+    Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+        contentAlignment = Alignment.TopCenter) {
+        ProjectEntryActions(enabled, select, create)
+    }
+}
+
+@Composable
+internal fun DeskBuild(
+    project: ProjectSession, enabled: Boolean, screenshot: BuildScreenshot,
+    select: () -> Unit, build: () -> Unit, install: () -> Unit, export: () -> Unit, verify: () -> Unit,
+    createProject: () -> Unit, onGradle: (() -> Unit)?,
+    builds: List<StudioTaskRecord>, onTask: (String) -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 50.dp).clip(MaterialTheme.shapes.medium)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        StudioIconTile(symbol, accented = directory, enabled = enabled)
-        Text(
-            name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-        if (directory) StudioMark(StudioSymbol.Chevron, Modifier.size(15.dp), colors.onSurfaceVariant)
-    }
-    HorizontalDivider(Modifier.padding(start = 54.dp, end = 10.dp), color = colors.outlineVariant.copy(alpha = .68f))
-}
-
-@Composable
-private fun DeskOpenProject(select: () -> Unit, enabled: Boolean) {
-    Box(Modifier.fillMaxSize().padding(bottom = 16.dp), contentAlignment = Alignment.Center) {
-        OutlinedButton(onClick = select, enabled = enabled, shape = MaterialTheme.shapes.medium) {
-            StudioMark(StudioSymbol.FolderOpen, Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("选择工程目录")
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun DeskBuild(project: ProjectSession, enabled: Boolean, screenshot: BuildScreenshot,
-                       select: () -> Unit, build: () -> Unit,
-                       install: () -> Unit, export: () -> Unit, verify: () -> Unit) {
     if (project.uri == null) {
-        DeskOpenProject(select, enabled)
+        DeskOpenProject(enabled, select, createProject)
         return
     }
-    val colors = MaterialTheme.colorScheme
+    val empty = project.apk == null && builds.isEmpty()
+    val alignment = if (empty) Alignment.CenterHorizontally else Alignment.Start
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 2.dp, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = if (empty) Arrangement.Center else Arrangement.Top,
+        horizontalAlignment = alignment,
     ) {
-        Surface(
-            color = colors.surface,
-            shape = MaterialTheme.shapes.large,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(11.dp),
+        if (empty) {
+            StudioIconTile(StudioSymbol.Package, size = 64.dp, accented = true)
+            Text(
+                project.name.ifBlank { "Android 工程" },
+                Modifier.padding(top = 16.dp, bottom = 24.dp).semantics { heading() },
+                style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, alignment)) {
+            Button(
+                onClick = build, enabled = enabled, shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.widthIn(min = if (empty) 172.dp else 128.dp).heightIn(min = 48.dp),
             ) {
-                StudioMark(StudioSymbol.Folder, Modifier.size(20.dp), colors.primary)
-                Text(project.name.ifBlank { "Android APK" }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                Button(onClick = build, enabled = enabled, shape = MaterialTheme.shapes.medium) {
-                    StudioMark(StudioSymbol.Play, Modifier.size(17.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("构建 APK", maxLines = 1)
-                }
+                ToolButtonLabel(StudioSymbol.Build, "构建 APK")
             }
+            onGradle?.let { StudioToolAction(StudioSymbol.History, "Gradle 作业", enabled, it) }
         }
         project.apk?.let { apk ->
-            val context = LocalContext.current
-            val sizeLabel = remember(apk, context) { Formatter.formatShortFileSize(context, apk.file.length()) }
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.large,
-                border = BorderStroke(1.dp, colors.outlineVariant),
-                color = colors.surface,
-            ) {
-                Column {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 13.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(11.dp),
-                    ) {
-                        StudioApkIcon(apk)
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                apk.applicationId + "-debug.apk",
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.MiddleEllipsis,
-                            )
-                            Text(
-                                "$sizeLabel · 已签名",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant,
-                            )
+            HorizontalDivider(Modifier.padding(vertical = 18.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            ProjectApkActions(apk, enabled, screenshot, install, export, verify)
+        }
+        if (builds.isNotEmpty()) {
+            HorizontalDivider(Modifier.padding(vertical = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            Text("最近构建", Modifier.padding(bottom = 6.dp).semantics { heading() },
+                style = MaterialTheme.typography.titleMedium)
+            builds.forEach { record ->
+                val local = record.run?.kind == RunKind.BUILD
+                val details = remember(record.phase, record.updatedAtMillis, record.run?.elapsed) {
+                    val elapsed = record.run?.elapsed?.takeIf { it > 0L }?.let { millis ->
+                        val seconds = millis / 1000
+                        when {
+                            seconds == 0L -> "用时不足 1 秒"
+                            seconds < 60L -> "用时 $seconds 秒"
+                            else -> "用时 ${seconds / 60} 分 ${seconds % 60} 秒"
                         }
                     }
-                    HorizontalDivider(color = colors.outlineVariant)
-                    FlowRow(
-                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        itemVerticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        FilledTonalButton(onClick = install, enabled = enabled, shape = MaterialTheme.shapes.medium) {
-                            ToolButtonLabel(StudioSymbol.Device, "安装 APK")
-                        }
-                        StudioToolAction(StudioSymbol.Download, "导出 APK", enabled, export)
-                        StudioToolAction(StudioSymbol.Eye, "测试应用界面", enabled, verify)
-                        StudioToolAction(screenshot.symbol, screenshot.label, enabled, screenshot.toggle)
-                    }
-                    screenshot.uri?.let { BuildScreenshotImage(it) }
+                    listOfNotNull(
+                        record.phase.title,
+                        record.updatedAtMillis.takeIf { it > 0L }?.let(::studioTime),
+                        elapsed,
+                    ).joinToString(" · ")
                 }
+                ToolRow(
+                    label = if (local) details else record.task,
+                    symbol = if (local) StudioSymbol.Build else StudioSymbol.Chat,
+                    supporting = details.takeUnless { local },
+                    onClick = { onTask(record.changeId) },
+                )
             }
         }
     }

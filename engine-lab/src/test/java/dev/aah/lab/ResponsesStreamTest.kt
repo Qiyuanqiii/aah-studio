@@ -24,6 +24,26 @@ class ResponsesStreamTest {
     }
 
     @Test
+    fun honorsTheServersIdleWindowWithoutChangingUnadvertisedConnections() {
+        assertEquals(4_000L, modelKeepAliveMillis("timeout=5, max=100"))
+        assertEquals(19_000L, modelKeepAliveMillis("max=123, Timeout = \"20\""))
+        assertEquals(0L, modelKeepAliveMillis("timeout=1"))
+        assertEquals(0L, modelKeepAliveMillis("timeout=0"))
+        listOf(null, "", "max=30", "timeout=-3", "timeout=unknown", "timeout=5000000000")
+            .forEach { assertEquals(null, modelKeepAliveMillis(it)) }
+    }
+
+    @Test
+    fun returnsOnlyCompletedOutputAndRejectsContradictoryTerminalStatus() {
+        val response = """{"type":"response.completed","response":{"status":"completed","output":[{"type":"message"}]}}"""
+        val output = readResponsesEvents(Buffer().writeUtf8(event(response)), allowed, 4096) {}
+        assertEquals("""[{"type":"message"}]""", output.toString())
+        for (status in listOf("failed", "incomplete", "in_progress")) {
+            assertIssue(ResponsesStreamIssue.INVALID_JSON, event(response.replace("\"completed\"", "\"$status\"")))
+        }
+    }
+
+    @Test
     fun distinguishesAnExceededByteBudgetFromAStreamThatEndedEarly() {
         val stream = event(completed)
         val bytes = stream.toByteArray().size.toLong()

@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -50,7 +51,10 @@ internal fun ToolDialogFrame(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
+            val density = LocalDensity.current
             val floating = !fullScreen && maxWidth >= 720.dp && maxHeight >= 620.dp
+            val available = maxHeight - with(density) { WindowInsets.ime.getBottom(this).toDp() }
+            val short = available < 340.dp
             val inset = if (floating) 24.dp else 16.dp
             val colors = MaterialTheme.colorScheme
             val view = LocalView.current
@@ -66,7 +70,8 @@ internal fun ToolDialogFrame(
             }
             Box(
                 Modifier.fillMaxSize().then(if (floating) Modifier else Modifier.background(colors.surface))
-                    .safeDrawingPadding().imePadding().then(if (floating) Modifier.padding(24.dp) else Modifier),
+                    .safeDrawingPadding().then(if (floating) Modifier.padding(
+                        horizontal = 24.dp, vertical = if (short) 6.dp else 24.dp) else Modifier),
                 contentAlignment = Alignment.Center,
             ) {
                 Surface(
@@ -78,16 +83,21 @@ internal fun ToolDialogFrame(
                 ) {
                     Column {
                         Row(
-                            Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = inset, vertical = 4.dp),
+                            Modifier.fillMaxWidth().heightIn(min = if (short) 48.dp else 60.dp)
+                                .padding(horizontal = if (floating) inset else 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             if (onBack != null) {
                                 StudioIconButton(StudioSymbol.Back, "返回", onClick = onBack, enabled = backEnabled)
+                            } else if (floating) {
+                                StudioIconTile(symbol, size = 36.dp, accented = true)
                             } else {
-                                StudioIconTile(symbol, size = 36.dp)
+                                Spacer(Modifier.width(2.dp))
                             }
-                            Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                            Text(title, Modifier.weight(1f).semantics { heading() },
+                                style = if (short) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                                maxLines = if (short) 1 else 2, overflow = TextOverflow.Ellipsis)
                             StudioIconButton(StudioSymbol.Close, "关闭", onClick = onDismiss, enabled = dismissEnabled)
                         }
                         Box(Modifier.fillMaxWidth().padding(horizontal = inset).height(2.dp), contentAlignment = Alignment.BottomCenter) {

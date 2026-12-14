@@ -2,29 +2,15 @@ package dev.aah.lab
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,61 +27,56 @@ internal val ApprovalMode.studioTitle: String
 
 private val ApprovalMode.details: String
     get() = when (this) {
-        ApprovalMode.REQUEST -> "每次模型任务开始前确认。读取已授权的工程或文件、修改及构建等操作会按项询问。"
-        ApprovalMode.AUTO -> "自动通过常规读取和工程初始化。修改文件、编译构建及打开系统显示设置仍需确认。"
-        ApprovalMode.FULL -> "风险最高。跳过应用内审批，工具仍限于已授权的范围。Android 的文件、安装和无障碍授权仍按原流程获取。"
+        ApprovalMode.REQUEST -> "发送任务前确认。读取授权文件、修改、构建和联网等操作逐项询问。"
+        ApprovalMode.AUTO -> "自动读取授权文件、初始化工程。修改、构建、联网和操作设备仍需确认。"
+        ApprovalMode.FULL -> "跳过常规审批，可直接清空文件、运行工程脚本、联网和操作设备。"
     }
 
 @Composable
 internal fun StudioApprovalSettings(mode: ApprovalMode, editable: Boolean, onSave: (ApprovalMode) -> Unit, onClose: () -> Unit) {
-    var selected by remember(mode) { mutableStateOf(mode) }
+    var selected by rememberSaveable(mode) { mutableStateOf(mode) }
     val colors = MaterialTheme.colorScheme
     val selectingFullPermissions = selected == ApprovalMode.FULL && selected != mode
-    AlertDialog(
-        onDismissRequest = onClose,
-        icon = { StudioMark(StudioSymbol.Shield, tint = colors.primary) },
-        title = { Text("工具审批") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (option in ApprovalMode.entries) {
-                        val active = selected == option
-                        val background by animateColorAsState(
-                            when {
-                                !active -> Color.Transparent
-                                option == ApprovalMode.FULL -> colors.errorContainer
-                                else -> colors.secondaryContainer
-                            },
-                            label = "Approval option background",
-                        )
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.medium)
-                                .background(background)
-                                .selectable(active, enabled = editable, role = Role.RadioButton) { selected = option }
-                                .padding(horizontal = 10.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(active, onClick = null, enabled = editable)
-                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(option.studioTitle, style = MaterialTheme.typography.titleSmall,
-                                    color = if (option == ApprovalMode.FULL) colors.error else colors.onSurface)
-                                Text(option.details, style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant)
-                            }
-                        }
-                    }
+    Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (option in ApprovalMode.entries) {
+            val active = selected == option
+            val full = option == ApprovalMode.FULL
+            val background by animateColorAsState(
+                when {
+                    !active -> Color.Transparent
+                    full -> colors.errorContainer
+                    else -> colors.primaryContainer
+                },
+                label = "Approval option background",
+            )
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.medium)
+                    .background(background)
+                    .selectable(active, enabled = editable, role = Role.RadioButton) { selected = option }
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(active, onClick = null, enabled = editable,
+                    colors = RadioButtonDefaults.colors(selectedColor = if (full) colors.error else colors.primary))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(option.studioTitle, style = MaterialTheme.typography.titleMedium,
+                        color = if (full) colors.error else colors.onSurface)
+                    Text(option.details, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 }
-                ToolNotice(
-                    "前两档会拦截已识别的危险操作，例如清空已有文件和点击危险控件，即使确认也会阻止执行。",
-                )
-                if (!editable) Text("任务结束后可更改审批模式。", style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant)
             }
-        },
-        confirmButton = {
+        }
+    }
+    Text(
+        if (selected == ApprovalMode.FULL) "仅限已授权范围。系统权限仍需单独授予，验收截图和外发截图仍需确认。"
+        else "请求审批和自动审批都会拦截清空已有文件、点击已识别的危险控件等操作。",
+        Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+    )
+    if (editable) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+            TextButton(onClick = onClose) { Text("取消") }
             Button(
-                enabled = editable && selected != mode,
+                enabled = selected != mode,
                 onClick = { onSave(selected) },
                 colors = if (selectingFullPermissions) {
                     ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError)
@@ -103,9 +84,11 @@ internal fun StudioApprovalSettings(mode: ApprovalMode, editable: Boolean, onSav
             ) {
                 Text(if (selectingFullPermissions) "启用完全权限" else "保存")
             }
-        },
-        dismissButton = { TextButton(onClick = onClose) { Text(if (editable) "取消" else "关闭") } },
-    )
+        }
+    } else {
+        Text("任务结束后可更改审批模式。", Modifier.padding(horizontal = 12.dp),
+            style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+    }
 }
 
 internal data class StudioApprovalPrompt(
@@ -118,31 +101,55 @@ internal data class StudioApprovalPrompt(
 @Composable
 internal fun StudioApprovalDialog(prompt: StudioApprovalPrompt, onAllow: (String?) -> Unit, onDeny: () -> Unit) {
     var label by remember(prompt) { mutableStateOf("") }
+    var invalid by remember(prompt) { mutableStateOf(false) }
     val dangerous = prompt.acceptsClickLabel && label.isNotBlank() && ToolApprovalPolicy.isDangerousUiLabel(label)
+    val confirm = when {
+        !prompt.acceptsClickLabel -> "允许"
+        label.isBlank() -> "仅观察"
+        else -> "允许点击"
+    }
     AlertDialog(
         onDismissRequest = onDeny,
-        icon = { StudioMark(StudioSymbol.Shield, tint = MaterialTheme.colorScheme.primary) },
-        title = { Text(prompt.title) },
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = { Text(prompt.title, style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(prompt.message)
-                if (prompt.details.isNotEmpty()) ToolNotice(prompt.details.joinToString("\n"))
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(prompt.message, style = MaterialTheme.typography.bodyMedium)
+                if (prompt.details.isNotEmpty()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SelectionContainer {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            prompt.details.forEach { detail ->
+                                Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                    }
+                }
                 if (prompt.acceptsClickLabel) {
                     OutlinedTextField(
                         value = label,
-                        onValueChange = { if (it.length <= 160 && it.none(Char::isISOControl)) label = it },
+                        onValueChange = {
+                            invalid = it.length > 160 || it.any(Char::isISOControl)
+                            if (!invalid) label = it
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
                         label = { Text("完整控件标签") },
-                        supportingText = { Text(if (dangerous) "当前审批模式会拦截这类点击。" else "留空时只观察，不点击。") },
-                        isError = dangerous,
+                        supportingText = {
+                            Text(when {
+                                invalid -> "请填写 160 个字符以内的单行标签。"
+                                dangerous -> "当前审批模式会拦截这类点击。"
+                                else -> "留空时只观察，不点击。"
+                            })
+                        },
+                        isError = dangerous || invalid,
                     )
                 }
             }
         },
         confirmButton = {
-            Button(enabled = !dangerous, onClick = { onAllow(label.takeIf { it.isNotBlank() }) }) {
-                ToolButtonLabel(StudioSymbol.Check, "允许")
+            Button(enabled = !dangerous && !invalid, onClick = { onAllow(label.takeIf { it.isNotBlank() }) }) {
+                Text(confirm)
             }
         },
         dismissButton = { TextButton(onClick = onDeny) { Text("拒绝") } },

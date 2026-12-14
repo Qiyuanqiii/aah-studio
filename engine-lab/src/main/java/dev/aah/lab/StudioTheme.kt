@@ -1,16 +1,15 @@
 package dev.aah.lab
 
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -174,18 +173,10 @@ internal fun StudioFontLicense(onDismiss: () -> Unit) {
     val license = remember(resources) {
         resources.openRawResource(R.raw.studio_oppo_sans_license).bufferedReader().use { it.readText() }
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("OPPO Sans 4.0 字体授权") },
-        text = {
-            SelectionContainer {
-                Text(
-                    text = license,
-                    modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
-    )
+    ToolDialogFrame("OPPO Sans 4.0 字体许可", StudioSymbol.Palette, onDismiss) {
+        SelectionContainer {
+            Text(license, Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+                style = MaterialTheme.typography.bodyMedium)
+        }
+    }
 }

@@ -1,5 +1,6 @@
 package dev.aah.lab
 
+import android.os.SystemClock
 import fi.iki.elonen.NanoHTTPD
 import java.io.DataInputStream
 import java.io.File
@@ -11,6 +12,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -91,6 +93,8 @@ class CodexProvider @JvmOverloads internal constructor(
         }
     val requestCount: Int
         get() = synchronized(lock) { requests }
+    internal val remainingRequests: Int
+        get() = synchronized(lock) { (requestLimit - requests).coerceAtLeast(0) }
     internal val lastFailure: RelayFailure?
         get() = synchronized(lock) { latestFailure }
 
@@ -113,6 +117,7 @@ class CodexProvider @JvmOverloads internal constructor(
     private var closed = false
     private var latestFailure: RelayFailure? = null
     private var outputContinuationUsed = false
+    @Volatile private var reuseBeforeMillis: Long? = null
     private val http = upstream
         .followRedirects(false)
         .followSslRedirects(false)
@@ -177,6 +182,54 @@ class CodexProvider @JvmOverloads internal constructor(
             return localError(422, "请求的模型或工具未通过验证")
         }
 
+        return try {
+            exchange(newCall(payload), offered, ::validatedResponse)
+        } catch (failure: ModelFailure) {
+            reportFailure(failure.reason)
+        }
+    }
+
+    /** The Kotlin engine stays in process. Only the Rust client needs a loopback server. */
+    internal suspend fun respond(request: JsonObject): JsonArray {
+        val serialized = request.toString()
+        val payload: JSONObject
+        val offered: Set<String>
+        try {
+            if (serialized.toByteArray(Charsets.UTF_8).size > MAX_REQUEST_BYTES) {
+                throw ModelFailure(RelayFailure(RelayFailureKind.LOCAL_REQUEST, 413, "模型请求超过大小上限"))
+            }
+            payload = JSONObject(serialized)
+            offered = filterRequest(payload)
+        } catch (_: JSONException) {
+            throw rejectLocalRequest()
+        } catch (_: IllegalArgumentException) {
+            throw rejectLocalRequest()
+        } catch (failure: ModelFailure) {
+            throw AahRequestFailure(recordFailure(failure.reason).status)
+        }
+        return try {
+            val call = newCall(payload)
+            // EngineSession runs on IO. Interrupt a blocked read immediately on pause/cancel.
+            suspendCancellableCoroutine { continuation ->
+                continuation.invokeOnCancellation { call.cancel() }
+                continuation.resumeWith(runCatching {
+                    exchange(call, offered) { source, names ->
+                        readResponsesEvents(source, names, MAX_RESPONSE_BYTES, usage) {}
+                    }
+                })
+            }
+        } catch (failure: ModelFailure) {
+            throw AahRequestFailure(recordFailure(failure.reason).status)
+        }
+    }
+
+    private fun rejectLocalRequest() = AahRequestFailure(recordFailure(
+        RelayFailure(RelayFailureKind.LOCAL_REQUEST, 422, "请求的模型或工具未通过验证")
+    ).status)
+
+    private class ModelFailure(val reason: RelayFailure) : Exception()
+
+    private fun newCall(payload: JSONObject): Call {
         val body = payload.toString().toByteArray(Charsets.UTF_8)
         val request = Request.Builder().url(settings.responsesUrl)
             .header("Authorization", "Bearer ${settings.key}")
@@ -189,38 +242,47 @@ class CodexProvider @JvmOverloads internal constructor(
                 override fun writeTo(sink: BufferedSink) { sink.write(body) }
             })
             .build()
-        val call = synchronized(lock) {
-            if (closed) return error(409, "中继已关闭")
+        return synchronized(lock) {
+            if (closed) throw ModelFailure(RelayFailure(RelayFailureKind.LOCAL_REQUEST, 409, "中继已关闭"))
             if (requests >= requestLimit || !reserveRequest()) null
             else http.newCall(request).also {
                 calls.add(it)
                 requests++
             }
-        } ?: return reportFailure(RelayFailure.budget())
+        } ?: throw ModelFailure(RelayFailure.budget())
+    }
+
+    private fun <T> exchange(call: Call, offered: Set<String>, consume: (BufferedSource, Set<String>) -> T): T {
         var reading = false
         return try {
+            // An approval or a build can outlast the server's HTTP/1.1 idle timeout. Discard only
+            // idle sockets before the next call. Never retry a one-shot POST to discover a stale one.
+            reuseBeforeMillis?.let { if (SystemClock.elapsedRealtime() >= it) http.connectionPool.evictAll() }
             call.execute().use { upstream ->
-                if (!upstream.isSuccessful) {
-                    return reportFailure(RelayFailure.upstream(upstream.code))
+                reuseBeforeMillis = modelKeepAliveMillis(upstream.header("Keep-Alive"))?.let {
+                    SystemClock.elapsedRealtime() + it
                 }
-                val responseBody = upstream.body ?: return responseValidationError("模型服务未返回响应体")
+                if (!upstream.isSuccessful) {
+                    throw ModelFailure(RelayFailure.upstream(upstream.code))
+                }
+                val responseBody = upstream.body ?: invalidResponse("模型服务未返回响应体")
                 val mime = responseBody.contentType()
                 if (mime == null || mime.type != "text" || mime.subtype != "event-stream") {
-                    return responseValidationError("模型服务未返回 SSE 事件流")
+                    invalidResponse("模型服务未返回 SSE 事件流")
                 }
                 reading = true
-                validatedResponse(responseBody.source(), offered).also { clearLastFailure() }
+                consume(responseBody.source(), offered).also { clearLastFailure() }
             }
         } catch (failure: ResponsesStreamException) {
-            reportFailure(RelayFailure.stream(failure.issue))
+            throw ModelFailure(RelayFailure.stream(failure.issue))
         } catch (_: SSLPeerUnverifiedException) {
-            responseValidationError("无法验证模型服务的 TLS 证书")
+            invalidResponse("无法验证模型服务的 TLS 证书")
         } catch (_: SSLHandshakeException) {
-            responseValidationError("无法完成模型服务的 TLS 握手")
+            invalidResponse("无法完成模型服务的 TLS 握手")
         } catch (_: InterruptedIOException) {
-            reportFailure(RelayFailure.transport(504, if (reading) "接收模型事件流超时" else "等待模型服务响应超时"))
+            throw ModelFailure(RelayFailure.transport(504, if (reading) "接收模型事件流超时" else "等待模型服务响应超时"))
         } catch (_: IOException) {
-            reportFailure(RelayFailure.transport(502, if (reading) "模型事件流连接中断" else "无法连接模型服务"))
+            throw ModelFailure(RelayFailure.transport(502, if (reading) "模型事件流连接中断" else "无法连接模型服务"))
         } finally {
             synchronized(lock) { calls.remove(call) }
         }
@@ -258,11 +320,14 @@ class CodexProvider @JvmOverloads internal constructor(
     private fun localError(code: Int, message: String) =
         reportFailure(RelayFailure(RelayFailureKind.LOCAL_REQUEST, code, "本地中继 · $message"))
 
-    private fun responseValidationError(message: String) = reportFailure(RelayFailure.invalidResponse(message))
+    private fun invalidResponse(message: String): Nothing = throw ModelFailure(RelayFailure.invalidResponse(message))
 
-    private fun reportFailure(failure: RelayFailure): NanoHTTPD.Response {
+    private fun reportFailure(failure: RelayFailure): NanoHTTPD.Response =
+        recordFailure(failure).let { error(it.status, it.detail) }
+
+    private fun recordFailure(failure: RelayFailure): RelayFailure {
         val reported = synchronized(lock) {
-            if (closed) return error(409, "中继已关闭")
+            if (closed) return RelayFailure(RelayFailureKind.LOCAL_REQUEST, 409, "中继已关闭")
             failure.withinBudget(requests < requestLimit).also { latestFailure = it }
         }
         try {
@@ -270,7 +335,7 @@ class CodexProvider @JvmOverloads internal constructor(
         } catch (_: Exception) {
             // The local client must still receive the relay error if the UI report fails.
         }
-        return error(reported.status, reported.detail)
+        return reported
     }
 
     private fun error(code: Int, message: String): NanoHTTPD.Response {
@@ -332,6 +397,13 @@ class CodexProvider @JvmOverloads internal constructor(
         const val MAX_REQUEST_BYTES = 512 * 1024
         const val MAX_RESPONSE_BYTES = 256L * 1024 * 1024
     }
+}
+
+// Timeouts are advertised in whole seconds. Allow one second for transit and scheduling.
+internal fun modelKeepAliveMillis(header: String?): Long? {
+    val timeout = header?.split(',')?.firstOrNull { it.substringBefore('=').trim().equals("timeout", true) }
+        ?.substringAfter('=', "")?.trim()?.trim('"')?.toIntOrNull()?.takeIf { it >= 0 } ?: return null
+    return (timeout - 1).coerceAtLeast(0) * 1000L
 }
 
 private class RejectedToolChoice : IllegalArgumentException()
@@ -412,7 +484,7 @@ internal class ResponsesStreamException(val issue: ResponsesStreamIssue, cause: 
 
 private const val MAX_SSE_EVENT_BYTES = 8L * 1024 * 1024
 
-internal fun readResponsesEvents(source: BufferedSource, offered: Set<String>, byteLimit: Long, usage: (Long) -> Unit = {}, writeLine: (String) -> Unit) {
+internal fun readResponsesEvents(source: BufferedSource, offered: Set<String>, byteLimit: Long, usage: (Long) -> Unit = {}, writeLine: (String) -> Unit): JsonArray {
     var data: StringBuilder? = null
     var remaining = byteLimit
     var eventRemaining = MAX_SSE_EVENT_BYTES
@@ -449,11 +521,12 @@ internal fun readResponsesEvents(source: BufferedSource, offered: Set<String>, b
         when (type) {
             "response.completed" -> {
                 val response = event["response"] as? JsonObject ?: invalidEvent()
+                if (response["status"] != null && response.string("status") != "completed") invalidEvent()
                 val output = response["output"] as? JsonArray ?: invalidEvent()
                 output.forEach { checkOutputItem(it as? JsonObject ?: invalidEvent(), offered) }
                 val tokens = (response["usage"] as? JsonObject)?.get("total_tokens") as? JsonPrimitive
                 tokens?.content?.toLongOrNull()?.takeIf { it > 0 }?.let(usage)
-                return
+                return output
             }
             "response.incomplete" -> {
                 val response = event["response"] as? JsonObject

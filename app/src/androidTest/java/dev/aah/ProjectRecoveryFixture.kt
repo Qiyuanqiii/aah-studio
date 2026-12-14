@@ -18,6 +18,7 @@ import org.junit.Assert.assertTrue
 
 internal const val RECOVERY_APP_ID = "dev.aah.recovery.fixture"
 internal const val RECOVERY_COUNTER_PATH = "app/src/main/kotlin/dev/aah/recovery/fixture/Counter.kt"
+internal const val RECOVERY_TEST_PATH = "app/src/test/kotlin/dev/aah/recovery/fixture/CounterTest.kt"
 internal const val RECOVERY_BEFORE = "fun increment(value: Int): Int = value"
 internal const val RECOVERY_AFTER = "fun increment(value: Int): Int = value + 1"
 
@@ -49,7 +50,7 @@ internal class ProjectRecoveryFixture private constructor(
 
     private fun seed() {
         project.writeFile(RECOVERY_COUNTER_PATH, "package $RECOVERY_APP_ID\n\n$RECOVERY_BEFORE\n")
-        project.writeFile("app/src/test/kotlin/dev/aah/recovery/fixture/CounterTest.kt", """
+        project.writeFile(RECOVERY_TEST_PATH, """
             package $RECOVERY_APP_ID
 
             import org.junit.Assert.assertEquals
@@ -61,20 +62,24 @@ internal class ProjectRecoveryFixture private constructor(
         """.trimIndent() + "\n")
     }
 
+    fun sources(): Map<String, String> = tools.listFiles().lineSequence().filter(String::isNotBlank).associateWith {
+        ProjectRecoveryTools.readSource(app, uri, it)
+    }
+
     fun verifyLegacyArchive() = ProjectRecoveryTools.verifyLegacyArchive(app, uri, assertSignedApk(), RECOVERY_APP_ID, workspace)
 
-    fun assertSignedApk(): File {
+    fun assertSignedApk(applicationId: String = RECOVERY_APP_ID, className: String = "CounterKt"): File {
         val apk = requireNotNull(artifact.get()) { "No APK was published by build_apk" }
         assertTrue(apk.isFile && apk.length() > 0)
         @Suppress("DEPRECATION")
         val metadata = requireNotNull(app.packageManager.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNING_CERTIFICATES))
-        assertEquals(RECOVERY_APP_ID, metadata.packageName)
+        assertEquals(applicationId, metadata.packageName)
         assertTrue("APK must expose its signing certificate", metadata.signingInfo?.apkContentsSigners?.isNotEmpty() == true)
         ZipFile(apk).use { archive ->
             val dex = requireNotNull(archive.getEntry("classes.dex"))
             val bytes = archive.getInputStream(dex).use { it.readBytes() }.toString(Charsets.ISO_8859_1)
             assertTrue(bytes.startsWith("dex\n"))
-            assertTrue("Project Kotlin class must be present in the APK", "Ldev/aah/recovery/fixture/CounterKt;" in bytes)
+            assertTrue("Project Kotlin class must be present in the APK", "L${applicationId.replace('.', '/')}/$className;" in bytes)
         }
         return apk
     }
@@ -89,7 +94,11 @@ internal class ProjectRecoveryFixture private constructor(
     }
 
     companion object {
-        fun open(): ProjectRecoveryFixture {
+        fun open(): ProjectRecoveryFixture = create(RECOVERY_APP_ID, "Recovery fixture", true)
+
+        fun openTemplate(applicationId: String, name: String) = create(applicationId, name, false)
+
+        private fun create(applicationId: String, name: String, counter: Boolean): ProjectRecoveryFixture {
             val app = InstrumentationRegistry.getInstrumentation().targetContext
             val tree = requireNotNull(app.getSharedPreferences("android-project", Context.MODE_PRIVATE)
                 .getString("workspace_tree", null)?.let(Uri::parse)) {
@@ -101,9 +110,9 @@ internal class ProjectRecoveryFixture private constructor(
             val workspace = Files.createTempDirectory(app.cacheDir.toPath(), "project-recovery-").toFile()
             var uri: Uri? = null
             try {
-                val directory = ProjectRecoveryTools.createFixture(app, tree, "aah-recovery-${UUID.randomUUID()}", RECOVERY_APP_ID)
+                val directory = ProjectRecoveryTools.createFixture(app, tree, "aah-recovery-${UUID.randomUUID()}", applicationId, name)
                 uri = directory
-                return ProjectRecoveryFixture(app, workspace, directory).apply { seed() }
+                return ProjectRecoveryFixture(app, workspace, directory).apply { if (counter) seed() }
             } catch (error: Exception) {
                 try {
                     uri?.let { releaseProject(app, it) }

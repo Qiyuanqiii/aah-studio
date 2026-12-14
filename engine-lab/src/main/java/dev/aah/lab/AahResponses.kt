@@ -1,0 +1,231 @@
+package dev.aah.lab
+
+import java.io.IOException
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.*
+
+internal data class AahCall(val id: String, val name: String, val arguments: JsonObject)
+internal data class AahBatch(val calls: Collection<AahCall>, val answer: String?)
+
+/** In-memory Responses history for one run. Only completed batches enter the history. */
+internal class AahResponses(private val turn: AgentTurn) {
+    private val input = turn.restoredItems.toMutableList()
+    private val tools = JsonArray(turn.tools.map { spec ->
+        buildJsonObject {
+            put("type", "function")
+            put("name", spec.getValue("name"))
+            put("description", spec.getValue("description"))
+            put("parameters", spec.getValue("inputSchema"))
+            put("strict", false)
+        }
+    })
+    private val progress = if (turn.mode.androidProject && tools.isNotEmpty()) {
+        ProjectProgress(turn.tools.any { it["name"] == JsonPrimitive("build_apk") })
+    } else null
+    private val served = mutableMapOf<String, AahCall>()
+    private var remaining = turn.mode.toolCalls
+
+    init {
+        for (item in turn.restoredItems) {
+            if (item["type"] == JsonPrimitive("function_call")) {
+                val call = item.call()
+                served[call.id] = call
+            }
+        }
+        addUserInput(turn.prompt, turn.imageInput)
+    }
+
+    fun addUserInput(text: String, image: String? = null) {
+        input.add(message("user", text, image))
+    }
+
+    private fun message(role: String, text: String, image: String? = null) = buildJsonObject {
+        put("type", "message")
+        put("role", role)
+        put("content", buildJsonArray {
+            add(buildJsonObject { put("type", "input_text"); put("text", text) })
+            if (image != null) add(buildJsonObject { put("type", "input_image"); put("image_url", image) })
+        })
+    }
+
+    fun request() = buildJsonObject {
+        put("model", turn.model)
+        put("store", false)
+        put("stream", true)
+        put("include", JsonArray(listOf(JsonPrimitive("reasoning.encrypted_content"))))
+        put("tools", tools)
+        put("tool_choice", "auto")
+        if (progress == null) {
+            put("instructions", turn.instructions)
+            put("input", JsonArray(input.toList()))
+        } else {
+            put("parallel_tool_calls", true)
+            // Keep the current snapshot out of history and all call/output pairs intact.
+            put("input", buildJsonArray {
+                add(message("developer", turn.instructions))
+                input.forEach { add(it) }
+                add(message("developer", progress.summary(turn.remainingRequests?.invoke())))
+            })
+        }
+    }
+
+    fun accept(output: JsonArray): AahBatch {
+        val items = mutableListOf<JsonObject>()
+        val calls = linkedMapOf<String, AahCall>()
+        var hasCalls = false
+        var answer: String? = null
+        for (value in output) {
+            val item = value as? JsonObject ?: invalid()
+            val status = item["status"]
+            if (status != null && status != JsonNull && status != JsonPrimitive("completed")) invalid()
+            // Provider diagnostics and SDK fields such as parsed_arguments are not Responses inputs.
+            val type = item.string("type")
+            val replay = mutableMapOf<String, JsonElement>("type" to JsonPrimitive(type))
+            for (field in listOf("id", "status", "encrypted_content")) {
+                if ((item[field] ?: JsonNull) != JsonNull) replay[field] = JsonPrimitive(item.string(field))
+            }
+            when (type) {
+                "reasoning" -> {
+                    if ((item["summary"] ?: JsonNull) != JsonNull) {
+                        replay["summary"] = item.textParts("summary", "summary_text")
+                    }
+                    if ((item["content"] ?: JsonNull) != JsonNull) {
+                        replay["content"] = item.textParts("content", "reasoning_text", "text")
+                    }
+                }
+                "message" -> {
+                    if (item.string("role") != "assistant") invalid()
+                    val content = item.textParts("content", "output_text")
+                    replay["role"] = JsonPrimitive("assistant")
+                    replay["content"] = content
+                    val phase = item["phase"]
+                    if (phase != null && phase != JsonNull) replay["phase"] = phase
+                    when (phase) {
+                        null, JsonNull, JsonPrimitive("final_answer") ->
+                            answer = content.joinToString("") { it.jsonObject.string("text") }
+                        JsonPrimitive("commentary"), JsonPrimitive("partial_answer") -> Unit
+                        else -> invalid()
+                    }
+                }
+                "function_call" -> {
+                    hasCalls = true
+                    val call = item.call()
+                    if (!turn.accepts(call.name, call.arguments)) {
+                        throw IOException("模型调用的工具或参数未通过验证")
+                    }
+                    // The original call and its receipt stay paired in input, including on replay.
+                    val prior = served[call.id] ?: calls[call.id]
+                    if (prior != null) {
+                        if (prior != call) throw IOException("模型重复使用工具调用 ID，但工具或参数已改变")
+                        continue
+                    }
+                    if (calls.size >= remaining) throw IOException("本次任务超过 ${turn.mode.toolCalls} 次工具调用上限")
+                    calls[call.id] = call
+                    replay["call_id"] = item.getValue("call_id")
+                    replay["name"] = item.getValue("name")
+                    replay["arguments"] = item.getValue("arguments")
+                }
+                else -> invalid()
+            }
+            items.add(JsonObject(replay))
+        }
+        if (!hasCalls && answer.isNullOrBlank()) throw IOException("模型未返回有效的最终答复")
+        input.addAll(items)
+        remaining -= calls.size
+        return AahBatch(calls.values, if (hasCalls) null else answer)
+    }
+
+    fun record(call: AahCall, result: JsonObject) {
+        val text = result.getValue("contentItems").jsonArray.joinToString("\n") { it.jsonObject.string("text") }
+        val success = result["success"] == JsonPrimitive(true)
+        input.add(buildJsonObject {
+            put("type", "function_call_output")
+            put("call_id", call.id)
+            put("output", if (success) text else "Tool failed\n$text")
+        })
+        served[call.id] = call
+        progress?.record(call.name, success)
+    }
+
+    private fun JsonObject.call(): AahCall {
+        if ((get("namespace") ?: JsonNull) != JsonNull) invalid()
+        val id = string("call_id").takeIf { it.isNotBlank() } ?: invalid()
+        val arguments = try {
+            Json.parseToJsonElement(string("arguments")) as? JsonObject ?: invalid()
+        } catch (_: SerializationException) {
+            invalid()
+        }
+        return AahCall(id, string("name"), arguments)
+    }
+
+    private fun JsonObject.textParts(key: String, vararg allowed: String): JsonArray {
+        val parts = get(key) as? JsonArray ?: invalid()
+        return JsonArray(parts.map { value ->
+            val part = value as? JsonObject ?: invalid()
+            val type = part.string("type")
+            if (type !in allowed) invalid()
+            buildJsonObject {
+                put("type", type)
+                put("text", part.string("text"))
+                if (type == "output_text") (part["annotations"] as? JsonArray)?.let { put("annotations", it) }
+            }
+        })
+    }
+
+    private fun JsonObject.string(key: String) =
+        (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content ?: invalid()
+
+    private fun invalid(): Nothing = throw IOException("模型响应包含无效或不支持的输出项")
+}
+
+/** Only observed outcomes enter developer context. Tool data stays in the corresponding output. */
+private class ProjectProgress(private val canBuild: Boolean) {
+    private var receipts = 0
+    private var lastBuild: Boolean? = null
+    private var wrote = false
+    private var failedWrite = false
+    private var workflow = false
+
+    fun record(name: String, success: Boolean) {
+        receipts++
+        when (name) {
+            "build_apk" -> {
+                lastBuild = success
+                wrote = false
+                failedWrite = false
+                workflow = false
+            }
+            // A workflow or child can edit or build without returning the nested receipts.
+            in studioOrchestrationTools -> workflow = true
+            // A failed write or multi-file patch may still have changed the project.
+            "write_file", "replace_in_file", "apply_project_patch",
+            "create_project", "initialize_project", "create_directory" ->
+                if (success) wrote = true else failedWrite = true
+        }
+    }
+
+    fun summary(requests: Int?) = buildString {
+        append("Tool receipt count this turn is $receipts. ")
+        if (workflow) {
+            append("A workflow may have changed the project. Check the current state before relying on earlier results. ")
+        } else if (canBuild) {
+            when (lastBuild) {
+                null -> append("No APK build result this turn. ")
+                false -> append("The last APK build failed. Use its diagnostics. ")
+                true -> if (wrote || failedWrite) {
+                    append("The successful APK build predates the latest write attempt. ")
+                } else {
+                    append("The last APK build succeeded. Finish any remaining requested work, then report the evidence. ")
+                }
+            }
+            if (wrote && lastBuild != true) append("No APK build has followed the latest write. ")
+        }
+        if (failedWrite) append("A write failed. Check for partial changes. ")
+        if (requests != null) append("The remaining request budget including this request is at most $requests. ")
+        if (requests != null && requests <= 1) {
+            append("This is the last request. Give the final answer now with verified results and any gaps.")
+        } else {
+            append("Reserve one request for the final answer.")
+        }
+    }
+}

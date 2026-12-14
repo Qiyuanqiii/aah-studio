@@ -6,6 +6,7 @@ import android.util.Log
 import android.util.Xml
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.aah.lab.AgentEngineKind
 import dev.aah.lab.EngineSession
 import dev.aah.lab.ModelReasoningEffort
 import dev.aah.lab.ModelVault
@@ -42,8 +43,10 @@ class ResponsesOutputLimitDeviceTest {
     @Test fun continuesInTheSameThreadWithoutExecutingTheTruncatedWrite() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("aahOutputLimit") == "true")
         runBlocking {
-            verifyOutputRecovery(ProviderSettings(DEEPSEEK, MODEL, TEST_KEY), "high", 256_000)
-            verifyOutputRecovery(ProviderSettings(DEEPSEEK, MODEL, TEST_KEY, ModelReasoningEffort.DEFAULT, null), null, null)
+            for (engine in AgentEngineKind.entries) {
+                verifyOutputRecovery(engine, ProviderSettings(DEEPSEEK, MODEL, TEST_KEY), "high", 256_000)
+                verifyOutputRecovery(engine, ProviderSettings(DEEPSEEK, MODEL, TEST_KEY, ModelReasoningEffort.DEFAULT, null), null, null)
+            }
         }
     }
 
@@ -90,7 +93,7 @@ class ResponsesOutputLimitDeviceTest {
         assertEquals(TEST_KEY, settings.key)
     }
 
-    private suspend fun verifyOutputRecovery(settings: ProviderSettings, wireEffort: String?, outputTokens: Int?) {
+    private suspend fun verifyOutputRecovery(engine: AgentEngineKind, settings: ProviderSettings, wireEffort: String?, outputTokens: Int?) {
         ProjectRecoveryFixture.open().use { fixture ->
             val upstream = OutputLimitedResponse(wireEffort, outputTokens)
             val writes = mutableListOf<String>()
@@ -103,10 +106,9 @@ class ResponsesOutputLimitDeviceTest {
             val logs = mutableListOf<String>()
             val client = OkHttpClient.Builder().addInterceptor(upstream).build()
             ProjectRecoveryTools.provider(settings, TaskMode.PROJECT, client) { Log.i("AAHOutputTest", it) }.use { provider ->
-                provider.start()
                 val result = withTimeout(45_000) {
-                    EngineSession(fixture.app).run(
-                        provider.endpoint, provider.token, tools, fixture.workspace, { event ->
+                    EngineSession(fixture.app, engine).run(
+                        provider = provider, tools = tools, workspace = fixture.workspace, log = { event ->
                             logs.add(event)
                             Log.i("AAHOutputTest", event)
                         },
@@ -118,7 +120,7 @@ class ResponsesOutputLimitDeviceTest {
                 }
                 assertEquals(logs.joinToString("\n"), "completed", result.status)
                 assertEquals(4, provider.requestCount)
-                assertEquals(1, logs.count { it == "Codex 线程已建立" })
+                assertEquals(if (engine == AgentEngineKind.CODEX) 1 else 0, logs.count { it == "Codex 线程已建立" })
                 assertEquals(1, logs.count { "正在原会话分段续作" in it })
             }
             assertEquals(listOf(BASE, FINAL), writes)

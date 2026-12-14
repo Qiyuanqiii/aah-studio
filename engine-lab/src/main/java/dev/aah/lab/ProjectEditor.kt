@@ -7,10 +7,16 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
@@ -19,6 +25,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+
+@Composable
+internal fun ProjectFileRow(
+    file: ProjectFile, enabled: Boolean, supporting: String? = null, selected: Boolean? = null, onClick: () -> Unit,
+) {
+    val name = file.path.substringAfterLast('/')
+    val symbol = when {
+        file.directory -> StudioSymbol.Folder
+        name.endsWith(".kt") || name.endsWith(".java") || name.endsWith(".kts") -> StudioSymbol.Code
+        else -> StudioSymbol.File
+    }
+    ToolRow(name, symbol, onClick, supporting, enabled, selected)
+}
 
 @Composable
 internal fun ProjectEditor(project: CodingWorkspace, writable: Boolean = true, onClose: () -> Unit) {
@@ -81,18 +100,23 @@ private fun ProjectEditor(
     var editable by remember { mutableStateOf(false) }
     var allowCreate by remember { mutableStateOf(false) }
     var creating by remember { mutableStateOf(false) }
+    var initialPrefix by remember { mutableStateOf("") }
     var showingSvg by remember { mutableStateOf(false) }
     var path by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var savedCode by remember { mutableStateOf("") }
     var discardAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     fun leaving(action: () -> Unit) {
-        if (opened && editable && code != savedCode) discardAction = action else action()
+        if (opened && editable && (code != savedCode || creating && path != initialPrefix)) {
+            discardAction = action
+        } else action()
     }
     var previewStarts by remember { mutableStateOf(listOf(ProjectTextPosition())) }
     var previewNext by remember { mutableStateOf<ProjectTextPosition?>(null) }
     var error by remember { mutableStateOf("") }
     val busy = loading || saving
+    val canEdit = writable && editable
+    val directFile = !creating && path == initialPath
     val canPreviewSvg = !creating && path.endsWith(".svg", ignoreCase = true) &&
         previewStarts.size == 1 && previewNext == null
 
@@ -146,6 +170,7 @@ private fun ProjectEditor(
     }
 
     fun createFile(prefix: String) {
+        initialPrefix = prefix
         path = prefix
         code = ""
         savedCode = ""
@@ -158,8 +183,11 @@ private fun ProjectEditor(
         opened = true
     }
 
-
     fun returnToFiles() {
+        if (directFile) {
+            onClose()
+            return
+        }
         opened = false
         error = ""
         if (!loaded) scope.launch { refreshFiles() }
@@ -170,24 +198,33 @@ private fun ProjectEditor(
     }
 
     fun save() {
+        if (loading || saving || !editable) return
         if (!writable) {
             error = "当前工程任务正在执行，暂停后可保存"
             return
         }
         val targetPath = path
         val content = code
+        val original = savedCode
         val create = creating
         saving = true
         error = ""
         scope.launch {
             try {
                 val change = withContext(Dispatchers.IO) {
-                    if (!create) check(openDocument(targetPath, null).page.content == savedCode) { "文件已被修改，请重新打开后合并" }
+                    if (!create) check(openDocument(targetPath, null).page.content == original) {
+                        "文件已在别处修改。请先复制要保留的改动，再重新打开文件。"
+                    }
                     saveFile(targetPath, content, create)
                 }
+                // Keep the editor and selection alive. New input during the write stays unsaved.
+                savedCode = content
+                creating = false
                 change?.let(onSaved)
-                opened = false
-                refreshFiles()
+                if (create) {
+                    val parent = if (projectKey is android.net.Uri) targetPath.substringBeforeLast('/', "") else ""
+                    refreshFiles(parent)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -203,8 +240,8 @@ private fun ProjectEditor(
             !opened -> "工程文件"
             creating -> "新建文件"
             showingSvg && canPreviewSvg -> "SVG 预览"
-            editable -> "编辑文件"
-            else -> "查看文件"
+            canEdit -> "编辑文件"
+            else -> "只读文件"
         },
         symbol = StudioSymbol.Files,
         busy = busy,
@@ -225,64 +262,80 @@ private fun ProjectEditor(
         },
         backEnabled = !busy,
     ) {
-        Spacer(Modifier.height(8.dp))
-        val editor: @Composable ColumnScope.() -> Unit = {
-            if (creating) {
-                OutlinedTextField(
-                    path, { path = it }, Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                    enabled = !busy, singleLine = true, label = { Text("文件路径") },
-                    shape = MaterialTheme.shapes.medium,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                )
-            } else {
-                val name = path.substringAfterLast('/')
-                ToolRow(
-                    label = name,
-                    symbol = StudioSymbol.File,
-                    onClick = null,
-                    supporting = path.substringBeforeLast('/', "").ifEmpty { null },
-                )
+        if (error.isNotBlank()) {
+            Box(Modifier.fillMaxWidth().heightIn(max = 96.dp).verticalScroll(rememberScrollState()).padding(top = 6.dp)) {
+                ToolNotice(error, error = true)
             }
+        }
+        val editor: @Composable ColumnScope.() -> Unit = {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (creating) {
+                    OutlinedTextField(
+                        path, { path = it }, Modifier.weight(1f),
+                        enabled = canEdit && !busy, singleLine = true, label = { Text("文件路径") },
+                        shape = MaterialTheme.shapes.medium,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                    )
+                } else {
+                    SelectionContainer(Modifier.weight(1f)) {
+                        Text(path, style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                    }
+                }
+                if (canPreviewSvg) {
+                    StudioIconButton(if (showingSvg) StudioSymbol.Code else StudioSymbol.Eye,
+                        if (showingSvg) "查看源码" else "预览 SVG", enabled = !busy,
+                        onClick = { showingSvg = !showingSvg })
+                }
+                if (canEdit && !showingSvg) {
+                    val saved = !creating && code == savedCode
+                    Button(
+                        enabled = !busy && !saved && (!creating || path.isNotBlank() && !path.endsWith('/')),
+                        onClick = ::save, shape = MaterialTheme.shapes.medium,
+                        colors = ButtonDefaults.buttonColors(disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    ) {
+                        Text(when {
+                            saving -> "保存中"
+                            saved -> "已保存"
+                            else -> "保存"
+                        })
+                    }
+                }
+            }
+            if (!writable && editable) Text("任务占用工程，暂时只读", Modifier.padding(bottom = 6.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             key(path, previewStarts.last()) {
                 StudioSwitch(showingSvg && canPreviewSvg, "preview and code", Modifier.fillMaxWidth().weight(1f),
                     order = { if (it) 0 else 1 }) { preview ->
                     if (preview) StudioSvgPreview(code, Modifier.fillMaxSize())
-                    else StudioCodeField(path, code, onChange = { code = it }, editable = editable,
-                        enabled = !busy && opened && !showingSvg, firstLine = previewStarts.last().line,
+                    else StudioCodeField(path, code, onChange = { code = it }, editable = canEdit,
+                        enabled = opened && !showingSvg && (!loading || saving), firstLine = previewStarts.last().line,
                         modifier = Modifier.fillMaxSize())
                 }
             }
-            if (error.isNotEmpty()) Box(Modifier.padding(top = 8.dp)) { ToolNotice(error, error = true) }
-            FlowRow(
-                Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (canPreviewSvg) {
-                    TextButton(enabled = !busy, onClick = { showingSvg = !showingSvg }) {
-                        Text(if (showingSvg) "查看源码" else "预览 SVG")
-                    }
-                }
-                if (editable && !showingSvg) {
-                    Button(enabled = !busy, onClick = ::save, shape = MaterialTheme.shapes.medium) {
-                        ToolButtonLabel(StudioSymbol.Check, "保存")
-                    }
-                    TextButton(enabled = !busy, onClick = { leaving(::returnToFiles) }) { Text("取消编辑") }
-                }
-                if (!editable && (previewStarts.size > 1 || previewNext != null)) {
-                    OutlinedButton(enabled = !busy && previewStarts.size > 1, onClick = {
+            if (!editable && (previewStarts.size > 1 || previewNext != null)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    StudioIconButton(StudioSymbol.Back, "上一页", enabled = !busy && previewStarts.size > 1, onClick = {
                         scope.launch { openFile(path, previewStarts.dropLast(1)) }
-                    }) { ToolButtonLabel(StudioSymbol.Back, "上一页") }
-                    OutlinedButton(enabled = !busy && previewNext != null, onClick = {
-                        val next = previewNext ?: return@OutlinedButton
+                    })
+                    Text("第 ${previewStarts.size} 页", style = MaterialTheme.typography.labelLarge)
+                    StudioIconButton(StudioSymbol.Chevron, "下一页", enabled = !busy && previewNext != null, onClick = {
+                        val next = previewNext ?: return@StudioIconButton
                         scope.launch { openFile(path, previewStarts + next) }
-                    }) { ToolButtonLabel(StudioSymbol.Chevron, "下一页") }
+                    })
                 }
             }
         }
         val listState = key(directory) { rememberLazyListState() }
         val browser: @Composable ColumnScope.(Boolean) -> Unit = { split ->
             Row(
-                Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp).heightIn(min = 32.dp),
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -292,13 +345,26 @@ private fun ProjectEditor(
                 } else StudioMark(StudioSymbol.FolderOpen, Modifier.size(18.dp), color)
                 Text(
                     directory.ifEmpty { "根目录" },
-                    color = color, style = MaterialTheme.typography.labelMedium,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    color = color, style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1, overflow = TextOverflow.MiddleEllipsis,
                 )
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             key(directory) {
                 LazyColumn(Modifier.fillMaxWidth().weight(1f), state = listState, contentPadding = PaddingValues(vertical = 6.dp)) {
+                    if (loaded && allowCreate && writable) item {
+                        StudioToolRow {
+                            StudioToolAction(StudioSymbol.Plus, "新建 Kotlin", !busy) {
+                                leaving { createFile("$sourcePrefix/kotlin/") }
+                            }
+                            StudioToolAction(StudioSymbol.Plus, "新建 Java", !busy) {
+                                leaving { createFile("$sourcePrefix/java/") }
+                            }
+                        }
+                    }
+                    if (!loaded && !busy) item {
+                        StudioToolAction(StudioSymbol.Refresh, "重试") { scope.launch { refreshFiles() } }
+                    }
                     if (loaded && !busy && files.files.isEmpty() && files.after == null && error.isEmpty()) {
                         item {
                             Text(
@@ -309,17 +375,14 @@ private fun ProjectEditor(
                         }
                     }
                     items(files.files, key = ProjectFile::path) { file ->
-                        ToolRow(
-                            label = file.path.substringAfterLast('/'),
-                            symbol = if (file.directory) StudioSymbol.Folder else StudioSymbol.File,
-                            onClick = {
-                                if (file.directory) scope.launch { refreshFiles(file.path) }
-                                else if (!opened || path != file.path) leaving { scope.launch { openFile(file.path) } }
-                            },
+                        ProjectFileRow(
+                            file, enabled = !busy && loaded,
                             supporting = if (directory.isEmpty()) file.path.substringBeforeLast('/', "").ifEmpty { null } else null,
-                            enabled = !busy && loaded,
                             selected = if (split) opened && path == file.path else null,
-                        )
+                        ) {
+                            if (file.directory) scope.launch { refreshFiles(file.path) }
+                            else if (!opened || path != file.path) leaving { scope.launch { openFile(file.path) } }
+                        }
                     }
                     files.after?.let { after ->
                         item {
@@ -330,35 +393,19 @@ private fun ProjectEditor(
                     }
                 }
             }
-            if (!opened && error.isNotEmpty()) ToolNotice(error, error = true)
-            if (loaded && allowCreate || !loaded && !busy) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                FlowRow(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (loaded && allowCreate) {
-                        OutlinedButton(enabled = !busy, onClick = { leaving { createFile("$sourcePrefix/kotlin/") } }) {
-                            ToolButtonLabel(StudioSymbol.Plus, if (split) "Kotlin" else "新建 Kotlin 文件")
-                        }
-                        OutlinedButton(enabled = !busy, onClick = { leaving { createFile("$sourcePrefix/java/") } }) {
-                            ToolButtonLabel(StudioSymbol.Plus, if (split) "Java" else "新建 Java 文件")
-                        }
-                    } else {
-                        OutlinedButton(onClick = { scope.launch { refreshFiles() } }) {
-                            ToolButtonLabel(StudioSymbol.Refresh, "重试")
-                        }
-                    }
-                }
-            }
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {
+            // Keep a usable editor viewport when the landscape keyboard covers most of the window.
+            val pane = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).height(maxHeight.coerceAtLeast(260.dp))
             if (opened && maxWidth >= 710.dp) {
                 val browserWidth = (maxWidth * .3f).coerceIn(235.dp, 340.dp)
                 Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     Column(Modifier.width(browserWidth).fillMaxHeight()) { browser(true) }
                     VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Column(Modifier.weight(1f).fillMaxHeight(), content = editor)
+                    Column(Modifier.weight(1f).then(pane), content = editor)
                 }
             } else StudioSwitch(opened, "file browser", layered = true, order = { if (it) 1 else 0 }) { showEditor ->
-                Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+                Column((if (showEditor) pane else Modifier.fillMaxSize()).background(MaterialTheme.colorScheme.surface)) {
                     if (showEditor) editor() else browser(false)
                 }
             }
@@ -368,7 +415,10 @@ private fun ProjectEditor(
         AlertDialog(
             onDismissRequest = { discardAction = null },
             title = { Text("放弃未保存的编辑？") },
-            confirmButton = { TextButton(onClick = { discardAction = null; action() }) { Text("放弃") } },
+            text = { Text(path, Modifier.heightIn(max = 148.dp).verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton(onClick = { discardAction = null; action() }) {
+                Text("放弃改动", color = MaterialTheme.colorScheme.error)
+            } },
             dismissButton = { TextButton(onClick = { discardAction = null }) { Text("继续编辑") } },
         )
     }

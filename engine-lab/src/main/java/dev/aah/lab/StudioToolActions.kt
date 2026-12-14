@@ -40,6 +40,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -74,35 +82,50 @@ internal fun StudioToolAction(
 }
 
 internal data class StudioProjectAction(
-    val symbol: StudioSymbol, val label: String, val enabled: Boolean, val startsGroup: Boolean = false,
+    val symbol: StudioSymbol,
+    val label: String,
+    val enabled: Boolean = true,
+    val selected: Boolean = false,
+    val startsGroup: Boolean = false,
     val run: () -> Unit,
 )
 
+/** An anchored menu on the desk, a reachable action sheet on the phone. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun StudioResourcesButton(actions: List<StudioProjectAction>, enabled: Boolean, beforeOpen: () -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        StudioIconButton(StudioSymbol.Plus, "添加资源", enabled = enabled, onClick = {
-            beforeOpen()
-            expanded = true
-        })
-        if (LocalConfiguration.current.screenWidthDp < 600) {
-            if (expanded && enabled) {
+internal fun StudioActionMenu(
+    actions: List<StudioProjectAction>,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    anchor: @Composable (open: () -> Unit) -> Unit,
+) {
+    var visible by remember { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val colors = MaterialTheme.colorScheme
+    Box(modifier) {
+        anchor {
+            focus.clearFocus()
+            keyboard?.hide()
+            visible = true
+        }
+        val screen = LocalConfiguration.current
+        if (screen.screenWidthDp < 600 || screen.screenHeightDp < 440) {
+            if (visible && enabled) {
                 val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 val scope = rememberCoroutineScope()
                 var closing by remember { mutableStateOf(false) }
-                ModalBottomSheet(onDismissRequest = { expanded = false }, sheetState = sheet,
-                    containerColor = MaterialTheme.colorScheme.surface) {
+                ModalBottomSheet(onDismissRequest = { visible = false }, sheetState = sheet,
+                    containerColor = colors.surface) {
                     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
                         .padding(start = 12.dp, end = 12.dp, bottom = 16.dp)) {
-                        ResourceActions(actions) { action ->
+                        StudioMenuItems(actions) { action ->
                             if (!closing) {
                                 closing = true
                                 scope.launch {
                                     try {
                                         sheet.hide()
-                                        expanded = false
+                                        visible = false
                                         action.run()
                                     } finally { closing = false }
                                 }
@@ -112,13 +135,13 @@ internal fun StudioResourcesButton(actions: List<StudioProjectAction>, enabled: 
                 }
             }
         } else DropdownMenu(
-            expanded && enabled, onDismissRequest = { expanded = false },
-            shape = MaterialTheme.shapes.large,
-            containerColor = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            expanded = visible && enabled, onDismissRequest = { visible = false },
+            modifier = Modifier.widthIn(min = 212.dp, max = 328.dp),
+            shape = MaterialTheme.shapes.large, containerColor = colors.surface,
+            border = BorderStroke(1.dp, colors.outlineVariant),
         ) {
-            ResourceActions(actions) { action ->
-                expanded = false
+            StudioMenuItems(actions) { action ->
+                visible = false
                 action.run()
             }
         }
@@ -126,15 +149,40 @@ internal fun StudioResourcesButton(actions: List<StudioProjectAction>, enabled: 
 }
 
 @Composable
-private fun ResourceActions(actions: List<StudioProjectAction>, choose: (StudioProjectAction) -> Unit) {
+private fun StudioMenuItems(actions: List<StudioProjectAction>, choose: (StudioProjectAction) -> Unit) {
+    val colors = MaterialTheme.colorScheme
     actions.forEachIndexed { index, action ->
-        if (index > 0 && action.startsGroup) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        if (index > 0 && action.startsGroup) HorizontalDivider(Modifier.padding(vertical = 5.dp), color = colors.outlineVariant)
         DropdownMenuItem(
-            text = { Text(action.label) },
-            leadingIcon = { StudioMark(action.symbol, Modifier.size(18.dp)) },
-            modifier = Modifier.padding(horizontal = 4.dp).clip(MaterialTheme.shapes.medium),
+            text = { Text(action.label, maxLines = 2, overflow = TextOverflow.MiddleEllipsis) },
+            leadingIcon = { StudioMark(action.symbol, Modifier.size(20.dp)) },
+            trailingIcon = if (action.selected) {
+                { StudioMark(StudioSymbol.Check, Modifier.size(18.dp), colors.primary) }
+            } else null,
+            modifier = Modifier.padding(horizontal = 4.dp).heightIn(min = 52.dp)
+                .clip(MaterialTheme.shapes.medium).semantics { if (action.selected) selected = true },
             enabled = action.enabled, onClick = { choose(action) },
         )
+    }
+}
+
+@Composable
+internal fun StudioTarget(
+    name: String, actions: List<StudioProjectAction>, enabled: Boolean, modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    StudioActionMenu(actions, enabled, modifier) { open ->
+        Row(Modifier.heightIn(min = 48.dp).clip(MaterialTheme.shapes.medium)
+            .clickable(enabled = enabled, role = Role.Button, onClick = open)
+            .semantics { contentDescription = "切换工作区，当前为$name" }
+            .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            StudioMark(StudioSymbol.Folder, Modifier.size(20.dp), colors.primary)
+            Text(name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium,
+                color = colors.onSurface, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            StudioMark(StudioSymbol.Down, Modifier.size(14.dp), colors.onSurfaceVariant)
+        }
     }
 }
 

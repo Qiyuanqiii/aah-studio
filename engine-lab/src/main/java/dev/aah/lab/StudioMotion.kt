@@ -86,15 +86,6 @@ internal fun <T> StudioSwitch(
     }
 }
 
-@Composable
-internal fun StudioDisclosure(expanded: Boolean, content: @Composable () -> Unit) {
-    AnimatedVisibility(
-        expanded,
-        enter = expandVertically(tween(210, easing = StudioEase), expandFrom = Alignment.Top) + fadeIn(tween(160)),
-        exit = shrinkVertically(tween(165), shrinkTowards = Alignment.Top) + fadeOut(tween(105)),
-    ) { content() }
-}
-
 /** Measure the actual labels so the moving selection also fits long dates and larger system fonts. */
 @Composable
 internal fun StudioChoices(labels: List<String>, selected: Int, choose: (Int) -> Unit) {

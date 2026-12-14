@@ -1,42 +1,23 @@
 package dev.aah.lab
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -47,14 +28,30 @@ internal fun StudioAgentPrompt(
 ) {
     val pending by controller.pending.collectAsState()
     val prompt = pending ?: return
-    val colors = MaterialTheme.colorScheme
     key(prompt.id) {
-        Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = colors.surfaceContainerHigh,
-            border = BorderStroke(1.dp, colors.outlineVariant)) {
+        Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerLow, shadowElevation = 6.dp) {
             when (prompt) {
                 is StudioAgentQuestion -> StudioQuestionPrompt(prompt, controller, onCancel)
                 is StudioAgentPlan -> StudioPlanPrompt(prompt, controller)
             }
+        }
+    }
+}
+
+@Composable
+private fun StudioPromptBody(content: @Composable () -> Unit, actions: @Composable () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+        // With a landscape keyboard, pinning the actions can consume the entire viewport.
+        val compact = maxHeight < 190.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val scroll = rememberScrollState()
+        Column(Modifier.fillMaxWidth().then(if (compact) Modifier.verticalScroll(scroll) else Modifier)
+            .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(if (compact) Modifier else Modifier.weight(1f, fill = false).verticalScroll(scroll),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                content()
+            }
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) { actions() }
         }
     }
 }
@@ -67,73 +64,73 @@ private fun StudioQuestionPrompt(
 ) {
     var choice by rememberSaveable { mutableStateOf<Int?>(null) }
     var freeAnswer by rememberSaveable { mutableStateOf("") }
+    var tooLong by rememberSaveable { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-
-    Column(Modifier.heightIn(max = 380.dp).padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("等待回答", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(question.question, style = MaterialTheme.typography.bodyLarge)
-            if (question.choices.isNotEmpty()) {
-                Column(Modifier.selectableGroup()) {
-                    question.choices.forEachIndexed { index, option ->
-                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .selectable(choice == index, role = Role.RadioButton, onClick = {
-                                focus.clearFocus()
-                                keyboard?.hide()
-                                choice = index
-                            }),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            RadioButton(selected = choice == index, onClick = null)
-                            Column(Modifier.weight(1f).padding(vertical = 5.dp)) {
-                                Text(option.label, style = MaterialTheme.typography.bodyMedium)
-                                option.description?.let {
-                                    Text(it, style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+    val validAnswer = studioAgentAnswerText(freeAnswer) != null
+    val invalid = tooLong || freeAnswer.isNotBlank() && !validAnswer
+    StudioPromptBody(content = {
+        Text(question.question, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+        if (question.choices.isNotEmpty()) {
+            Column(Modifier.selectableGroup()) {
+                question.choices.forEachIndexed { index, option ->
+                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .selectable(choice == index, role = Role.RadioButton, onClick = {
+                            focus.clearFocus()
+                            keyboard?.hide()
+                            choice = index
+                            tooLong = false
+                        }),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        RadioButton(selected = choice == index, onClick = null)
+                        Column(Modifier.weight(1f).padding(vertical = 5.dp)) {
+                            Text(option.label, style = MaterialTheme.typography.bodyLarge)
+                            option.description?.let {
+                                Text(it, style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
                 }
             }
-            OutlinedTextField(value = freeAnswer, onValueChange = { text ->
-                if (text.length <= STUDIO_AGENT_ANSWER_LIMIT) {
-                    freeAnswer = text
-                    choice = null
-                }
-            }, modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) choice = null }, maxLines = 4,
-                label = { Text(if (question.choices.isEmpty()) "回答" else "自定义回答") })
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-            if (onCancel != null) TextButton(onClick = onCancel) { Text("取消任务") }
-            Button(enabled = choice != null || studioAgentAnswerText(freeAnswer) != null, onClick = {
-                if (controller.answerQuestion(question.id, choice, freeAnswer)) {
-                    focus.clearFocus()
-                    keyboard?.hide()
-                }
-            }) { Text("提交回答") }
-        }
-    }
+        OutlinedTextField(
+            value = if (choice == null) freeAnswer else "",
+            onValueChange = { text ->
+                choice = null
+                tooLong = text.length > STUDIO_AGENT_ANSWER_LIMIT
+                if (!tooLong) freeAnswer = text
+            },
+            modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) choice = null },
+            shape = MaterialTheme.shapes.medium, maxLines = 4,
+            label = { Text(if (question.choices.isEmpty()) "回答" else "自定义回答") },
+            isError = choice == null && invalid,
+            supportingText = if (choice != null || !invalid) null else {
+                { Text(if (tooLong) "回答最多 ${STUDIO_AGENT_ANSWER_LIMIT} 个字符，请缩短后再输入。" else "请检查回答中的特殊字符。") }
+            },
+        )
+    }, actions = {
+        if (onCancel != null) TextButton(onClick = onCancel) { Text("取消任务") }
+        Button(enabled = choice != null || !tooLong && validAnswer, onClick = {
+            if (controller.answerQuestion(question.id, choice, freeAnswer)) {
+                focus.clearFocus()
+                keyboard?.hide()
+            }
+        }) { Text("提交回答") }
+    })
 }
 
 @Composable
 private fun StudioPlanPrompt(plan: StudioAgentPlan, controller: StudioAgentInteractionController) {
-    Column(Modifier.heightIn(max = 340.dp).padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    StudioPromptBody(content = {
         Text("审批计划", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(plan.summary, style = MaterialTheme.typography.bodyLarge)
-            StudioPlanSteps(plan.steps)
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-            TextButton(onClick = { controller.reviewPlan(plan.id, approved = false) }) { Text("拒绝计划") }
-            Button(onClick = { controller.reviewPlan(plan.id, approved = true) }) { Text("批准并继续") }
-        }
-    }
+        Text(plan.summary, style = MaterialTheme.typography.bodyLarge)
+        StudioPlanSteps(plan.steps)
+    }, actions = {
+        TextButton(onClick = { controller.reviewPlan(plan.id, approved = false) }) { Text("拒绝计划") }
+        Button(onClick = { controller.reviewPlan(plan.id, approved = true) }) { Text("批准并继续") }
+    })
 }
 
 @Composable
@@ -149,15 +146,13 @@ internal fun StudioAgentProgress(execution: StudioTaskExecution?, saved: StudioT
     }
     if (progress.goal == null && progress.todos.isEmpty() && plan == null && question == null) return
     val colors = MaterialTheme.colorScheme
-    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = colors.surfaceContainerLow,
-        border = BorderStroke(1.dp, colors.outlineVariant)) {
-        Column(Modifier.padding(horizontal = 13.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text("任务进度", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (progress.goal != null || progress.todos.isNotEmpty()) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("任务进度", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
                 if (progress.todos.isNotEmpty()) {
                     val completed = progress.todos.count { it.status == StudioAgentTodoStatus.COMPLETED }
-                    Text("$completed / ${progress.todos.size} 已完成", style = MaterialTheme.typography.labelMedium,
+                    Text("已完成 $completed / ${progress.todos.size}", style = MaterialTheme.typography.labelLarge,
                         color = colors.onSurfaceVariant)
                 }
             }
@@ -169,50 +164,48 @@ internal fun StudioAgentProgress(execution: StudioTaskExecution?, saved: StudioT
                     StudioAgentTodoStatus.COMPLETED -> "完成" to colors.onSurfaceVariant
                     StudioAgentTodoStatus.BLOCKED -> "受阻" to colors.error
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(todo.text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                    Text(status, color = tint, style = MaterialTheme.typography.labelMedium)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(todo.text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Text(status, color = tint, style = MaterialTheme.typography.labelLarge)
                 }
             }
-            plan?.let { StudioSavedPlan(it) }
-            if (question != null) {
-                HorizontalDivider(color = colors.outlineVariant)
-                Text(question.question, style = MaterialTheme.typography.bodySmall)
-                Text(question.answer?.text ?: "未回答", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-            }
+        }
+        plan?.let { StudioSavedPlan(it) }
+        if (question != null) {
+            Text(question.question, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+            Text(question.answer?.text ?: "未回答", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
         }
     }
 }
 
 @Composable
 private fun StudioSavedPlan(plan: StudioAgentPlan) {
-    var expanded by rememberSaveable(plan.id) { mutableStateOf(false) }
-    val colors = MaterialTheme.colorScheme
+    var showPlan by rememberSaveable(plan.id) { mutableStateOf(false) }
     val status = when (plan.review) {
         StudioAgentPlanReview.APPROVED -> "计划已批准"
         StudioAgentPlanReview.REJECTED -> "计划已拒绝"
-        StudioAgentPlanReview.PENDING -> "计划未获审批"
+        StudioAgentPlanReview.PENDING -> "计划未审批"
     }
-    HorizontalDivider(color = colors.outlineVariant)
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-        .clickable(role = Role.Button) { expanded = !expanded }
-        .semantics { stateDescription = if (expanded) "已展开" else "已折叠" },
-        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
-            Text(status, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-            Text(plan.summary, style = MaterialTheme.typography.bodySmall)
+    ToolRow(plan.summary, StudioSymbol.Layers, { showPlan = true }, supporting = status)
+    if (showPlan && LocalStudioActive.current) {
+        ToolDialogFrame(status, StudioSymbol.Layers, { showPlan = false }) {
+            SelectionContainer(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 640.dp).fillMaxWidth()) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text(plan.summary, style = MaterialTheme.typography.titleMedium)
+                    StudioPlanSteps(plan.steps)
+                }
+            }
         }
-        StudioMark(StudioSymbol.Down, Modifier.rotate(if (expanded) 180f else 0f), colors.onSurfaceVariant)
     }
-    if (expanded) StudioPlanSteps(plan.steps)
 }
 
 @Composable
 private fun StudioPlanSteps(steps: List<String>) {
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         steps.forEachIndexed { index, step ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Text("${index + 1}.", style = MaterialTheme.typography.bodyMedium)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("${index + 1}.", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                 Text(step, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
             }
         }

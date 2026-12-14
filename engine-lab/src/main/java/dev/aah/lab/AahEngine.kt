@@ -1,0 +1,84 @@
+package dev.aah.lab
+
+import java.io.IOException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+
+internal class AahEngine(private val request: suspend (JsonObject) -> JsonArray) : AgentEngine {
+    override suspend fun run(turn: AgentTurn): RunResult {
+        val context = currentCoroutineContext()
+        context.ensureActive()
+        val responses = AahResponses(turn)
+        var retries = 0
+        var continued = false
+        turn.log("AAH 回合已开始")
+        for (number in 1..turn.mode.modelRequests) {
+            context.ensureActive()
+            val output = try {
+                request(responses.request())
+            } catch (failure: AahRequestFailure) {
+                context.ensureActive()
+                if (number == turn.mode.modelRequests) return RunResult("failed", failure.message.orEmpty())
+                val temporary = turn.mode.androidProject && failure.status in 502..504 &&
+                    turn.allowTransportContinuation?.invoke() != false
+                if (temporary && retries < 2) {
+                    retries++
+                    turn.log("模型连接中断，正在重试（$retries/2）")
+                    delay(250L * retries)
+                    continue
+                }
+                val continuation = when {
+                    continued -> null
+                    temporary -> {
+                        turn.log("模型连接中断，正在原工程自动续作（1/1）")
+                        "Continue the original task after a temporary model connection failure."
+                    }
+                    failure.status == 422 && turn.prepareOutputContinuation?.invoke() == true -> {
+                        turn.log("模型单次输出达到上限，正在原会话分段续作")
+                        "Continue the original task after the model exceeded its single-response output limit. " +
+                            "The truncated response was discarded. Use smaller, complete tool calls."
+                    }
+                    else -> null
+                } ?: return RunResult("failed", failure.message.orEmpty())
+                continued = true
+                retries = 0
+                responses.addUserInput("$continuation Reuse completed results. Inspect current files before editing. " +
+                    "Do not repeat completed actions.")
+                delay(1500)
+                continue
+            }
+            context.ensureActive()
+            retries = 0
+            val batch = try {
+                responses.accept(output)
+            } catch (failure: IOException) {
+                return RunResult("failed", failure.message.orEmpty())
+            }
+            // Dispatch and repair may pause the task, deny approval or cancel it. Never retry them.
+            for (call in batch.calls) {
+                context.ensureActive()
+                responses.record(call, turn.dispatch(call.name, call.arguments))
+            }
+            val answer = batch.answer ?: continue
+            context.ensureActive()
+            val repair = turn.continueRepair?.invoke()
+            if (repair == null) {
+                turn.log("AAH 回合已完成")
+                return RunResult("completed", displayedAnswer(answer))
+            }
+            turn.log("根据本次检查结果继续任务")
+            responses.addUserInput(repair)
+        }
+        return RunResult("failed", "已达到本次任务的模型请求上限")
+    }
+
+    private fun displayedAnswer(answer: String): String {
+        val limit = 16 * 1024
+        if (answer.length <= limit) return answer
+        val marker = "\n[答复已截断]"
+        return answer.take(limit - marker.length).dropLastWhile(Character::isHighSurrogate) + marker
+    }
+}

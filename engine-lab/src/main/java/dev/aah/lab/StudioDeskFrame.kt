@@ -1,17 +1,10 @@
 package dev.aah.lab
 
-import android.os.Build
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,12 +26,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalDensity
@@ -47,7 +38,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -55,7 +45,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
 internal enum class DeskTab(val title: String, val symbol: StudioSymbol) {
-    SESSION("会话", StudioSymbol.Chat),
+    SESSION("对话", StudioSymbol.Chat),
     FILES("文件", StudioSymbol.Files),
     BUILD("构建", StudioSymbol.Build),
 }
@@ -64,7 +54,12 @@ internal enum class DeskTab(val title: String, val symbol: StudioSymbol) {
 internal fun StudioDeskFrame(
     projectName: String?,
     taskTitle: String,
-    sessionInProject: Boolean,
+    target: String,
+    targets: List<StudioProjectAction>,
+    panel: Pair<StudioPage, String>?,
+    overlays: @Composable (Pair<StudioPage, String>) -> Unit,
+    onHistory: (() -> Unit)?,
+    onReturn: () -> Unit,
     sessions: List<StudioTaskSummary>,
     selectedId: String?,
     onSelect: (String) -> Unit,
@@ -85,26 +80,29 @@ internal fun StudioDeskFrame(
     Surface(Modifier.fillMaxSize(), color = colors.surface) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val compact = maxHeight < 420.dp
+            val showHeader = tab != DeskTab.SESSION || maxHeight >= 260.dp ||
+                WindowInsets.ime.getBottom(LocalDensity.current) == 0
             val permanentSidebar = maxWidth >= 820.dp
-            val sidebarWidth = if (maxWidth < 940.dp) 188.dp else 228.dp
+            val sidebarWidth = if (maxWidth < 940.dp) 196.dp else 232.dp
             val inset = if (maxWidth < 940.dp) 16.dp else 24.dp
-            val drawer = rememberDrawerState(DrawerValue.Closed)
+            // The permanent rail has no drawer anchors. Do not carry its zero offset into a narrow window.
+            val drawer = key(permanentSidebar) { rememberDrawerState(DrawerValue.Closed) }
             val scope = rememberCoroutineScope()
             fun closeDrawer() {
                 if (!permanentSidebar) scope.launch { drawer.close() }
             }
-            LaunchedEffect(permanentSidebar) {
-                if (permanentSidebar) drawer.snapTo(DrawerValue.Closed)
-            }
             val sidebar: @Composable (Modifier) -> Unit = { modifier ->
                 DeskSidebar(
-                    projectName = name.takeIf { sessionInProject },
+                    panel = panel?.first,
+                    dismiss = if (permanentSidebar) null else ::closeDrawer,
+                    onHistory = onHistory?.let { history -> { closeDrawer(); history() } },
                     sessions = sessions, selectedId = selectedId,
                     onSelect = { closeDrawer(); onSelect(it) },
                     taskTitle = taskTitle,
-                    activeTask = !drafting && tab == DeskTab.SESSION,
+                    activeTask = !drafting && tab == DeskTab.SESSION && panel == null,
                     onTask = {
                         closeDrawer()
+                        onReturn()
                         if (drafting) onRestore() else onTab(DeskTab.SESSION)
                     },
                     onNew = { closeDrawer(); onNew() },
@@ -134,12 +132,17 @@ internal fun StudioDeskFrame(
                         sidebar(Modifier.width(sidebarWidth))
                         Spacer(Modifier.width(1.dp).fillMaxHeight().background(colors.outlineVariant))
                     }
-                    DeskMainPane(
-                        name.takeIf { sessionInProject || tab != DeskTab.SESSION }, tab, onTab, inset, compact,
-                        onOpenSidebar = if (permanentSidebar) null else { { scope.launch { drawer.open() } } },
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                        content = content,
-                    )
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        StudioWorkspaceLayer(panel, overlays, active = permanentSidebar || drawer.isClosed) {
+                            DeskMainPane(
+                                name, target, targets, canChangeProject, tab, onTab, inset, compact,
+                                showHeader = showHeader,
+                                onOpenSidebar = if (permanentSidebar) null else { { scope.launch { drawer.open() } } },
+                                modifier = Modifier.fillMaxSize(),
+                                content = content,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -148,7 +151,9 @@ internal fun StudioDeskFrame(
 
 @Composable
 private fun DeskSidebar(
-    projectName: String?,
+    panel: StudioPage?,
+    dismiss: (() -> Unit)?,
+    onHistory: (() -> Unit)?,
     taskTitle: String,
     activeTask: Boolean,
     sessions: List<StudioTaskSummary>,
@@ -165,86 +170,45 @@ private fun DeskSidebar(
     modifier: Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val scroll = rememberScrollState()
-    var expanded by rememberSaveable(projectName) { mutableStateOf(true) }
-    BoxWithConstraints(modifier.background(colors.surfaceContainerLow)) {
-        val railHeight = maxHeight
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(scroll).heightIn(min = railHeight)
-                .padding(horizontal = 12.dp, vertical = if (compact) 8.dp else 15.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 4.dp),
+    Column(modifier.background(colors.surfaceContainerLow)
+        .padding(horizontal = 12.dp, vertical = if (compact) 4.dp else 10.dp)) {
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+            Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                DeskBrandMark(32.dp)
-                Text("AAH Studio", style = MaterialTheme.typography.titleLarge,
+                verticalAlignment = Alignment.CenterVertically) {
+                DeskBrandMark(30.dp)
+                Text("AAH Studio", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (dismiss != null) StudioIconButton(StudioSymbol.Close, "关闭导航", onClick = dismiss)
             }
-            Spacer(Modifier.height(if (compact) 8.dp else 16.dp))
+            Spacer(Modifier.height(if (compact) 4.dp else 12.dp))
             DeskNewTask(canChangeProject, onNew)
-            Spacer(Modifier.height(if (compact) 12.dp else 26.dp))
-            Text(
-                if (projectName != null) "工程" else "最近会话", Modifier.padding(horizontal = 10.dp).semantics { heading() },
-                style = MaterialTheme.typography.labelMedium,
-                color = colors.onSurfaceVariant,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(Modifier.height(4.dp))
-            if (projectName != null) {
-                val hasTask = taskTitle.isNotBlank() || sessions.isNotEmpty()
-                val disclosure by animateFloatAsState(
-                    if (expanded) 0f else -90f, tween(150), label = "project disclosure",
-                )
-                val expand = if (hasTask) {
-                    Modifier.clickable(role = Role.Button) { expanded = !expanded }
-                        .semantics { stateDescription = if (expanded) "已展开" else "已折叠" }
-                } else Modifier
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
-                        .then(expand).padding(horizontal = 8.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier.size(30.dp).background(colors.primaryContainer, RoundedCornerShape(8.dp)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        StudioMark(StudioSymbol.FolderOpen, Modifier.size(18.dp), colors.onPrimaryContainer)
+            Spacer(Modifier.height(8.dp))
+            DeskSidebarAction(StudioSymbol.FolderOpen, "打开工程", onOpen, enabled = canChangeProject)
+            DeskSidebarAction(StudioSymbol.History, "任务", onTasks, active = panel == StudioPage.TASKS)
+            DeskSidebarAction(StudioSymbol.Layers, "作品", onLibrary, active = panel == StudioPage.LIBRARY)
+            DeskSidebarAction(StudioSymbol.Settings, "设置", onSettings)
+            if (taskTitle.isNotBlank() || sessions.isNotEmpty()) {
+                HorizontalDivider(Modifier.padding(vertical = 8.dp), color = colors.outlineVariant)
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("最近对话", Modifier.weight(1f).semantics { heading() },
+                        style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    if (onHistory != null) {
+                        StudioIconButton(StudioSymbol.History, "历史对话", enabled = canChangeProject, onClick = onHistory)
                     }
-                    Text(projectName, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (hasTask) {
-                        StudioMark(StudioSymbol.Down, Modifier.size(14.dp).rotate(disclosure), colors.onSurfaceVariant)
+                }
+                if (taskTitle.isNotBlank() && sessions.none { it.sessionId == selectedId }) {
+                    DeskSessionItem(taskTitle, activeTask, onClick = onTask)
+                }
+                sessions.forEach { session ->
+                    key(session.sessionId) {
+                        val current = selectedId == session.sessionId
+                        DeskSessionItem(session.task, activeTask && current, enabled = canChangeProject,
+                            onClick = { if (current) onTask() else onSelect(session.sessionId) })
                     }
                 }
             }
-            AnimatedVisibility(
-                visible = (sessions.isNotEmpty() || taskTitle.isNotBlank()) && (projectName == null || expanded),
-                enter = expandVertically(tween(165)) + fadeIn(tween(130)),
-                exit = shrinkVertically(tween(145)) + fadeOut(tween(95)),
-            ) {
-                Column {
-                    if (taskTitle.isNotBlank() && sessions.none { it.sessionId == selectedId }) {
-                        DeskSessionItem(taskTitle, activeTask, onTask, indent = projectName != null)
-                    }
-                    sessions.take(6).forEach { session ->
-                        key(session.sessionId) {
-                            DeskSessionItem(session.task, activeTask && selectedId == session.sessionId,
-                                onClick = { onSelect(session.sessionId) }, indent = projectName != null,
-                                enabled = canChangeProject)
-                        }
-                    }
-                }
-            }
-            DeskSidebarAction(StudioSymbol.History, "任务中心", onTasks)
-            DeskSidebarAction(StudioSymbol.Layers, "作品库", onLibrary)
-            DeskSidebarAction(StudioSymbol.FolderOpen, "打开工程", onOpen, canChangeProject)
-            Spacer(Modifier.weight(1f).heightIn(min = 12.dp))
-            HorizontalDivider(color = colors.outlineVariant)
-            DeskSidebarAction(StudioSymbol.Settings, "模型设置", onSettings)
-            DeskDevice()
         }
     }
 }
@@ -278,7 +242,7 @@ private fun DeskNewTask(enabled: Boolean, onClick: () -> Unit) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val background by animateColorAsState(
-        if (pressed) colors.primary else colors.onSurface,
+        if (pressed) colors.onPrimaryContainer else colors.primary,
         tween(120),
         label = "new task background",
     )
@@ -288,7 +252,7 @@ private fun DeskNewTask(enabled: Boolean, onClick: () -> Unit) {
         interactionSource = interactionSource,
         modifier = Modifier.fillMaxWidth(),
         color = background,
-        contentColor = if (enabled) colors.surface else colors.surface.copy(alpha = .6f),
+        contentColor = if (enabled) colors.onPrimary else colors.onPrimary.copy(alpha = .6f),
         shape = RoundedCornerShape(14.dp),
     ) {
         Row(
@@ -297,13 +261,13 @@ private fun DeskNewTask(enabled: Boolean, onClick: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             StudioMark(StudioSymbol.Edit, Modifier.size(19.dp))
-            Text("新会话", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Text("新对话", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
         }
     }
 }
 
 @Composable
-private fun DeskSessionItem(taskTitle: String, active: Boolean, onClick: () -> Unit, indent: Boolean, enabled: Boolean = true) {
+private fun DeskSessionItem(taskTitle: String, active: Boolean, onClick: () -> Unit, enabled: Boolean = true) {
     val colors = MaterialTheme.colorScheme
     val tint by animateColorAsState(
         if (active) colors.onPrimaryContainer else colors.onSurfaceVariant, tween(150), label = "session label",
@@ -312,73 +276,54 @@ private fun DeskSessionItem(taskTitle: String, active: Boolean, onClick: () -> U
         if (active) colors.primaryContainer else Color.Transparent, tween(150), label = "session selection",
     )
     Row(
-        Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = if (indent) 22.dp else 0.dp, bottom = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (indent) Spacer(Modifier.fillMaxHeight().width(1.dp).background(colors.outlineVariant))
-        Row(
-            Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp)).background(highlight)
-                .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-                .semantics { if (active) stateDescription = "当前会话" }
-                .padding(horizontal = 9.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            StudioMark(StudioSymbol.Chat, Modifier.size(17.dp), tint)
-            Text(taskTitle, color = tint, style = MaterialTheme.typography.bodySmall, maxLines = 2,
-                overflow = TextOverflow.Ellipsis, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
-        }
-    }
-}
-
-@Composable
-private fun DeskSidebarAction(symbol: StudioSymbol, title: String, onClick: () -> Unit, enabled: Boolean = true) {
-    val colors = MaterialTheme.colorScheme
-    val tint = if (enabled) colors.onSurfaceVariant else colors.onSurface.copy(alpha = 0.38f)
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.medium).background(highlight)
+            .selectable(active, enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        StudioMark(symbol, Modifier.size(18.dp), tint)
-        Text(title, style = MaterialTheme.typography.labelLarge, color = tint)
+        StudioMark(StudioSymbol.Chat, Modifier.size(17.dp), tint)
+        Text(taskTitle, color = tint, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
+            overflow = TextOverflow.Ellipsis, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
     }
 }
 
 @Composable
-private fun DeskDevice() {
+private fun DeskSidebarAction(
+    symbol: StudioSymbol, title: String, onClick: () -> Unit, enabled: Boolean = true, active: Boolean? = null,
+) {
     val colors = MaterialTheme.colorScheme
-    val model = Build.MODEL.trim().ifBlank { "Android 设备" }
-    val system = listOfNotNull(
-        Build.VERSION.RELEASE.takeIf { it.isNotBlank() }?.let { "Android $it" },
-        Build.SUPPORTED_ABIS.firstOrNull()?.takeIf { it.isNotBlank() },
-    ).joinToString(" · ")
+    val tint by animateColorAsState(when {
+        !enabled -> colors.onSurface.copy(alpha = .38f)
+        active == true -> colors.onPrimaryContainer
+        else -> colors.onSurface
+    }, tween(150), label = "sidebar text")
+    val fill by animateColorAsState(if (active == true) colors.primaryContainer else Color.Transparent,
+        tween(150), label = "sidebar selection")
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.medium).background(fill)
+            .then(if (active == null) Modifier.clickable(enabled, role = Role.Button, onClick = onClick)
+                else Modifier.selectable(active, enabled = enabled, role = Role.Tab, onClick = onClick))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        StudioMark(StudioSymbol.Device, Modifier.size(18.dp), colors.onSurfaceVariant)
-        Column {
-            Text(model, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (system.isNotEmpty()) {
-                Text(system, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
+        StudioMark(symbol, Modifier.size(20.dp), tint)
+        Text(title, style = MaterialTheme.typography.labelLarge, color = tint)
     }
 }
 
 @Composable
 private fun DeskMainPane(
     projectName: String?,
+    target: String,
+    targets: List<StudioProjectAction>,
+    enabled: Boolean,
     tab: DeskTab,
     onTab: (DeskTab) -> Unit,
     inset: Dp,
     compact: Boolean,
+    showHeader: Boolean,
     onOpenSidebar: (() -> Unit)?,
     modifier: Modifier,
     content: @Composable (DeskTab) -> Unit,
@@ -388,56 +333,43 @@ private fun DeskMainPane(
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(
-            Modifier.widthIn(max = 1340.dp).fillMaxWidth()
-                .padding(start = if (onOpenSidebar == null) inset else 4.dp, end = inset),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (onOpenSidebar != null) {
-                IconButton(onClick = onOpenSidebar) {
-                    StudioMark(StudioSymbol.Menu, description = "打开工程导航")
-                }
-            }
+        if (showHeader) {
             Row(
-                Modifier.weight(1f, fill = false).widthIn(max = 226.dp),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                Modifier.widthIn(max = 1340.dp).fillMaxWidth()
+                    .padding(start = if (onOpenSidebar == null) inset else 4.dp, end = inset),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                StudioMark(
-                    if (projectName == null) StudioSymbol.Workspace else StudioSymbol.Folder,
-                    Modifier.size(18.dp),
-                    colors.primary,
-                )
-                Text(
-                    projectName ?: "工作区", style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant,
-                )
+                if (onOpenSidebar != null) {
+                    IconButton(onClick = onOpenSidebar) {
+                        StudioMark(StudioSymbol.Menu, description = "打开导航")
+                    }
+                }
+                if (tab == DeskTab.SESSION) {
+                    StudioTarget(target, targets, enabled, Modifier.weight(1f))
+                } else {
+                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        if (projectName != null) {
+                            StudioMark(StudioSymbol.Folder, Modifier.size(19.dp), colors.primary)
+                            Text(projectName, style = MaterialTheme.typography.titleMedium, maxLines = 1,
+                                overflow = TextOverflow.MiddleEllipsis)
+                        }
+                    }
+                }
+                DeskTabs(tab) { next ->
+                    focus.clearFocus()
+                    keyboard?.hide()
+                    onTab(next)
+                }
             }
-            DeskTabs(tab) { next ->
-                focus.clearFocus()
-                keyboard?.hide()
-                onTab(next)
-            }
+            HorizontalDivider(color = colors.outlineVariant)
         }
-        HorizontalDivider(color = colors.outlineVariant)
         StudioSwitch(tab, "workspace pane",
             Modifier.widthIn(max = 1340.dp).fillMaxWidth().weight(1f).padding(horizontal = inset),
             order = { it.ordinal }) { displayedTab ->
             Column(Modifier.fillMaxSize()) {
-                val heading = when (displayedTab) {
-                    DeskTab.SESSION -> null
-                    DeskTab.FILES -> "工程文件"
-                    DeskTab.BUILD -> "本机构建"
-                }
-                if (heading == null) Spacer(Modifier.height(if (compact) 7.dp else 16.dp))
-                else Text(
-                    heading,
-                    Modifier.padding(top = if (compact) 9.dp else 22.dp, bottom = if (compact) 4.dp else 10.dp)
-                        .semantics { heading() },
-                    style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                )
+                Spacer(Modifier.height(if (compact) 4.dp else 12.dp))
                 Box(Modifier.fillMaxWidth().weight(1f), propagateMinConstraints = true) {
                     tabState.SaveableStateProvider(displayedTab.name) { content(displayedTab) }
                 }

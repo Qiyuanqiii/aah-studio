@@ -1,23 +1,41 @@
 # 原生安卓编程助手架构
 
+![AAH 与 Codex 的调度、模型连接和工具执行路径](preview/dual-engine.svg)
+
+[双引擎开发规格与实测](AAH_ENGINE_SPEC.md)记录了路线选择、源码依据和逐项验收方法。[平板对照](TABLET_ENGINE_ACCEPTANCE.md)在 `androidTest` 中复用 `EngineSession`、模型转发、SAF 工程工具、JUnit 和签名链路。主机用 ADB 启动测试、采样及核对回执，模型凭据留在设备。测试快照独立于作品库与用户的任务队列，模型终态、产物、安装和 UI 验收分别判定。
+
+## Kotlin 工程回合
+
+[首轮规格](AAH_PROJECT_TURN_SPEC.md)适用于开放工具的 `PROJECT` 和 `NEW_PROJECT`。每次请求按顺序放入开发者规则、原始历史与本轮输入、已完成的调用和结果，最后放入一份当前进度。`AahProjectInstructions` 根据实际工具集生成规则，文件写入提示与执行器使用同一大小限制。项目 AGENTS.md 仍作为引用数据随用户请求传递。进度只包含计数与已知状态，下一次请求重新生成，不写入会话或检查点。
+
+`ProjectProgress` 只消费本轮调度后返回的回执。成功构建之后的写入尝试会令该构建过期，失败的写入可能部分生效。委派任务执行后须重新核查工程。模型可以一次提出独立调用，宿主仍整批校验并逐项审批、串行执行。拒绝、暂停或取消直接中断派发。
+
+`StudioRunner` 提供包含子任务消耗的共享剩余额度。`EngineSession` 将它与模型连接剩余额度、模式上限取最小值。提示包含本次准备发起的请求，无法为并发任务预留额度。`CodexProvider` 仍在发起调用前检查并扣减实际预算。最后一次请求鼓励如实总结，进度提示没有授权、计费或判定任务成功的权限。
+
+工程可编辑时，指引建议新界面使用窗口实时边衬，避免已经处理过边衬的容器重复留白。当工程同时开放列目录和读取工具时，未知路径须等清单返回再读。明确的首步、已知路径的独立批量读取和只读工具集保持原有行为。以上指引影响模型选择。准确路径、授权和执行结果仍由宿主独立校验。
+
+## 组件职责
+
 | 组件 | 在哪里运行 | 职责 |
 | --- | --- | --- |
 | `:app` / `CodingActivity` | Android 应用进程 | 使用一个 APK 提供任务输入、工程编辑、模型设置、取消与回显。 |
-| `EngineSession` | Android 应用进程 | 从 `nativeLibraryDir` 启动 Codex，以标准输入输出交换 JSON-RPC，绑定线程和回合，注册本轮可用工具并核对参数及重复调用。 |
+| `EngineSession` / `AgentTurn` | Android 应用进程 | 按模式和授权范围生成工具、规则与本轮输入。根据任务固定的 `AgentEngineKind` 分派，统一执行工具和交回操作记录。 |
+| `AahEngine` / `AahResponses` | Kotlin 协程 | 直接调用宿主模型连接。保留配对的工具回执，先校验整批调用，再串行执行。独立控制重试、修复和结束。 |
+| Codex 适配器 | Android 应用进程 | 从 `nativeLibraryDir` 启动 Codex，以标准输入输出交换 JSON-RPC，绑定线程和回合，注册本轮可用工具并核对参数及重复调用。 |
 | 上游 Codex 0.172.0 | 同应用 UID 下的原生 Rust 子进程 | 负责模型对话、工具选择、工具回执与后续推理。工作目录与源码目录分离，项目通过应用工具读写。 |
-| `ModelVault` / `CodexProvider` | Android 应用进程 | 用 Android Keystore 保护凭据。只向临时回环 HTTP 接口交付一次性令牌，由 Kotlin 校验工具名单再通过 HTTPS 访问用户指定的 Responses 服务。 |
+| `ModelVault` / `CodexProvider` | Android 应用进程 | Android Keystore 保护凭据。两路都先筛选工具，再由宿主通过 HTTPS 访问指定的 Responses 服务。只有 Codex 使用随机端口的回环中继和临时令牌。 |
 | `CodingWorkspace` / `:lab-compiler` | Android 设备 | 原子保存 Kotlin 和 Java 源码。按 main、test 的顺序编译源码快照，用 ECJ 处理 Java，D8 将类文件转为 DEX，将诊断及 JUnit 结果送还引擎。 |
 | `:kotlin-host` | 同应用 UID 的本地编译子进程 | 从 APK 安装目录启动 NDK 构建的程序，经 JNI 加载应用私有目录中的 OpenJDK 17，只调用随 APK 分发的 Kotlin/JVM 2.3.21 编译器。 |
 | `GradleWorkerClient` / `:gradle-worker` | 主应用和另一个 Android 应用 UID | 对带 Wrapper 的已有工程，主应用核对构建器签名，并通过临时只读 URI 交付工程快照。用户确认后，构建器按工程声明运行随包的 Gradle，返回日志、JUnit 汇总和 APK。主应用核验 APK 签名并保存产物。 |
 | `GradleJobs` / `ProjectGradleTools` | Gradle 构建器与主应用 | 用作业 ID 关联任务发现、选定的 Gradle 任务或定向测试。构建器持久保存状态、JUnit 汇总及分页日志。同签名的 AAH 按当前工程会话保存的 ID 查阅或停止作业。 |
-| `StudioTaskStore` / `StudioConversationMemory` | 主应用私有目录 | 按工程、端点及模型保存近期问答、旧问答摘录、累积摘要、只读回执和作业引用。下一次任务通过同一配置的模型整理待处理摘录，成功后原子保存。新的 Codex 线程加载当前范围内的上下文。 |
+| `StudioTaskStore` / `StudioConversationMemory` | 主应用私有目录 | 按工程、端点及模型保存近期问答、旧问答摘录、累积摘要、只读回执和作业引用。下一次任务通过同一配置的模型整理待处理摘录，成功后原子保存。新任务在相同范围内复用历史。Codex 通过 `thread/inject_items` 注入，AAH 直接填入 Responses 的 `input`。 |
 | `StudioQueue` / `StudioTaskService` / `StudioRunner` | 主应用，应用私有目录 | 任务持有执行权、进程和预算，服务串行调度主任务，Activity 提供前台交互。 |
 | `StudioLibrary` / `ProjectVersions` | 主应用，应用私有目录 | 提交不可变的交付文件及源码快照。版本保留对应构建、验收、安装和截图证据。 |
-| `StudioDevelopment` | 主应用 | 记录模型声明的目标，判断工具返回的结果，按诊断和预算控制同线程续作。 |
+| `StudioDevelopment` | 主应用 | 记录模型声明的目标，判断工具返回的结果，按诊断和预算控制同一会话内的续作。 |
 | `StudioAgentInteractionController` | Android 应用进程 | 将模型提问和计划审阅变成会话中的用户操作。用户决定写入当前回合后再让模型继续，待办和交付记录随会话保存。 |
 | `ProjectReleaseTools` | 主应用及系统安装器 | 复用当前工程的签名产物，等待 Android 安装确认并回读 APK 哈希。界面验收沿用目标窗口和节点检查，交付记录保存真实测试及验收回执。 |
 | `StudioExtensionTools` | Android 应用进程 | 用用户配置连接 DeepSeek Search/Fetch 和 HTTPS MCP，提供项目本地技能读取。远程工具的参数和结果受大小及模式检查。 |
-| `StudioWorkflowTools` / `ProjectToolCoordinator` | 主应用与 WebView JavaScript Sandbox | 有界 JavaScript 脚本与独立的 Codex 子回合共用主任务的工程工具校验与逐次审批。最多两个子回合同时推理，共用工程操作队列。整文件写入要求调用方重新读取本轮内由其他任务更新的文件。 |
+| `StudioWorkflowTools` / `ProjectToolCoordinator` | 主应用与 WebView JavaScript Sandbox | 有界 JavaScript 脚本与沿用主任务引擎的独立子回合共用主任务的工程工具校验与逐次审批。最多两个子回合同时推理，共用工程操作队列。整文件写入要求调用方重新读取本轮内由其他任务更新的文件。 |
 | `ProjectChangeJournal` | 主应用私有目录 | 按工程及任务记录助手写入前后的内容。中断后继续沿用同一任务 ID，已结束任务的手动重试另建关联记录。撤销先检查整组文件，再恢复原内容，记录已完成的步骤以支持中断后继续。 |
 | `ProjectGitStatus` | Android 应用进程 | 用 JGit 打开必要 Git 元数据的临时副本，通过 SAF 比较实际工作文件、暂存区和 HEAD，并读取差异及提交历史。 |
 | `ProjectRepositoryContext` / `ProjectTextReader` | Android 应用进程 | 限定可读路径，从 SAF 流式读取 UTF-8。编程助手和文件浏览器用行、列续读，跨文件搜索用带有文件位置的游标续页。 |
@@ -43,21 +61,33 @@ Gradle 作业提交前，AAH 在会话中记录作业 ID。伴随构建器确认
 
 首次编译 Kotlin 时，宿主从已签名 APK 中解包编译器和 JRE 到私有代码缓存，校验 SHA-256 后原子切换到该版本。JVM 动态库位于 `jre/lib/server/libjvm.so`，启动模块位于同一棵目录树的 `jre/lib/modules`。仅 Java 的工程直接使用 ECJ。
 
-每个云端任务单独启动原生进程、临时回环服务和引擎会话，保留用户项目文件与最近一次任务日志。用户重启后可以重新检查和测试之前保存的文件。会话的单轮任务最多进行 24 次云端请求和 48 次工具调用，可持续 12 分钟。超时、拒绝与取消会反馈至界面。旧生活事务代码位于 `legacy/life-prototype`，不在 Gradle 构建图内。
+每个模型任务创建独立的引擎会话。主任务、并行子任务、会话摘要和经授权的图像观察均使用该任务的引擎。选择 AAH 时不启动 Codex 或回环服务。手动构建、手动测试可独立运行。用户重启后可以重新检查和测试之前保存的文件。编程、工程和设备模式单轮最多 24 次模型请求、48 次工具调用和 12 分钟，其他模式最多 10 次请求、16 次工具调用和 4 分钟。超时、拒绝与取消会反馈至界面。旧生活事务代码位于 `legacy/life-prototype`，不在 Gradle 构建图内。
+
+模型请求使用一次性 POST 请求体，关闭 OkHttp 的隐式重试。服务器声明 `Keep-Alive: timeout` 时，宿主在下一次请求前检查保活期限，预留一秒传输时间，超期只回收空闲连接。这样手动审批和长时间编译结束后可以新建连接。未声明有效期限的连接仍由 OkHttp 管理。测试参考了 [OkHttp 4.12 的连接池实现](https://github.com/square/okhttp/blob/parent-4.12.0/okhttp/src/main/kotlin/okhttp3/ConnectionPool.kt#L27-L53)和 [llama.cpp b13171 所用 HTTP 服务的默认保活时间](https://github.com/ggml-org/llama.cpp/blob/b13171/vendor/cpp-httplib/httplib.h#L32-L34)。
 
 模型设置与 API Key 一起加密保存。DeepSeek 官方端点的默认请求参数为 `reasoning.effort=high` 和 `max_output_tokens=256000`。沿用旧版默认参数的配置在加载时采用新默认值，手动保存的设置优先。中继按任务开始时的设置发送这两个字段，跟随模型时省略对应字段。
 
-Android 工程使用 Codex 的 `request_max_retries = 2`。中继逐帧校验响应并写入匿名临时文件，收到完成事件后再交给引擎。连接中断及上游 502、503、504 可重试。若回合因此失败且仍有请求预算，AAH 在原线程上再调用一次 `turn/start`。两个回合共享授权目录、工具调用回执和整项任务的预算。原生进程退出时临时线程结束。
+两个引擎都通过 `readResponsesEvents` 校验 SSE 的工具、大小、终态与用量。Codex 路径先写入匿名临时文件，确认完成后交给 Rust。AAH 路径只将完整终态的 `output` 交给 Kotlin，取消时同时中止 OkHttp 请求。工具参数和调用标识由各自协议校验，执行时统一经过 `ToolExecutor` 的模式与参数检查、宿主审批和操作记录。用户拒绝或任务暂停时停止，不能隐式切换引擎。
 
-上游返回 `response.incomplete` 且原因为 `max_output_tokens` 时，中继保留截断原因并丢弃该响应中的所有输出项。引擎在同一条线程上续作一次，沿用本轮模型设置，保留之前完整响应里的工具结果。内容过滤和其他响应校验失败按原原因终止。
+Android 工程遇到临时断线和上游 502、503、504 时，在剩余预算内可重试两次。Codex 由 `request_max_retries = 2` 控制，AAH 在协程里重发尚未得到完整响应的模型请求。自动续作最多一次。Codex 在原线程调用 `turn/start`，AAH 在内存历史上追加续作请求。已完成的工具结果、审批与总预算继续生效。进程退出后按任务检查点和操作回读恢复，不持久化模型隐藏推理。
 
-引擎协议见 [Codex App Server](https://developers.openai.com/codex/app-server)，Android 二进制构建来源见 [Termux Codex 配方](https://github.com/termux/termux-packages/blob/master/packages/codex/build.sh)。默认端点和模型依据 [DeepSeek 的 Codex 配置](https://api-docs.deepseek.com/quick_start/agent_integrations/codex/) 和 [模型表](https://api-docs.deepseek.com/quick_start/pricing/)。
+上游返回 `response.incomplete` 且原因为 `max_output_tokens` 时，中继保留截断原因并丢弃该响应中的所有输出项。引擎在同一会话内最多续作一次，沿用本轮模型设置，保留之前完整响应里的工具结果。内容过滤和其他响应校验失败按原原因终止。
+
+Codex 适配器协议见 [Codex App Server](https://developers.openai.com/codex/app-server)，Android 二进制构建来源见 [Termux Codex 配方](https://github.com/termux/termux-packages/blob/master/packages/codex/build.sh)。默认端点和模型依据 [DeepSeek 的 Codex 配置](https://api-docs.deepseek.com/quick_start/agent_integrations/codex/) 和 [模型表](https://api-docs.deepseek.com/quick_start/pricing/)。
+
+## 界面与对话边界
+
+[交互规格](STUDIO_INTERACTION_SPEC.md)覆盖手机、分屏和大窗口。Compose 根节点由 `CodingActivity` 持有输入、附件引用、当前对话、任务详情和作品版本 ID。手机工程页映射到平板的文件或构建标签，跨窗口尺寸保留返回位置与所选版本。手机的 `StudioDestinations` 把「任务」「作品」与「对话」「工程」并列，键盘显示时收回底栏。平板从 600 dp 开始使用文件和构建标签页，内容区域达到 820 dp 时常驻侧栏。由常驻侧栏转回抽屉时重新建立关闭位置，避免沿用零宽度的滑动锚点。
+
+`StudioWorkspaceLayer` 让详情覆盖工作区，侧栏与底栏仍可切换。底层保留滚动状态，完全被遮挡后不再绘制或接收交互。页面转场只允许目标页响应点击、返回和辅助功能。提问及计划审阅使用独立窗口，避免被设置或文件窗口遮挡。敏感工具仍走原审批链。对话进度只接受同一 `changeId` 的执行，Gradle 作业还要匹配当前工程范围。后台任务仍在执行时，模型、审批和联网配置保持只读，新任务引擎独立保存。任务详情只在尚未结束时展示当前步骤。已完成、未完成和已取消的任务保留结束原因及执行日志，避免把旧的审批问题显示为仍待处理。对话和任务详情共用本地 JUnit 结果摘要。可识别的失败显示总数和首个失败用例，原始诊断在日志中保留。只在显示时合并末尾完全相同的本地报错，持久化记录保持原样。重试后统计本次执行的结果。
+
+`nextStudioTurn` 只从当前显示的同范围对话构造后续回合。空白页、构建回执、编译测试以及未结束的任务不向新请求注入历史。文件保存先核对打开时的原文，成功后只更新本次已写入的文本基准，保留光标和写入期间用户继续输入的内容。通过旧任务回到对话时，按范围和对话 ID 找到最新回合，先核验模型和服务地址，再切换工程。已提交任务保留原引擎。工程快照恢复预检与最终文件写入共用 `restoreRemovals`，目标缺少当前文件时改用副本，写入前仍重新校验外部修改和授权。
 
 ## Studio 主任务与恢复
 
-`StudioTaskRecord.changeId` 标识一次任务，`sessionId` 串起会话。原有私有 JSON 会话存储保留旧字段，新增可选的 `StudioRun`。替换回合或移出最近列表前，先写入 `task-history/`。启动后读取记录，经过同一把存储锁检查排队状态并领取任务。每次领取增加尝试号，通知操作同时校验任务和尝试号。任务绑定原 SAF URI、工作区中新建的子目录、模型、端点和审批上限。切换侧栏不重定向正在执行的工具。
+`StudioTaskRecord.changeId` 标识一次任务，`sessionId` 串起会话。原有私有 JSON 会话存储保留旧字段，新增可选的 `StudioRun`。替换回合或移出最近列表前，先写入 `task-history/`。启动后读取记录，经过同一把存储锁检查排队状态并领取任务。每次领取增加尝试号，通知操作同时校验任务和尝试号。任务绑定原 SAF URI、工作区中新建的子目录、模型、端点、引擎和审批上限。引擎偏好只用于新任务，旧记录未保存引擎时按 Codex 恢复，未知值拒绝执行。切换侧栏不重定向正在执行的工具。
 
-用户从可见页面提交推理或文件处理任务。主应用用 [dataSync 前台服务](https://developer.android.com/develop/background-work/services/fgs/service-types)承载云端数据传输及本地文件处理，应用内推理仍经 [Codex app-server](https://developers.openai.com/codex/app-server) 和本地中继。服务按 [后台启动限制](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start)从前台启动，拒绝或[系统超时](https://developer.android.com/develop/background-work/services/fgs/timeout)时记录阻塞原因并停止。前台服务通知只提供返回、暂停与取消。[通知权限](https://developer.android.com/develop/ui/compose/notifications/notification-permission)被拒后仍可在任务中心操作。主任务直接由服务执行，未增加依赖 [JobScheduler 配额](https://developer.android.com/develop/background-work/background-tasks/persistent/how-to/long-running)的长期 Worker。
+用户从可见页面提交推理或文件处理任务。主应用用 [dataSync 前台服务](https://developer.android.com/develop/background-work/services/fgs/service-types)承载云端数据传输及本地文件处理，模型请求由所选引擎经统一宿主连接发出。服务按 [后台启动限制](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start)从前台启动，拒绝或[系统超时](https://developer.android.com/develop/background-work/services/fgs/timeout)时记录阻塞原因并停止。前台服务通知只提供返回、暂停与取消。[通知权限](https://developer.android.com/develop/ui/compose/notifications/notification-permission)被拒后仍可在任务中心操作。主任务直接由服务执行，未增加依赖 [JobScheduler 配额](https://developer.android.com/develop/background-work/background-tasks/persistent/how-to/long-running)的长期 Worker。
 
 模型请求、有效执行时长、修复轮次随尝试保留。运行计时采用单调时钟，排队和任务处于等待审批状态的时间不计入有效时长。并行子回合和摘要也占用模型请求预算。原有单回合上限独立生效。通知和模型不持有批准权。申请失焦或超时会释放旧请求。恢复时再次校验授权、文件与安装状态，带附件的任务在进程退出后需要重新选择。
 
@@ -69,4 +99,4 @@ Android 工程使用 Codex 的 `request_max_retries = 2`。中继逐帧校验响
 
 `library/<版本 ID>/` 下的产物、源码和 `version.json` 先在同一私有目录内暂存，校验 SHA-256 后原子移动。版本按原 URI 分组，引用任务、会话和前一版。旧引用只迁移能解析且归属吻合的 APK，源码、测试和安装历史留空。APK 失效与删除归档分别处理。导出用系统文档选择器，可读时复核摘要。分享经 [FileProvider 临时只读 URI](https://developer.android.com/training/secure-file-sharing/share-file) 交付所选文件。就地恢复先核对冲突、保存当前备份，再通过变更日志写回。需要删除文件或快照不完整时不执行破坏性回退。
 
-`plan_development` 提交目标、验收条件和计划，工具审批仍独立执行。构建、测试或界面失败时，将实际诊断作为不可信数据送回原线程。相同输入上的同一错误再次出现即暂停。安装工具只接受当前任务已归档的构建，系统确认后校验包名、签名和完整 APK 摘要。新构建清空前版的通过标记。目标窗口、焦点、唯一匹配、快照新鲜度和文字变化按步检查。Android 14 起，明确批准后可以 [takeScreenshotOfWindow](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService#takeScreenshotOfWindow(int,%20java.util.concurrent.Executor,%20android.accessibilityservice.AccessibilityService.TakeScreenshotCallback)) 取本次窗口。视觉输入限已识别的模型和端点，外发再单独请求许可。没有图像能力时只记录节点与本地截图。用户手选截图仅用于展示。
+`plan_development` 提交目标、验收条件和计划，工具审批仍独立执行。构建、测试或界面失败时，将实际诊断作为不可信数据送回原会话。相同输入上的同一错误再次出现即暂停。安装工具只接受当前任务已归档的构建，系统确认后校验包名、签名和完整 APK 摘要。新构建清空前版的通过标记。目标窗口、焦点、唯一匹配、快照新鲜度和文字变化按步检查。Android 14 起，明确批准后可以 [takeScreenshotOfWindow](https://developer.android.com/reference/android/accessibilityservice/AccessibilityService#takeScreenshotOfWindow(int,%20java.util.concurrent.Executor,%20android.accessibilityservice.AccessibilityService.TakeScreenshotCallback)) 取本次窗口。视觉输入限已识别的模型和端点，外发再单独请求许可。没有图像能力时只记录节点与本地截图。用户手选截图仅用于展示。

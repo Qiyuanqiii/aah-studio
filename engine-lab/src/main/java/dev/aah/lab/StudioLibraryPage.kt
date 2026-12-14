@@ -1,6 +1,5 @@
 package dev.aah.lab
 
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -13,6 +12,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -20,25 +20,31 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import java.util.UUID
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.*
 
 @Composable
-internal fun StudioLibraryPage(queue: StudioQueue, initial: String, close: () -> Unit,
-    onProject: (StudioTaskRecord?) -> Unit, onTask: (String) -> Unit) {
+internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -> Unit,
+    onProject: (StudioTaskRecord?) -> Unit, onTask: (String) -> Unit, selectVersion: (String) -> Unit,
+    startWork: () -> Unit) {
     val library = queue.library
     val app = LocalContext.current
+    val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
     val records by queue.records.collectAsState()
-    var versions by remember { mutableStateOf<List<StudioVersion>>(emptyList()) }
-    var selected by rememberSaveable { mutableStateOf(initial) }
+    var versions by remember { mutableStateOf<List<StudioVersion>?>(null) }
+    var loadError by remember { mutableStateOf("") }
     var revision by remember { mutableIntStateOf(0) }
     var search by rememberSaveable { mutableStateOf("") }
+    var storage by rememberSaveable { mutableStateOf(false) }
+    val scroll = rememberLazyListState()
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
@@ -54,100 +60,175 @@ internal fun StudioLibraryPage(queue: StudioQueue, initial: String, close: () ->
         }
     }
     LaunchedEffect(revision, records.firstOrNull()?.phase, records.firstOrNull()?.run?.evidence) {
+        loadError = ""
         try { versions = withContext(Dispatchers.IO) { library.list() } }
-        catch (e: Exception) { snackbar.showSnackbar("无法加载作品库 · ${e.message}") }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { loadError = "无法加载作品库，${e.message ?: "请重试"}" }
     }
-    val version = versions.find { it.id == selected } ?: versions.find { selected.isNotEmpty() && it.change == selected }
-    val works = versions.groupBy { it.project }
-    fun back() { if (selected.isEmpty()) close() else selected = "" }
-
-    StudioPageFrame("作品库", ::back, actions = {
-        Text(Formatter.formatFileSize(app, versions.sumOf { it.size }), color = colors.onSurfaceVariant,
-            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(end = 12.dp))
-    }) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val wide = maxWidth >= 760.dp
-            val filtered = works.values.filter { group -> group.any {
-                it.name.contains(search, true) || it.packageName.contains(search, true) ||
-                    it.files.keys.any { path -> path.contains(search, true) }
-            } }
-            val scroll = rememberLazyListState()
-            val current = version ?: filtered.firstOrNull()?.firstOrNull()?.takeIf { wide }
-            StudioListDetail(wide, 328.dp, current, "work detail", keyOf = { it.project }, list = {
+    val entries = versions.orEmpty()
+    val works = remember(entries) { entries.groupBy { it.project } }
+    val candidates = remember(works) {
+        // A newer source-only backup stays in history without hiding a deliverable.
+        works.values.map { history -> history.filter { it.files.isNotEmpty() }.ifEmpty { history } }
+    }
+    val filtered = remember(candidates, search) {
+        val query = search.trim()
+        candidates.mapNotNull { history ->
+            history.firstOrNull { query.isEmpty() || it.name.contains(query, true) || it.packageName.contains(query, true) ||
+                it.files.keys.any { path -> path.contains(query, true) } }
+        }.sortedByDescending { it.date }
+    }
+    val version = entries.find { it.id == selected } ?: entries.find { selected.isNotEmpty() && it.change == selected }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth >= 744.dp && entries.isNotEmpty()
+        val detail = !wide && version != null
+        val current = version ?: filtered.firstOrNull()?.takeIf { wide && selected.isEmpty() }
+        StudioPageFrame(if (detail) "作品详情" else StudioPage.LIBRARY.title, { if (detail) selectVersion("") else close() }, detail = detail, actions = {
+            if (entries.isNotEmpty()) TextButton(onClick = { focus.clearFocus(); storage = true }, enabled = !busy) {
+                Text(if (detail) "存储" else "存储空间")
+            }
+        }) {
+            Box(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize()) {
-                    OutlinedTextField(search, { search = it; selected = "" }, placeholder = { Text("搜索作品或文件") },
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp), singleLine = true,
-                        shape = MaterialTheme.shapes.large)
-                    if (filtered.isEmpty()) Text(if (search.isEmpty()) "完成构建或交付后，版本会保存在这里。" else "没有匹配的作品",
-                        color = colors.onSurfaceVariant, modifier = Modifier.padding(14.dp))
-                    LazyColumn(state = scroll) {
-                        items(filtered, key = { it.first().project }) { history ->
-                            val newest = history.first()
-                            val focused = current?.project == newest.project
-                            val highlight by animateColorAsState(if (focused) colors.primaryContainer else colors.surface,
-                                tween(155), label = "selected project")
-                            Surface(selected = focused, onClick = { selected = newest.id },
-                                shape = MaterialTheme.shapes.large, color = highlight) {
-                                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    StudioMark(if (newest.apkPath == null) StudioSymbol.File else StudioSymbol.Package, tint = colors.primary)
-                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                        Text(newest.name, maxLines = 2, fontWeight = FontWeight.SemiBold, overflow = TextOverflow.Ellipsis)
-                                        Text("${history.size} 个版本 · ${studioTime(newest.date)}", style = MaterialTheme.typography.bodySmall)
+                    if (loadError.isNotBlank()) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(loadError, Modifier.weight(1f), maxLines = 3, overflow = TextOverflow.Ellipsis, color = colors.error)
+                            TextButton(onClick = { revision++ }) { Text("重试") }
+                        }
+                    }
+                    if (versions != null && entries.isEmpty() && loadError.isEmpty()) {
+                        if (selected.isEmpty()) {
+                            StudioEmptyState(StudioSymbol.Package, "暂无作品",
+                                if (queue.project.uri == null) "新建工程" else "前往构建", startWork)
+                        } else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("未找到原版本", color = colors.onSurfaceVariant)
+                        }
+                    } else if (entries.isNotEmpty()) {
+                        StudioListDetail(wide, 304.dp, current, "work detail", keyOf = { it.project }, list = {
+                            Column(Modifier.fillMaxSize()) {
+                                OutlinedTextField(search, {
+                                    search = it
+                                    selectVersion("")
+                                    scroll.requestScrollToItem(0)
+                                }, placeholder = { Text("搜索作品、包名或文件") },
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), singleLine = true,
+                                    trailingIcon = {
+                                        if (search.isNotEmpty()) StudioIconButton(StudioSymbol.Close, "清空搜索", onClick = {
+                                            search = ""
+                                            selectVersion("")
+                                            scroll.requestScrollToItem(0)
+                                        })
+                                    }, shape = MaterialTheme.shapes.medium)
+                                if (selected.isNotEmpty() && version == null)
+                                    Text("未找到原版本", Modifier.padding(12.dp), color = colors.error)
+                                if (filtered.isEmpty()) {
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Text("没有匹配的作品", color = colors.onSurfaceVariant, modifier = Modifier.padding(12.dp))
                                     }
                                 }
+                                LazyColumn(state = scroll, contentPadding = PaddingValues(vertical = 4.dp)) {
+                                    items(filtered, key = { it.project }) { item ->
+                                        val focused = current?.project == item.project
+                                        val highlight by animateColorAsState(if (focused) colors.primaryContainer else Color.Transparent,
+                                            tween(155), label = "selected project")
+                                        Surface(selected = focused, onClick = { focus.clearFocus(); selectVersion(item.id) },
+                                            shape = MaterialTheme.shapes.medium, color = highlight) {
+                                            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                                StudioMark(if (item.apkPath == null) StudioSymbol.File else StudioSymbol.Package, tint = colors.primary)
+                                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    Text(item.name, maxLines = 2, style = MaterialTheme.typography.titleMedium,
+                                                        overflow = TextOverflow.Ellipsis)
+                                                    Text("${works.getValue(item.project).size} 个版本   ${studioTime(item.date)}",
+                                                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }) { item ->
+                            val history = works[item.project] ?: return@StudioListDetail
+                            StudioSwitch(item.id, "work version", order = { id -> history.indexOfFirst { it.id == id } }) { id ->
+                                val entry = history.find { it.id == id } ?: return@StudioSwitch
+                                val task = records.find { it.changeId == entry.change }
+                                VersionPane(entry, history, queue, task, busy, revision,
+                                    select = selectVersion, perform = ::perform, refresh = { revision++ },
+                                    onProject = onProject, onTask = onTask)
                             }
                         }
                     }
                 }
-            }) { item ->
-                // The outgoing pane keeps its selected version until the slide is finished.
-                val history = works[item.project] ?: return@StudioListDetail
-                val picked = history.indexOfFirst { it.id == item.id }
-                Column(Modifier.fillMaxSize().padding(horizontal = 10.dp)) {
-                    val icon = remember(item.id) { mutableStateOf<ProjectApk?>(null) }
-                    VersionHeading(item, icon.value)
-                    StudioChoices(remember(history) {
-                        history.mapIndexed { index, entry -> "版本 ${history.size - index}  ${studioTime(entry.date)}" }
-                    }, picked) { selected = history[it].id }
-                    StudioSwitch(item.id, "work version", order = { id -> history.indexOfFirst { it.id == id } }) { id ->
-                        val entry = history.find { it.id == id } ?: return@StudioSwitch
-                        val task = records.find { it.changeId == entry.change }
-                        VersionPane(entry, history, queue, task, busy,
-                            onIcon = { icon.value = it }, deselect = { selected = "" }, perform = ::perform, refresh = { revision++ },
-                            onProject = onProject, onTask = onTask)
-                    }
+                SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp))
+                if (busy || versions == null && loadError.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+        }
+    }
+    if (storage && versions != null && LocalStudioActive.current) {
+        val bySize = remember(entries) { entries.sortedByDescending { it.size } }
+        ToolDialogFrame("存储空间", StudioSymbol.Database, { storage = false }) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 12.dp)) {
+                if (entries.size > 1) item {
+                    Text("共占用 ${Formatter.formatFileSize(app, entries.sumOf { it.size })}", style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 10.dp))
+                }
+                items(bySize, key = { it.id }) { entry ->
+                    ToolRow(entry.name, if (entry.apkPath != null) StudioSymbol.Package else StudioSymbol.File, {
+                        search = ""
+                        selectVersion(entry.id)
+                        storage = false
+                    }, "${studioTime(entry.date)}   ${Formatter.formatFileSize(app, entry.size)}")
                 }
             }
-            SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp))
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
     }
 }
 
-@Composable
-private fun VersionHeading(v: StudioVersion, apk: ProjectApk?) {
-    val colors = MaterialTheme.colorScheme
-    Row(Modifier.padding(top = 10.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-        if (v.apkPath != null) Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-            if (apk != null) StudioApkIcon(apk)
-            else StudioIconTile(StudioSymbol.Package, size = 42.dp, accented = true)
-        }
-        Column(Modifier.weight(1f)) {
-            Text(v.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (v.packageName.isNotEmpty()) Text(v.packageName, color = colors.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
+private enum class VersionView { HISTORY, FILES, PREVIEW, INFO, EVIDENCE, COMPARE, COPY, RESTORE, DELETE }
+
+private val StudioVersion.description: String?
+    get() = summary.takeUnless { it.isBlank() || it == name || it == "本机构建 APK · $name" }
+
+private fun Uri.restoreLocation(): String {
+    if (scheme != "content" || authority != "com.android.externalstorage.documents") return toString()
+    // Segments are already decoded. Use the selected document, not its parent tree grant.
+    val parts = pathSegments
+    val id = when {
+        parts.size == 4 && parts[0] == "tree" && parts[2] == "document" -> parts[3]
+        parts.size == 2 && (parts[0] == "tree" || parts[0] == "document") -> parts[1]
+        else -> return toString()
     }
+    val volume = id.substringBefore(':', "").ifEmpty { return toString() }
+    val storage = if (volume == "primary") "内部存储" else "存储卷 $volume"
+    val path = id.substringAfter(':')
+    return if (path.isEmpty()) storage else "$storage / $path"
+}
+
+private data class SourceCheck(val status: String, val canRestore: Boolean = false, val copyReason: String? = null)
+
+private fun removalReason(paths: Set<String>): String {
+    val files = paths.singleOrNull()?.substringAfterLast('/') ?: "${paths.size} 个文件"
+    return "无法原地恢复，需删除 $files"
+}
+
+private fun StudioVersion.checkSource(input: SourceInput, latest: StudioVersion?): SourceCheck {
+    if (input.stamps == source && input.omitted.isEmpty()) return SourceCheck("当前源码匹配")
+    val status = if (input.omitted.isEmpty()) "当前源码有变化" else "部分源码无法核验"
+    if (!restorable || latest == null || latest.id == id) return SourceCheck(status)
+    val removals = restoreRemovals(input.stamps, source)
+    val reason = when {
+        input.omitted.isNotEmpty() || latest.source.isEmpty() -> "无法核对全部源码，不能原地恢复"
+        input.stamps != latest.source -> "当前工程与最近构建不一致，不能原地恢复"
+        removals.isNotEmpty() -> removalReason(removals)
+        else -> null
+    }
+    return SourceCheck(status, canRestore = reason == null, copyReason = reason)
 }
 
 @Composable
 private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: StudioQueue,
-    task: StudioTaskRecord?, busy: Boolean, onIcon: (ProjectApk) -> Unit,
-    deselect: () -> Unit, perform: (suspend () -> String?) -> Unit,
-    refresh: () -> Unit, onProject: (StudioTaskRecord?) -> Unit, onTask: (String) -> Unit) {
+    task: StudioTaskRecord?, busy: Boolean, revision: Int, select: (String) -> Unit,
+    perform: (suspend () -> String?) -> Unit, refresh: () -> Unit, onProject: (StudioTaskRecord?) -> Unit, onTask: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val project = queue.project
@@ -155,17 +236,21 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
     val target = Uri.parse(v.project)
     val latest = versions.firstOrNull { it.apkPath != null }
     val source = v.source
-    var path by rememberSaveable { mutableStateOf(v.files.keys.firstOrNull()) }
-    var exportPath by rememberSaveable { mutableStateOf<String?>(null) }
-    var dialog by rememberSaveable { mutableStateOf("") }
-    var copyName by rememberSaveable { mutableStateOf(v.name.take(50) + "-copy") }
-    var comparison by rememberSaveable { mutableStateOf(v.previous) }
-    var expand by rememberSaveable { mutableStateOf(false) }
-    var installed by remember { mutableStateOf<Boolean?>(null) }
-    var local by remember { mutableStateOf<String?>(null) }
+    val apkFile = v.apkPath
+    val number = versions.size - versions.indexOf(v)
+    val canCompare = versions.any { it.id != v.id && it.source.isNotEmpty() }
+    var path by rememberSaveable(v.id) { mutableStateOf(apkFile ?: v.files.keys.firstOrNull()) }
+    var exportPath by rememberSaveable(v.id) { mutableStateOf<String?>(null) }
+    var view by rememberSaveable(v.id) { mutableStateOf<VersionView?>(null) }
+    var copyName by rememberSaveable(v.id) { mutableStateOf(v.name.take(50) + "-copy") }
+    var icon by remember(v.id) { mutableStateOf<ProjectApk?>(null) }
+    var installed by remember(v.id) { mutableStateOf<Boolean?>(null) }
+    var apkError by remember(v.id) { mutableStateOf("") }
+    val close = { view = null }
     val snapshot = remember(v) { AndroidProjectTree(context, target) }
     val grant = target.originalGrant()
     val canRead = context.contentResolver.persistedUriPermissions.any { it.isReadPermission && it.uri == grant }
+    var local by remember(v.id, latest?.id, canRead, revision) { mutableStateOf<SourceCheck?>(null) }
     val regrant = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { picked ->
         if (picked != null) perform {
             check(picked == grant) { "授权目录与作品原目录不符" }
@@ -199,188 +284,422 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
     }
     val active by queue.active.collectAsState()
     val editable = active?.record?.target != v.project && !busy
-    val other = versions.find { it.id == comparison }
-    val apkFile = v.apkPath
-    LaunchedEffect(v, canRead) {
-        withContext(Dispatchers.IO) {
-            if (apkFile != null) {
-                try {
-                    onIcon(ProjectApk(library.file(v, apkFile), v.packageName))
-                    installed = v.installed(context)
-                } catch (e: Exception) { local = e.message }
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    LaunchedEffect(v.id, apkFile, lifecycle) {
+        if (apkFile == null || lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
+        try {
+            if (icon == null) icon = withContext(Dispatchers.IO) { ProjectApk(library.file(v, apkFile), v.packageName) }
+            installed = withContext(Dispatchers.IO) { v.installed(context) }
+            apkError = ""
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { installed = null; apkError = e.message ?: "无法核验 APK" }
+    }
+    LaunchedEffect(v.id, latest?.id, canRead, revision, lifecycle) {
+        if (!canRead || source.isEmpty() || lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
+        local = try {
+            withContext(Dispatchers.IO) {
+                val input = snapshot.createBuildSnapshot().use { SourceInput.read(it.root, emptyList()) }
+                v.checkSource(input, latest)
             }
-            if (canRead && source.isNotEmpty()) {
-                local = try {
-                    val input = snapshot.createBuildSnapshot().use { SourceInput.read(it.root, emptyList()) }
-                    if (input.stamps == v.source && input.omitted.isEmpty()) "当前源码匹配" else "当前源码有变化"
-                } catch (e: Exception) { e.message }
-            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { SourceCheck(e.message ?: "无法核对工程源码") }
+        if (view == VersionView.RESTORE && local?.canRestore != true) close()
+    }
+    fun install() {
+        if (context.packageManager.canRequestPackageInstalls()) startInstall()
+        else perform {
+            permission.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
+            null
         }
     }
+    fun launch() = perform {
+        installed = withContext(Dispatchers.IO) {
+            library.file(v, requireNotNull(apkFile))
+            v.installed(context)
+        }
+        check(installed == true) { "未找到匹配的应用，请先安装本版" }
+        context.startActivity(checkNotNull(context.packageManager.getLaunchIntentForPackage(v.packageName)) { "没有可启动入口" })
+        null
+    }
+    suspend fun restore() = withContext(Dispatchers.IO) {
+        val current = snapshot.createBuildSnapshot().use { SourceInput.read(it.root,
+            listOf(ModelVault(context).load()?.key.orEmpty(), StudioExtensionVault(context).load().mcpToken)) }
+        check(current.omitted.isEmpty()) { "部分源码无法核验，请创建副本 · " + current.omitted.take(5).joinToString() }
+        val conflicts = versionConflicts(checkNotNull(latest).source, current.stamps)
+        check(conflicts.isEmpty()) { "工程已变化，请创建副本 · " + conflicts.take(5).joinToString() }
+        val removals = restoreRemovals(current.stamps, v.source)
+        check(removals.isEmpty()) { removalReason(removals) + "，请创建副本" }
+        val files = library.sources(v)
+        val backup = library.save(v.project, v.name, null, current, summary = "恢复前备份")
+        val journal = ProjectChangeJournal(context.filesDir.resolve("project-changes"))
+        val changes = journal.edit(ProjectChangeJournal.projectKey(target), backup.id, "恢复源码 · ${v.name}")
+        AndroidProjectTree(context, target, changes).restoreVersion(files, current.stamps)
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        if (v.summary.isNotBlank()) Text(v.summary, maxLines = 4, overflow = TextOverflow.Ellipsis)
-        if (!canRead) TextButton(onClick = { regrant.launch(grant) }) { Text("重新授权原工程目录") }
-        if (local != null || (canRead && source.isNotEmpty())) Text(local.orEmpty(), color = colors.onSurfaceVariant)
-        val status = listOfNotNull(if (latest?.id == v.id) "最近成功构建" else null,
-            if (installed == true) "已安装本版" else if (apkFile != null) "未核验本版安装" else null)
-        if (status.isNotEmpty()) Text(status.joinToString(" · "), color = colors.primary)
-        if (apkFile != null) Text(v.tests.ifBlank { "未运行或未记录测试" })
-        if ("window" in v.evidence) {
-            val image by produceState<Uri?>(null, v.evidence["window"]) {
-                value = withContext(Dispatchers.IO) { Uri.fromFile(library.screenshotFile(v)) }
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (apkFile != null) {
+                val artifact = icon
+                if (artifact != null) StudioApkIcon(artifact)
+                else StudioIconTile(StudioSymbol.Package, size = 44.dp, accented = true)
             }
-            val window = image
-            val preview = Modifier.widthIn(max = 480.dp).fillMaxWidth().aspectRatio(1.5f)
-                .align(Alignment.CenterHorizontally)
-            if (window != null) BuildScreenshotImage(window, preview) else Spacer(preview)
-        }
-        v.evidence.filterKeys { it != "window" }.forEach { (type, result) ->
-            SelectionContainer { Text("$type\n$result", style = MaterialTheme.typography.bodyMedium) }
-        }
-        if (v.files.size > 1) v.files.keys.forEach { item ->
-            ToolRow(item, StudioSymbol.File, { path = item }, selected = item == path)
+            Column(Modifier.weight(1f)) {
+                Text(v.name, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val date = studioTime(v.date)
+                Text(if (versions.size > 1) "版本 $number   $date" else date,
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+            if (versions.size > 1) TextButton(onClick = { view = VersionView.HISTORY }, enabled = !busy) {
+                Text("历史版本")
+            }
         }
         path?.let { file ->
-            val bytes = v.sizes.getValue("files/$file")
-            Text("$file · $bytes 字节", fontWeight = FontWeight.Medium)
-            if (file != apkFile) {
-                val text by produceState("", file) {
-                    value = withContext(Dispatchers.IO) {
-                        try { library.file(v, file).readText() } catch (e: Exception) { e.message.orEmpty() }
+            val bytes = v.sizes.getValue("files/$file").toLong()
+            val size = Formatter.formatFileSize(context, bytes)
+            if (v.files.size > 1) ToolRow(file, StudioSymbol.Files, { view = VersionView.FILES },
+                "$size   共 ${v.files.size} 个文件", enabled = !busy)
+            else Text(if (file == apkFile) v.packageName else file, style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (v.files.size == 1) Text(if (file == apkFile) "APK   $size" else size,
+                    style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+                if (file == apkFile) {
+                    if (versions.size > 1 && latest?.id == v.id)
+                        Text("最近成功构建", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+                    installed?.let { matches ->
+                        Text(if (matches) "已安装本版" else "未检测到本版",
+                            style = MaterialTheme.typography.labelLarge, color = if (matches) colors.primary else colors.onSurfaceVariant)
                     }
                 }
-                if (file.isSvg() && text.isNotEmpty()) StudioSvgPreview(text, Modifier.fillMaxWidth().height(268.dp))
-                else SelectionContainer { Text(text.take(6000), fontFamily = FontFamily.Monospace) }
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (file == apkFile && apkError.isNotBlank()) ToolNotice(apkError, error = true)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (file == apkFile) {
-                    Button(onClick = {
-                        if (context.packageManager.canRequestPackageInstalls()) startInstall()
-                        else permission.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
-                    }) { Text("安装") }
-                    OutlinedButton(onClick = { perform {
-                        withContext(Dispatchers.IO) {
-                            library.file(v, file)
-                            installed = v.installed(context)
-                            check(installed == true) { "已安装应用与所选版本不匹配，请先安装本版" }
-                        }
-                        context.startActivity(checkNotNull(context.packageManager.getLaunchIntentForPackage(v.packageName)) { "没有可启动入口" })
-                        null
-                    } }) { Text("运行") }
-                }
-                OutlinedButton(onClick = { exportPath = file; save.launch(file.substringAfterLast('/')) }) { Text("导出") }
-                OutlinedButton(onClick = { perform {
+                    if (installed == true) {
+                        Button(onClick = ::launch, enabled = !busy) { Text("运行") }
+                        OutlinedButton(onClick = ::install, enabled = !busy) { Text("重新安装") }
+                    } else {
+                        Button(onClick = ::install, enabled = !busy) { Text("安装") }
+                    }
+                } else Button(onClick = { view = VersionView.PREVIEW }) { Text("预览") }
+                TextButton(onClick = { perform {
+                    exportPath = file
+                    save.launch(file.substringAfterLast('/'))
+                    null
+                } }, enabled = !busy) { Text("导出") }
+                TextButton(onClick = { perform {
                     context.startActivity(withContext(Dispatchers.IO) { library.share(context, v, file) })
                     null
-                } }) { Text("分享") }
+                } }, enabled = !busy) { Text("分享") }
             }
-            TextButton(onClick = { expand = !expand }) { Text(if (expand) "收起版本信息" else "版本信息与校验值") }
-            StudioDisclosure(expand) {
-                SelectionContainer {
-                    Text("ID  ${v.id}\nSHA-256  ${v.files[file]}\n签名  ${v.certificate.ifBlank { "无" }}\n${Uri.decode(v.project)}",
-                        style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
-                }
+            if (file.isSvg()) {
+                ArchiveFile(library, v, file, Modifier.fillMaxWidth().height(174.dp))
             }
         }
+        v.description?.let { Text(it, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium) }
         HorizontalDivider(color = colors.outlineVariant)
         if (canRead) ToolRow("继续开发", StudioSymbol.Edit, { perform {
             project.reopen(target, v.name)
             onProject(task)
             null
-        } })
-        if (task != null) ToolRow("查看来源任务", StudioSymbol.History, { onTask(task.changeId) })
-        if (v.omitted.isNotEmpty()) Text("无法完整恢复 · ${v.omitted}", color = colors.onSurfaceVariant)
+        } }, local?.status, enabled = !busy)
+        else ToolRow("重新授权原工程目录", StudioSymbol.FolderOpen, { perform { regrant.launch(grant); null } },
+            Uri.decode(grant.lastPathSegment.orEmpty()), enabled = !busy)
+        if (task != null) ToolRow("查看来源任务", StudioSymbol.History, { onTask(task.changeId) }, enabled = !busy)
+        if (apkFile != null || v.evidence.isNotEmpty()) ToolRow("测试与验收", StudioSymbol.Check, { view = VersionView.EVIDENCE },
+            if (v.tests.isBlank() && v.evidence.isEmpty()) "未记录测试或验收结果" else null)
+        ToolRow("版本信息与校验值", StudioSymbol.Shield, { view = VersionView.INFO })
+        if (v.omitted.isNotBlank()) Text("无法完整恢复，${v.omitted}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         if (source.isNotEmpty()) {
-            ToolRow("源码与版本对比", StudioSymbol.Git, { dialog = "比较" }, "${source.size} 个文件")
+            ToolRow(if (canCompare) "源码与版本对比" else "查看源码", if (canCompare) StudioSymbol.Git else StudioSymbol.Code,
+                { view = VersionView.COMPARE }, "${source.size} 个文件")
             if (v.restorable) {
-                ToolRow("从此版本创建副本", StudioSymbol.Plus, { dialog = "创建副本" }, enabled = !busy)
-                if (canRead && latest != null && latest.id != v.id)
-                    ToolRow("恢复工程源码", StudioSymbol.Refresh, { dialog = "恢复源码" }, enabled = editable)
+                ToolRow("从此版本创建副本", StudioSymbol.Plus, { view = VersionView.COPY }, local?.copyReason, enabled = !busy)
+                if (local?.canRestore == true)
+                    ToolRow("恢复工程源码", StudioSymbol.Refresh, { view = VersionView.RESTORE }, enabled = editable)
             }
         }
-        ToolRow("删除此归档", StudioSymbol.Unlink, { dialog = "删除归档" }, Formatter.formatFileSize(context, v.size), enabled = editable)
-        Spacer(Modifier.height(24.dp))
+        HorizontalDivider(color = colors.outlineVariant)
+        if (active?.record?.target == v.project) Text("工程任务进行中，暂时无法更改归档。", color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall)
+        ToolRow("删除此归档", StudioSymbol.Unlink, { view = VersionView.DELETE },
+            Formatter.formatFileSize(context, v.size), enabled = editable)
+        Spacer(Modifier.height(16.dp))
     }
-    if (dialog == "比较") VersionComparison(v, versions, other, library, { comparison = it }, { dialog = "" })
-    else if (dialog.isNotEmpty()) AlertDialog(onDismissRequest = { dialog = "" }, title = { Text(dialog) },
-        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-            when (dialog) {
-                "创建副本" -> {
-                    Text("工作区  ${project.workspaceName.ifBlank { "请先在工程页选择工作区" }}")
-                    OutlinedTextField(copyName, { copyName = it }, label = { Text("新工程目录") })
+    if (!LocalStudioActive.current) return
+    when (val dialog = view) {
+        null -> Unit
+        VersionView.HISTORY -> ToolDialogFrame("历史版本", StudioSymbol.History, close) {
+            val list = rememberLazyListState(initialFirstVisibleItemIndex = (versions.indexOf(v) - 1).coerceAtLeast(0))
+            LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(vertical = 8.dp)) {
+                itemsIndexed(versions, key = { _, entry -> entry.id }) { index, entry ->
+                    val kind = when {
+                        entry.apkPath != null -> "APK"
+                        entry.files.isNotEmpty() -> "${entry.files.size} 个文件"
+                        else -> "源码快照"
+                    }
+                    ToolRow("版本 ${versions.size - index}   ${studioTime(entry.date)}",
+                        if (entry.apkPath != null) StudioSymbol.Package else StudioSymbol.File, {
+                            close()
+                            select(entry.id)
+                        }, listOfNotNull(kind, entry.description).joinToString("   "), selected = entry.id == v.id)
                 }
-                "恢复源码" -> Text("先备份当前工程，再恢复下列文件。已安装应用保持不变。\n" +
-                    v.difference(checkNotNull(latest)).joinToString("\n"))
-                else -> Text("释放 ${Formatter.formatFileSize(context, v.size)}。本版产物和源码快照将被删除，原工程与其他版本保留。")
             }
-        } }, confirmButton = {
-            TextButton(onClick = {
-                val action = dialog
-                dialog = ""
-                perform {
-                    when (action) {
-                        "创建副本" -> {
-                            val workspace = requireNotNull(project.workspaceUri) { "请先选择工作区" }
-                            val child = withContext(Dispatchers.IO) {
-                                AndroidProjectTree(context, workspace).copyVersion(copyName, library.sources(v))
-                            }
-                            project.activateWorkspaceChild(child, copyName)
-                            onProject(null)
-                            null
-                        }
-                        "恢复源码" -> {
-                            val count = withContext(Dispatchers.IO) {
-                                val current = snapshot.createBuildSnapshot().use { SourceInput.read(it.root,
-                                    listOf(ModelVault(context).load()?.key.orEmpty(), StudioExtensionVault(context).load().mcpToken)) }
-                                val conflicts = versionConflicts(checkNotNull(latest).source, current.stamps) + current.omitted
-                                check(conflicts.isEmpty()) { "存在外部修改 · " + conflicts.take(5).joinToString() }
-                                val backup = library.save(v.project, v.name, null, current, summary = "恢复前备份")
-                                val journal = ProjectChangeJournal(context.filesDir.resolve("project-changes"))
-                                val changes = journal.edit(ProjectChangeJournal.projectKey(target), backup.id, "恢复源码 · ${v.name}")
-                                AndroidProjectTree(context, target, changes).restoreVersion(library.sources(v), current.stamps)
-                            }
-                            if (project.uri == target) project.rememberApk(null)
-                            refresh()
-                            "已恢复 $count 个文件"
-                        }
-                        else -> {
-                            withContext(Dispatchers.IO) { library.remove(v) }
-                            deselect()
-                            refresh()
-                            "已删除归档"
+        }
+        VersionView.FILES -> ToolDialogFrame("交付文件", StudioSymbol.Files, close) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
+                items(v.files.keys.toList(), key = { it }) { file ->
+                    ToolRow(file, StudioSymbol.File, { path = file; close() },
+                        Formatter.formatFileSize(context, v.sizes.getValue("files/$file").toLong()), selected = path == file)
+                }
+            }
+        }
+        VersionView.PREVIEW -> path?.let { file ->
+            ToolDialogFrame("文件预览", StudioSymbol.Eye, close) {
+                Text(file, Modifier.padding(vertical = 10.dp), style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                ArchiveFile(library, v, file, Modifier.weight(1f).fillMaxWidth())
+            }
+        }
+        VersionView.INFO -> ToolDialogFrame("版本信息与校验值", StudioSymbol.Shield, close) {
+            SelectionContainer(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("${v.name}   版本 $number", style = MaterialTheme.typography.titleMedium)
+                    v.description?.let { Text(it) }
+                    Text(v.project, style = MaterialTheme.typography.bodyMedium)
+                    val info = buildList {
+                        add("版本 ID  ${v.id}")
+                        if (v.previous.isNotBlank()) add("上版 ID  ${v.previous}")
+                        if (v.buildFile.isNotBlank()) add("原文件  ${v.buildFile}")
+                        if (v.packageName.isNotBlank()) add("包名  ${v.packageName}")
+                        if (v.certificate.isNotBlank()) add("签名  ${v.certificate}")
+                        path?.let { file ->
+                            add("$file   ${v.sizes["files/$file"]} 字节")
+                            add("SHA-256  ${v.files[file]}")
                         }
                     }
+                    Text(info.joinToString("\n\n"), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
                 }
-            }) { Text(dialog) }
-        }, dismissButton = { TextButton(onClick = { dialog = "" }) { Text("取消") } })
+            }
+        }
+        VersionView.EVIDENCE -> VersionEvidence(v, library, close)
+        VersionView.COMPARE -> VersionComparison(v, versions, library, close)
+        VersionView.COPY, VersionView.RESTORE, VersionView.DELETE -> {
+            val title = when (dialog) {
+                VersionView.COPY -> "创建副本"
+                VersionView.RESTORE -> "恢复源码"
+                else -> "删除归档"
+            }
+            val enabled = when (dialog) {
+                VersionView.COPY -> !busy && project.workspaceUri != null && copyName.isNotBlank() && v.restorable
+                VersionView.RESTORE -> editable && local?.canRestore == true
+                else -> editable
+            }
+            AlertDialog(onDismissRequest = close, containerColor = colors.surface, title = { Text(title) }, text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("${v.name}   版本 $number   ${studioTime(v.date)}", style = MaterialTheme.typography.titleMedium)
+                    when (dialog) {
+                        VersionView.COPY -> {
+                            if (project.workspaceUri == null) {
+                                var error by remember { mutableStateOf("") }
+                                val workspace = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { picked ->
+                                    if (picked != null) perform {
+                                        try { project.selectWorkspace(picked) }
+                                        catch (e: CancellationException) { throw e }
+                                        catch (e: Exception) { error = e.message ?: "无法打开工作区" }
+                                        null
+                                    }
+                                }
+                                ToolRow("选择工作区", StudioSymbol.Workspace, {
+                                    error = ""
+                                    try { workspace.launch(null) }
+                                    catch (e: android.content.ActivityNotFoundException) { error = "找不到系统文件选择器" }
+                                }, enabled = !busy)
+                                if (error.isNotEmpty()) ToolNotice(error, error = true)
+                            } else Text("工作区  ${project.workspaceName}")
+                            OutlinedTextField(copyName, { copyName = it }, label = { Text("新工程目录") },
+                                modifier = Modifier.fillMaxWidth(), singleLine = true, isError = copyName.isBlank())
+                        }
+                        VersionView.RESTORE -> {
+                            Text("将先备份当前工程，再恢复源码。已安装的应用保持不变。")
+                            Text(target.restoreLocation(), style = MaterialTheme.typography.bodySmall)
+                            latest?.let {
+                                val changes = v.difference(it)
+                                if (changes.isEmpty()) Text("与最近构建的源码相同")
+                                else {
+                                    Text("与最近构建（版本 ${versions.size - versions.indexOf(it)}）相比",
+                                        style = MaterialTheme.typography.titleSmall)
+                                    Text(changes.joinToString("\n"))
+                                }
+                            }
+                        }
+                        else -> Text("将永久删除本版产物和源码快照，释放 ${Formatter.formatFileSize(context, v.size)}。原工程与其他版本会保留。")
+                    }
+                }
+            }, confirmButton = {
+                TextButton(enabled = enabled, onClick = {
+                    close()
+                    perform {
+                        when (dialog) {
+                            VersionView.COPY -> {
+                                val workspace = requireNotNull(project.workspaceUri) { "请先选择工作区" }
+                                val child = withContext(Dispatchers.IO) {
+                                    AndroidProjectTree(context, workspace).copyVersion(copyName, library.sources(v))
+                                }
+                                project.activateWorkspaceChild(child, copyName)
+                                onProject(null)
+                                null
+                            }
+                            VersionView.RESTORE -> try {
+                                val count = restore()
+                                if (project.uri == target) project.rememberApk(null)
+                                "已恢复 $count 个文件"
+                            } finally { refresh() }
+                            VersionView.DELETE -> {
+                                withContext(Dispatchers.IO) { library.remove(v) }
+                                select("")
+                                refresh()
+                                "已删除归档"
+                            }
+                        }
+                    }
+                }) { Text(title, color = if (dialog == VersionView.DELETE && enabled) colors.error else LocalContentColor.current) }
+            }, dismissButton = { TextButton(onClick = close) { Text("取消") } })
+        }
+    }
 }
 
 @Composable
-private fun VersionComparison(v: StudioVersion, versions: List<StudioVersion>, other: StudioVersion?,
-    library: StudioLibrary, compare: (String) -> Unit, close: () -> Unit) {
-    ToolDialogFrame("源码与版本对比", StudioSymbol.Git, close) {
-        var path by remember(other) { mutableStateOf("") }
-        val candidates = versions.filter { it.source.isNotEmpty() && it.id != v.id }
-        StudioChoices(candidates.map { "对比版本 ${versions.size - versions.indexOf(it)}" }, candidates.indexOf(other)) {
-            compare(candidates[it].id)
+private fun VersionEvidence(v: StudioVersion, library: StudioLibrary, close: () -> Unit) {
+    ToolDialogFrame("测试与验收", StudioSymbol.Check, close) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (v.apkPath != null) {
+                Text("测试结果", style = MaterialTheme.typography.titleMedium)
+                SelectionContainer { Text(v.tests.ifBlank { "未运行或未记录测试" }) }
+            }
+            if ("window" in v.evidence) {
+                val image by produceState<Result<Uri>?>(null, v.id, v.evidence["window"]) {
+                    value = try { Result.success(withContext(Dispatchers.IO) { Uri.fromFile(library.screenshotFile(v)) }) }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { Result.failure(e) }
+                }
+                Text("运行截图", style = MaterialTheme.typography.titleMedium)
+                val uri = image?.getOrNull()
+                when {
+                    uri != null -> BuildScreenshotImage(uri, Modifier.fillMaxWidth().heightIn(max = 480.dp))
+                    image == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                    else -> ToolNotice("截图缺失或校验失败", error = true)
+                }
+            }
+            v.evidence.filterKeys { it != "window" }.forEach { (type, result) ->
+                Text(type, style = MaterialTheme.typography.titleMedium)
+                SelectionContainer { Text(result, style = MaterialTheme.typography.bodyMedium) }
+            }
         }
-        LazyColumn(Modifier.weight(1f)) {
-            items((v.source.keys + other?.source.orEmpty().keys).sorted()) { file ->
-                val changed = v.source[file] != other?.source?.get(file)
-                ToolRow(file, if (changed) StudioSymbol.Git else StudioSymbol.File,
-                    { path = if (path == file) "" else file }, if (changed && other != null) "有变化" else null)
-                StudioDisclosure(path == file) {
-                    val change by produceState<ProjectChangeJournal.Change?>(null, file, other) {
-                        value = withContext(Dispatchers.IO) {
-                            fun read(version: StudioVersion) = if (version.source.containsKey(file))
-                                library.file(version, file, true).readText() else null
-                            ProjectChangeJournal.Change(file, other?.let(::read), read(v), false)
+    }
+}
+
+@Composable
+private fun ArchiveFile(library: StudioLibrary, version: StudioVersion, file: String, modifier: Modifier) {
+    val content by produceState<Result<String>?>(null, version.id, file) {
+        value = null
+        value = try { Result.success(withContext(Dispatchers.IO) { library.file(version, file).readText() }) }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { Result.failure(e) }
+    }
+    Box(modifier, contentAlignment = Alignment.Center) {
+        val text = content?.getOrNull()
+        when {
+            content == null -> CircularProgressIndicator()
+            text == null -> ToolNotice(content?.exceptionOrNull()?.message ?: "无法读取文件", error = true)
+            file.isSvg() && text.isNotEmpty() -> StudioSvgPreview(text, Modifier.fillMaxSize())
+            else -> ArchiveText(text)
+        }
+    }
+}
+
+@Composable
+private fun ArchiveText(text: String) {
+    if (text.isEmpty()) Text("空文件", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    else {
+        val lines = remember(text) { text.lines() }
+        SelectionContainer {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
+                items(lines) { line ->
+                    Text(line, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VersionComparison(v: StudioVersion, versions: List<StudioVersion>, library: StudioLibrary, close: () -> Unit) {
+    var comparison by rememberSaveable(v.id) { mutableStateOf(v.previous) }
+    var path by rememberSaveable(v.id) { mutableStateOf<String?>(null) }
+    val candidates = versions.filter { it.source.isNotEmpty() && it.id != v.id }
+    val other = candidates.find { it.id == comparison }
+    val files = remember(v, other) {
+        if (other == null) v.source.keys.sorted()
+        else versionConflicts(other.source, v.source)
+    }
+    val list = rememberLazyListState()
+    val back: () -> Unit = { path = null }
+    val title = if (path != null) {
+        if (other != null) "文件对比" else "查看源码"
+    } else if (candidates.isEmpty()) "查看源码" else "源码与版本对比"
+    ToolDialogFrame(title, StudioSymbol.Git, close, onBack = if (path == null) null else back,
+        onRequestDismiss = if (path == null) close else back) {
+        StudioSwitch(path, "version file", layered = true, order = { if (it == null) 0 else 1 }) { file ->
+            Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+                if (file == null) {
+                    if (candidates.isNotEmpty()) {
+                        StudioChoices(listOf("本版源码") + candidates.map { "对比版本 ${versions.size - versions.indexOf(it)}" },
+                            if (other == null) 0 else candidates.indexOf(other) + 1) {
+                            comparison = candidates.getOrNull(it - 1)?.id.orEmpty()
+                            list.requestScrollToItem(0)
                         }
                     }
-                    change?.let {
-                        if (it.before == it.after) SelectionContainer { Text(it.after.orEmpty().take(16000), fontFamily = FontFamily.Monospace) }
-                        else Column(Modifier.heightIn(max = 360.dp)) { FileChangeDiff(it) }
+                    LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(vertical = 8.dp)) {
+                        if (files.isEmpty()) item {
+                            Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("两版归档的源码相同", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        items(files, key = { it }) { item ->
+                            val change = when {
+                                other == null -> null
+                                item !in v.source -> "已删除"
+                                item !in other.source -> "新增"
+                                else -> "已修改"
+                            }
+                            val folder = item.substringBeforeLast('/', "").ifEmpty { null }
+                            val detail = listOfNotNull(change, folder).joinToString(" · ").ifEmpty { null }
+                            ToolRow(item.substringAfterLast('/'), if (change == null) StudioSymbol.File else StudioSymbol.Git,
+                                { path = item }, detail)
+                        }
+                    }
+                } else {
+                    val change by produceState<Result<ProjectChangeJournal.Change>?>(null, file, other) {
+                        value = try {
+                            Result.success(withContext(Dispatchers.IO) {
+                                fun read(version: StudioVersion) = if (version.source.containsKey(file))
+                                    library.file(version, file, true).readText() else null
+                                ProjectChangeJournal.Change(file, other?.let(::read), read(v), false)
+                            })
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { Result.failure(e) }
+                    }
+                    val data = change?.getOrNull()
+                    when {
+                        change == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                        data == null -> ToolNotice(change?.exceptionOrNull()?.message ?: "无法读取源码", error = true)
+                        other == null || data.before == data.after -> {
+                            ToolRow(file, StudioSymbol.File, null, if (other != null) "无变化" else null)
+                            ArchiveText(data.after.orEmpty())
+                        }
+                        else -> FileChangeDiff(data)
                     }
                 }
             }

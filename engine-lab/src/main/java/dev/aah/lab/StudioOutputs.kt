@@ -8,6 +8,8 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -82,23 +84,29 @@ internal fun StudioProjectFileLinks(
     files: StudioFiles, enabled: Boolean, preview: String?, review: () -> Unit, open: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    var expanded by remember(files.taskFiles) { mutableStateOf(false) }
+    var allFiles by rememberSaveable(files.taskFiles) { mutableStateOf(false) }
     val paths = files.taskFiles
     if (paths.isNotEmpty()) Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(if (files.changed.isEmpty()) "交付文件" else "本次文件", Modifier.weight(1f),
                 style = MaterialTheme.typography.titleSmall)
-            if (files.changed.isNotEmpty()) StudioToolAction(StudioSymbol.Git, "审阅变更", enabled, review)
+            if (files.changed.isNotEmpty()) StudioToolAction(StudioSymbol.Git, "变更审阅", enabled, review)
         }
-        for (path in if (expanded) paths else paths.take(3)) {
+        val names = remember(paths) { paths.groupingBy { it.substringAfterLast('/') }.eachCount() }
+        val fileRow: @Composable (String) -> Unit = { path ->
             val name = path.substringAfterLast('/')
-            val duplicate = paths.count { it.substringAfterLast('/') == name } > 1
-            ToolRow(name, if (path.isSvg()) StudioSymbol.Play else StudioSymbol.Code,
-                onClick = { open(path) }, enabled = enabled, selected = preview == path,
-                supporting = if (duplicate) path.substringBeforeLast('/', "") else null)
+            ToolRow(name, if (path.isSvg()) StudioSymbol.Eye else StudioSymbol.Code,
+                onClick = { allFiles = false; open(path) }, enabled = enabled, selected = preview == path,
+                supporting = if ((names[name] ?: 0) > 1) path.substringBeforeLast('/', "") else null)
         }
-        if (paths.size > 3) TextButton(onClick = { expanded = !expanded }) {
-            Text(if (expanded) "收起" else "全部 ${paths.size} 个文件")
+        paths.take(3).forEach { path -> fileRow(path) }
+        if (paths.size > 3) {
+            TextButton(onClick = { allFiles = true }) { Text("全部 ${paths.size} 个文件") }
+            if (allFiles) ToolDialogFrame("全部文件", StudioSymbol.Files, onDismiss = { allFiles = false }) {
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
+                    items(paths) { path -> fileRow(path) }
+                }
+            }
         }
     }
     if (files.otherSvg.isNotEmpty()) {

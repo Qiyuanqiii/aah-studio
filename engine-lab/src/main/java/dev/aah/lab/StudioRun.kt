@@ -16,6 +16,9 @@ internal enum class RunPhase(val title: String) {
 
 internal enum class RunKind { MODEL, BUILD, TEST }
 
+internal const val STUDIO_FAILURE_LIMIT = 400
+internal const val STUDIO_RETRY_NOTE = "手动重试 · 保留上次执行回执"
+
 internal class TaskHold(val phase: RunPhase, reason: String) : CancellationException(reason)
 
 internal fun studioDigest(value: String) = MessageDigest.getInstance("SHA-256")
@@ -56,6 +59,7 @@ internal data class StudioRun(
     val executed: Map<String, String> = emptyMap(),
     val child: String = "",
     val evidence: JsonObject = JsonObject(emptyMap()),
+    val engine: AgentEngineKind = AgentEngineKind.CODEX,
 ) {
 
     val remaining get() = minutes * 60000L - elapsed
@@ -72,6 +76,7 @@ internal data class StudioRun(
 
     fun json() = buildJsonObject {
         put("kind", kind.name)
+        if (kind == RunKind.MODEL) put("engine", engine.name)
         put("project", project)
         put("approval", approval.name)
         put("limit", limit)
@@ -96,6 +101,8 @@ internal data class StudioRun(
     companion object {
         fun read(value: JsonObject) = StudioRun(
             kind = RunKind.valueOf(value.getValue("kind").jsonPrimitive.content),
+            // Only legacy runs lack an engine. Never resume an unknown engine as another one.
+            engine = value["engine"]?.let { AgentEngineKind.valueOf(it.jsonPrimitive.content) } ?: AgentEngineKind.CODEX,
             project = value.getValue("project").jsonPrimitive.content,
             approval = ApprovalMode.valueOf(value.getValue("approval").jsonPrimitive.content),
             limit = value.getValue("limit").jsonPrimitive.int,
@@ -147,8 +154,8 @@ internal fun StudioTaskRecord.retryRecord(): StudioTaskRecord {
     check(former.pending.isEmpty()) { "仍有未核对的操作" }
     val retry = StudioRun(former.kind, former.project, ApprovalMode.REQUEST,
         former.limit, former.minutes, former.rounds, attempt = former.attempt, child = former.child,
-        executed = former.executed, log = former.log.takeLast(1800)).withFacts("retryOf" to changeId)
-        .note("手动重试 · 保留上次执行回执")
+        executed = former.executed, log = former.log.takeLast(1800), engine = former.engine).withFacts("retryOf" to changeId)
+        .note(STUDIO_RETRY_NOTE)
     return StudioTaskRecord(scope, task, run = retry, sessionId = sessionId, previousChangeId = changeId,
         sessionTitle = sessionTitle, history = history, memory = memory, gradleJobs = gradleJobs)
 }

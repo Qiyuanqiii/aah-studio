@@ -1,5 +1,7 @@
 package dev.aah.lab
 
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.*
 import org.junit.Test
 import java.nio.file.Files
@@ -7,6 +9,45 @@ import java.nio.file.Files
 class StudioRunTest {
     private val scope = StudioTaskScope(TaskMode.PROJECT, "content://test/tree/a", "https://example.org", "test")
     private val run = StudioRun(RunKind.MODEL, "example", ApprovalMode.AUTO)
+
+    @Test fun legacyRunsUseCodexAndUnknownEnginesCannotBeSilentlyReplaced() {
+        val legacy = JsonObject(run.json() - "engine")
+        assertEquals(AgentEngineKind.CODEX, StudioRun.read(legacy).engine)
+        assertThrows(IllegalArgumentException::class.java) {
+            StudioRun.read(JsonObject(legacy + ("engine" to JsonPrimitive("FUTURE"))))
+        }
+        for (manual in listOf(RunKind.BUILD, RunKind.TEST)) {
+            val local = run.copy(kind = manual)
+            assertFalse("engine" in local.json())
+            assertEquals(local, StudioRun.read(local.json()))
+        }
+    }
+
+    @Test fun restartAndRetryKeepQueuedEngineWhileNextTurnCanSwitch() {
+        val file = Files.createTempDirectory("studio-engines").resolve("tasks.json").toFile()
+        val original = StudioTaskRecord(scope, "first", run = run.copy(engine = AgentEngineKind.KOTLIN))
+        StudioTaskStore(file).start(original)
+        val store = StudioTaskStore(file)
+        val claimed = store.claim(store.load()!!)!!
+        val recovered = claimed.run!!.interrupted(readOnly = true)
+        assertEquals(RunPhase.QUEUED, recovered.phase)
+        assertEquals(AgentEngineKind.KOTLIN, recovered.engine)
+        val requeued = store.save(claimed.copy(run = recovered))
+        val resumed = store.claim(requeued)!!
+        val failed = store.save(resumed.copy(status = StudioTaskStatus.FAILED))
+        val retry = store.start(failed.retryRecord())
+        val retryRun = requireNotNull(retry.run)
+        assertEquals(ApprovalMode.REQUEST, retryRun.approval)
+        assertEquals(AgentEngineKind.KOTLIN, retryRun.engine)
+        assertEquals(failed.changeId, retryRun.fact("retryOf"))
+        val done = store.save(retry.complete("done", scope))
+        val next = store.start(done.forNext("next", scope, false).copy(run = run))
+        assertEquals(original.sessionId, next.sessionId)
+        assertEquals(AgentEngineKind.CODEX, next.run!!.engine)
+        val archived = StudioTaskStore(file).tasks().associateBy { it.changeId }
+        assertEquals(AgentEngineKind.KOTLIN, archived.getValue(failed.changeId).run!!.engine)
+        assertEquals(AgentEngineKind.KOTLIN, archived.getValue(retry.changeId).run!!.engine)
+    }
 
     @Test fun restoredQueueHasOneClaimAndCancellationWinsOverLateResults() {
         val file = Files.createTempDirectory("studio-run").resolve("tasks.json").toFile()

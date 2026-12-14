@@ -1,7 +1,5 @@
 package dev.aah.lab
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -9,6 +7,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -18,60 +17,108 @@ internal fun StudioProjects(
     project: ProjectSession, enabled: Boolean, openProject: () -> Unit, createProject: () -> Unit,
     chooseProject: () -> Unit, chooseWorkspace: () -> Unit, forget: (Boolean) -> Unit,
     editor: () -> Unit, build: () -> Unit, onArtifact: () -> Unit,
-    privateWorkspace: () -> Unit, onTasks: () -> Unit, onLibrary: () -> Unit,
+    privateWorkspace: () -> Unit, onReview: () -> Unit, onGradle: (() -> Unit)?,
 ) {
     val colors = MaterialTheme.colorScheme
     val hasProject = project.uri != null
     val hasWorkspace = project.workspaceUri != null
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
-            Modifier.widthIn(max = 520.dp).fillMaxSize().verticalScroll(rememberScrollState())
-                .padding(horizontal = 19.dp, vertical = 11.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            Modifier.widthIn(max = 516.dp).fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            PhoneActionGroup {
-                ToolRow("任务中心", StudioSymbol.History, onClick = onTasks)
-                ToolRow("作品库", StudioSymbol.Layers, onClick = onLibrary)
-            }
-            PhoneProjectCard(
-                title = if (hasProject) project.name.ifBlank { "Android 工程" } else "选择工程目录",
-                detail = if (hasProject) "进入会话" else null,
-                onClick = if (hasProject) openProject else chooseProject,
-                enabled = enabled,
-            )
-            if (project.apk != null) {
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    PhoneSectionTitle("构建产物")
-                    StudioArtifactCard(project, onArtifact)
-                }
-            }
             if (hasProject) {
-                PhoneActionGroup {
-                    ToolRow("工程文件", StudioSymbol.Files, onClick = editor, enabled = enabled)
-                    HorizontalDivider(Modifier.padding(start = 52.dp), color = colors.outlineVariant)
-                    ToolRow("构建 APK", StudioSymbol.Build, onClick = build, enabled = enabled)
-                    HorizontalDivider(Modifier.padding(start = 52.dp), color = colors.outlineVariant)
-                    ToolRow("更换工程", StudioSymbol.FolderOpen, onClick = chooseProject, enabled = enabled)
-                    HorizontalDivider(Modifier.padding(start = 52.dp), color = colors.outlineVariant)
-                    ToolRow("移除授权", StudioSymbol.Unlink, onClick = { forget(false) }, enabled = enabled)
-                }
-            }
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                PhoneSectionTitle(project.workspaceName.ifBlank { "工作区" })
-                PhoneActionGroup {
-                    ToolRow("新建工程", StudioSymbol.Plus, onClick = createProject, enabled = enabled)
-                    HorizontalDivider(Modifier.padding(start = 52.dp), color = colors.outlineVariant)
-                    ToolRow(if (hasWorkspace) "更换工作区" else "选择工作区", StudioSymbol.Workspace,
-                        onClick = chooseWorkspace, enabled = enabled)
-                    if (hasWorkspace) {
-                        HorizontalDivider(Modifier.padding(start = 52.dp), color = colors.outlineVariant)
-                        ToolRow("移除工作区授权", StudioSymbol.Unlink, onClick = { forget(true) }, enabled = enabled)
+                PhoneProjectCard(
+                    title = project.name.ifBlank { "Android 工程" },
+                    detail = "进入对话", onClick = openProject, enabled = enabled,
+                )
+                Column {
+                    ProjectActionPair { button ->
+                        FilledTonalButton(onClick = editor, modifier = button, enabled = enabled, shape = MaterialTheme.shapes.medium) {
+                            ToolButtonLabel(StudioSymbol.Files, "工程文件")
+                        }
+                        Button(onClick = build, modifier = button, enabled = enabled, shape = MaterialTheme.shapes.medium) {
+                            ToolButtonLabel(StudioSymbol.Build, "构建 APK")
+                        }
                     }
-                    HorizontalDivider(Modifier.padding(start = 52.dp), color = colors.outlineVariant)
-                    ToolRow("Kotlin / Java 工作区", StudioSymbol.Brackets, onClick = privateWorkspace, enabled = enabled)
+                    StudioToolRow {
+                        StudioToolAction(StudioSymbol.Git, "变更审阅", enabled, onReview)
+                        onGradle?.let { StudioToolAction(StudioSymbol.History, "Gradle 作业", enabled, it) }
+                    }
+                }
+                if (project.apk != null) StudioArtifactCard(project, onArtifact)
+                HorizontalDivider(color = colors.outlineVariant)
+                Column {
+                    ToolRow("更换工程", StudioSymbol.FolderOpen, chooseProject, enabled = enabled)
+                    ToolRow("新建工程", StudioSymbol.Plus, createProject, enabled = enabled)
+                }
+            } else {
+                ProjectEntryActions(enabled, chooseProject, createProject)
+            }
+            HorizontalDivider(color = colors.outlineVariant)
+            Column {
+                ToolRow("私有工作区", StudioSymbol.Brackets, privateWorkspace, "Kotlin / Java", enabled)
+                ToolRow(if (hasWorkspace) "更换工作区" else "选择工作区", StudioSymbol.Workspace, chooseWorkspace,
+                    supporting = project.workspaceName.takeIf { hasWorkspace && it.isNotBlank() } ?: "新工程的存放目录",
+                    enabled = enabled)
+            }
+            if (hasProject || hasWorkspace) {
+                HorizontalDivider(color = colors.outlineVariant)
+                Column {
+                    Text("授权管理", Modifier.padding(start = 10.dp).semantics { heading() },
+                        style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    StudioToolRow {
+                        if (hasProject) RemoveGrantAction("移除工程授权", enabled) { forget(false) }
+                        if (hasWorkspace) RemoveGrantAction("移除工作区授权", enabled) { forget(true) }
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun RemoveGrantAction(label: String, enabled: Boolean, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick, enabled = enabled, shape = MaterialTheme.shapes.small,
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+    ) {
+        ToolButtonLabel(StudioSymbol.Unlink, label)
+    }
+}
+
+@Composable
+private fun ProjectActionPair(content: @Composable (Modifier) -> Unit) {
+    BoxWithConstraints(Modifier.widthIn(max = 480.dp).fillMaxWidth()) {
+        val gap = 10.dp
+        val fontSize = MaterialTheme.typography.labelLarge.fontSize
+        // Reserve button padding, the icon and its gap, then space for the longer label.
+        val buttonWidth = 48.dp + 16.dp + 6.dp + with(LocalDensity.current) { fontSize.toDp() * 5 }
+        if (maxWidth >= buttonWidth * 2 + gap) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                content(Modifier.weight(1f).heightIn(min = 48.dp))
+            }
+        } else {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                content(Modifier.fillMaxWidth().heightIn(min = 48.dp))
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ProjectEntryActions(enabled: Boolean, select: () -> Unit, create: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.widthIn(max = 476.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        PhoneProjectCard("打开工程", detail = null, onClick = select, enabled = enabled)
+        FilledTonalButton(onClick = create, enabled = enabled, shape = MaterialTheme.shapes.medium,
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = colors.primaryContainer, contentColor = colors.onPrimaryContainer,
+            ),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
+            ToolButtonLabel(StudioSymbol.Plus, "新建工程")
         }
     }
 }
@@ -103,48 +150,35 @@ internal fun StudioArtifactSheet(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                StudioApkIcon(artifact)
-                StudioApkLabel(artifact, Modifier.weight(1f).semantics { heading() })
-            }
-            HorizontalDivider(color = colors.outlineVariant)
-            ToolRow("导出 APK", StudioSymbol.Download, onClick = { choose(export) }, enabled = enabled)
-            ToolRow("测试应用界面", StudioSymbol.Eye, onClick = { choose(verify) }, enabled = enabled)
-            ToolRow(screenshot.label, screenshot.symbol, onClick = screenshot.toggle, enabled = enabled)
-            screenshot.uri?.let { BuildScreenshotImage(it) }
-            Button(
-                onClick = { choose(install) },
-                enabled = enabled,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
-                shape = MaterialTheme.shapes.large,
-            ) {
-                StudioMark(StudioSymbol.Package, Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("安装 APK")
-            }
+            ProjectApkActions(artifact, enabled, screenshot,
+                install = { choose(install) }, export = { choose(export) }, verify = { choose(verify) })
         }
     }
 }
 
 @Composable
-private fun PhoneSectionTitle(title: String) {
-    Text(title, Modifier.padding(horizontal = 2.dp).semantics { heading() },
-        style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-}
-
-@Composable
-private fun PhoneActionGroup(content: @Composable ColumnScope.() -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.outlineVariant),
+internal fun ProjectApkActions(
+    artifact: ProjectApk, enabled: Boolean, screenshot: BuildScreenshot,
+    install: () -> Unit, export: () -> Unit, verify: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.padding(4.dp), content = content)
+        StudioApkIcon(artifact)
+        StudioApkLabel(artifact, Modifier.weight(1f).semantics { heading() }, detail = "已签名")
     }
+    ProjectActionPair { button ->
+        Button(onClick = install, modifier = button, enabled = enabled, shape = MaterialTheme.shapes.medium) {
+            ToolButtonLabel(StudioSymbol.Package, "安装 APK")
+        }
+        OutlinedButton(onClick = export, modifier = button, enabled = enabled, shape = MaterialTheme.shapes.medium) {
+            ToolButtonLabel(StudioSymbol.Download, "导出 APK")
+        }
+    }
+    StudioToolAction(StudioSymbol.Eye, "在对话中验收", enabled, verify)
+    HorizontalDivider(Modifier.padding(top = 10.dp), color = MaterialTheme.colorScheme.outlineVariant)
+    StudioToolAction(screenshot.symbol, screenshot.label, enabled, screenshot.toggle)
+    screenshot.uri?.let { BuildScreenshotImage(it) }
 }

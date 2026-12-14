@@ -1,11 +1,12 @@
 package dev.aah.lab
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -37,10 +38,11 @@ internal fun ProjectChangesDialog(
     var changes by remember { mutableStateOf(emptyList<ProjectChangeJournal.Change>()) }
     var opened by remember { mutableStateOf<ProjectChangeJournal.Change?>(null) }
     var gitOutput by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
+    var busy by remember(selected, git, revision) { mutableStateOf(true) }
     var undoing by remember { mutableStateOf(false) }
-    var confirming by remember { mutableStateOf(false) }
+    var confirming by remember(selected, writable) { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var undoError by remember(selected, revision) { mutableStateOf("") }
     val task = history.firstOrNull { it.id == selected }
     fun back() {
         when {
@@ -78,30 +80,24 @@ internal fun ProjectChangesDialog(
         dismissEnabled = !undoing,
         busy = busy || undoing,
     ) {
-        Spacer(Modifier.height(12.dp))
         if (selected == null || git) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                FilterChip(
-                    selected = !git, onClick = { git = false }, label = { Text("任务改动") },
-                    leadingIcon = { StudioMark(StudioSymbol.History, Modifier.size(16.dp)) },
-                )
-                Spacer(Modifier.width(8.dp))
-                FilterChip(
-                    selected = git, onClick = { git = true }, label = { Text("Git 状态") },
-                    leadingIcon = { StudioMark(StudioSymbol.Git, Modifier.size(16.dp)) },
-                )
-                Spacer(Modifier.weight(1f))
-                AnimatedVisibility(git) {
-                    IconButton(onClick = { revision++ }, enabled = !busy) {
-                        StudioMark(StudioSymbol.Refresh, Modifier.size(20.dp), description = "刷新 Git 状态")
-                    }
+                Box(Modifier.weight(1f)) {
+                    StudioChoices(listOf("任务改动", "Git 状态"), if (git) 1 else 0) { git = it == 1 }
+                }
+                if (error.isEmpty()) {
+                    StudioIconButton(StudioSymbol.Refresh, if (git) "刷新 Git 状态" else "刷新任务改动",
+                        enabled = !busy, onClick = { revision++ })
                 }
             }
-            HorizontalDivider(Modifier.padding(top = 6.dp, bottom = 10.dp), color = colors.outlineVariant)
+            HorizontalDivider(Modifier.padding(bottom = 8.dp), color = colors.outlineVariant)
         }
-        if (error.isNotEmpty()) ToolNotice(error, error = true)
         if (!busy) when {
-            git && error.isEmpty() -> {
+            error.isNotEmpty() -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                ToolNotice(error, error = true)
+                StudioToolAction(StudioSymbol.Refresh, "重试") { revision++ }
+            }
+            git -> {
                 if (gitOutput.isBlank()) {
                     ToolRow("工作区没有变更", StudioSymbol.Check, onClick = null)
                 } else {
@@ -132,14 +128,20 @@ internal fun ProjectChangesDialog(
                     }
                 }
             }
-            git -> Unit
             opened != null -> FileChangeDiff(requireNotNull(opened))
             selected != null -> {
-                Text(task?.task.orEmpty(), style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 LazyColumn(
                     Modifier.fillMaxWidth().weight(1f),
                     contentPadding = PaddingValues(vertical = 8.dp),
                 ) {
+                    if (task != null) item {
+                        Text(task.task, Modifier.padding(bottom = 8.dp), style = MaterialTheme.typography.titleMedium,
+                            maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (changes.isEmpty()) item {
+                        Text("此任务没有文件改动记录", Modifier.padding(vertical = 12.dp),
+                            color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                    }
                     items(changes, key = { it.path }) { change ->
                         val status = when {
                             change.pending -> "写入中断，待核对"
@@ -157,24 +159,32 @@ internal fun ProjectChangesDialog(
                         )
                     }
                 }
-                if (task?.undone == true || changes.isNotEmpty()) {
+                if (task != null && (task.undone || changes.isNotEmpty())) {
                     HorizontalDivider(color = colors.outlineVariant)
-                    if (task?.undone == true) {
+                    if (undoError.isNotBlank()) {
+                        Box(Modifier.heightIn(max = 112.dp).verticalScroll(rememberScrollState())) {
+                            ToolNotice(undoError, error = true)
+                        }
+                    }
+                    if (task.undone) {
                         Text(
                             "这次改动已撤销", Modifier.padding(vertical = 12.dp),
                             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
                         )
+                    } else if (!writable) {
+                        Text("任务占用工程，暂时无法撤销", Modifier.padding(vertical = 12.dp),
+                            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     } else {
                         OutlinedButton(
                             modifier = Modifier.padding(vertical = 8.dp),
-                            enabled = !undoing && writable,
+                            enabled = !undoing,
                             onClick = { confirming = true },
-                        ) { ToolButtonLabel(StudioSymbol.History, "撤销这次任务的改动") }
+                        ) { ToolButtonLabel(StudioSymbol.History, "撤销任务改动") }
                     }
                 }
             }
-            history.isEmpty() && error.isEmpty() -> Text(
-                "这个工程还没有助手改动记录", Modifier.padding(12.dp),
+            history.isEmpty() -> Text(
+                "工程暂无任务改动", Modifier.padding(12.dp),
                 color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
             )
             else -> LazyColumn {
@@ -197,7 +207,12 @@ internal fun ProjectChangesDialog(
             onDismissRequest = { confirming = false },
             icon = { StudioMark(StudioSymbol.Warning, tint = colors.error) },
             title = { Text("撤销这次任务的改动？") },
-            text = { Text("修改过的文件将恢复到任务开始前，新建的文件将移除。") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(task.task, maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                    Text("将恢复任务开始前的文件，移除本次新建的文件和目录。")
+                }
+            },
             dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } },
             confirmButton = {
                 Button(
@@ -205,19 +220,24 @@ internal fun ProjectChangesDialog(
                     onClick = {
                         confirming = false
                         undoing = true
-                        error = ""
+                        undoError = ""
                         scope.launch {
                             try {
                                 val result = runInterruptible(Dispatchers.IO) { tree.undoChanges(journal, task.id) }
                                 if (result.restored > 0) onChanged()
                                 if (result.conflicts.isNotEmpty()) {
-                                    error = "以下路径在任务后发生了变化\n" + result.conflicts.joinToString("\n")
-                                } else if (result.failure != null) error = result.failure.orEmpty()
-                                else revision++
+                                    undoError = listOfNotNull(
+                                        "未撤销，请核对已变化或无法读取的路径",
+                                        result.failure, result.conflicts.joinToString("\n")
+                                    ).joinToString("\n")
+                                } else if (result.failure != null) {
+                                    undoError = if (result.restored > 0) "已恢复 ${result.restored} 项，其余未撤销\n${result.failure}"
+                                        else result.failure
+                                } else revision++
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
-                                error = e.message ?: "撤销失败"
+                                undoError = e.message ?: "撤销失败"
                             } finally {
                                 undoing = false
                             }
@@ -230,7 +250,7 @@ internal fun ProjectChangesDialog(
 }
 
 @Composable
-internal fun FileChangeDiff(change: ProjectChangeJournal.Change) {
+internal fun FileChangeDiff(change: ProjectChangeJournal.Change) = key(change) {
     ToolRow(change.path, StudioSymbol.File, onClick = null)
     val colors = MaterialTheme.colorScheme
     val diff by produceState<LineDiff?>(null, change) {
@@ -238,7 +258,13 @@ internal fun FileChangeDiff(change: ProjectChangeJournal.Change) {
     }
     val data = diff
     if (data == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-    else if (data.edits.isEmpty()) Text("空文件", Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+    else if (data.edits.isEmpty()) Text(
+        when {
+            change.before == null -> "新增空文件"
+            change.after == null -> "删除空文件"
+            else -> "文件内容相同"
+        }, Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium,
+    )
     else LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 12.dp)) {
         for (edit in data.edits) {
             item { Text("@@ -${edit.beginA + if (edit.lengthA == 0) 0 else 1},${edit.lengthA} +${edit.beginB + if (edit.lengthB == 0) 0 else 1},${edit.lengthB} @@",

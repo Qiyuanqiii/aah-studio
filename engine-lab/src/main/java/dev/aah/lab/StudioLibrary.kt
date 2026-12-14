@@ -253,6 +253,10 @@ internal class StudioLibrary(private val root: File) {
     private companion object { val lock = Any() }
 }
 
+// Restoration can create or replace files. A version that omits current paths needs a separate copy.
+internal fun restoreRemovals(current: Map<String, String>, target: Map<String, String>): Set<String> =
+    current.keys - target.keys
+
 internal fun versionConflicts(expected: Map<String, String>, current: Map<String, String>) =
     (expected.keys + current.keys).filter { expected[it] != current[it] }.sorted()
 

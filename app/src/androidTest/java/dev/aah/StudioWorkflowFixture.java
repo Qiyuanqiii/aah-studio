@@ -14,6 +14,13 @@ import kotlinx.serialization.json.JsonObject;
 public final class StudioWorkflowFixture {
     private StudioWorkflowFixture() {}
 
+    public static AgentExtensionTool research(Context context, FixtureChild child) {
+        return new StudioWorkflowTools(context, Set.of(), (name, args, continuation) -> {
+            throw new AssertionError("Unexpected workflow call: " + name);
+        }, child::run).tools().stream().filter(tool -> tool.getName().equals("project_parallel_research"))
+                .findFirst().orElseThrow();
+    }
+
     public static AgentExtensionTool workflow(
             Context context,
             Function3<String, JsonObject, Continuation<? super String>, Object> readTool

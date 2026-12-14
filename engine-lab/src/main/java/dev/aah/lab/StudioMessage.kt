@@ -2,6 +2,7 @@ package dev.aah.lab
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -25,23 +26,51 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun StudioPrompt(text: String) {
     val colors = MaterialTheme.colorScheme
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var reading by rememberSaveable(text) { mutableStateOf(false) }
     var clipped by remember(text) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Surface(
             modifier = Modifier.padding(start = 26.dp).widthIn(max = 520.dp),
             shape = MaterialTheme.shapes.large,
-            color = colors.surfaceContainer, contentColor = colors.onSurface,
+            color = colors.primaryContainer, contentColor = colors.onPrimaryContainer,
         ) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 11.dp)) {
                 SelectionContainer {
-                    Text(text, style = MaterialTheme.typography.bodyMedium,
-                        maxLines = if (expanded) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis,
-                        onTextLayout = { if (!expanded) clipped = it.hasVisualOverflow })
+                    Text(text, style = MaterialTheme.typography.bodyLarge,
+                        maxLines = 5, overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { clipped = it.hasVisualOverflow })
                 }
-                if (clipped || expanded) TextButton(
-                    onClick = { expanded = !expanded }, modifier = Modifier.align(Alignment.End),
-                ) { Text(if (expanded) "收起" else "展开指令") }
+                if (clipped) TextButton(
+                    onClick = { reading = true }, modifier = Modifier.align(Alignment.End),
+                ) { Text("查看完整指令") }
+            }
+        }
+    }
+    if (reading) StudioTextDialog("任务指令", StudioSymbol.Chat, text) { reading = false }
+}
+
+@Composable
+internal fun StudioTextDialog(
+    title: String,
+    symbol: StudioSymbol,
+    text: String,
+    follow: Boolean = false,
+    onClose: () -> Unit,
+) {
+    val scroll = rememberScrollState()
+    var lastEnd by remember { mutableIntStateOf(0) }
+    LaunchedEffect(scroll.maxValue, follow) {
+        val end = scroll.maxValue
+        if (end == Int.MAX_VALUE) return@LaunchedEffect
+        if (follow && scroll.value >= lastEnd && !scroll.isScrollInProgress) scroll.scrollTo(end)
+        lastEnd = end
+    }
+    ToolDialogFrame(title, symbol, onClose) {
+        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(vertical = 16.dp)) {
+            SelectionContainer {
+                Text(text, style = if (symbol == StudioSymbol.Terminal)
+                    MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
+                    else MaterialTheme.typography.bodyLarge)
             }
         }
     }

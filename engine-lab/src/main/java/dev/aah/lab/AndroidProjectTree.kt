@@ -141,7 +141,7 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         val current = createBuildSnapshot().use { SourceInput.read(it.root, emptyList()) }
         val conflict = versionConflicts(expected, current.stamps) + current.omitted
         check(conflict.isEmpty()) { "工程已变化 · " + conflict.take(6).joinToString() }
-        val remaining = current.text.keys - files.keys
+        val remaining = restoreRemovals(current.text, files)
         check(remaining.isEmpty()) { "恢复需要移除文件，请改用副本 · " + remaining.take(6).joinToString() }
         val changed = files.filter { (path, text) -> current.text[path] != text }
         changed.keys.forEach(::requireFilePath)

@@ -2,7 +2,9 @@ package dev.aah
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import dev.aah.lab.AgentEngineKind
 import dev.aah.lab.EngineSession
+import dev.aah.lab.ProviderSettings
 import dev.aah.lab.TaskMode
 import java.net.InetAddress
 import java.util.UUID
@@ -11,7 +13,13 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.Dispatcher
+import okio.Buffer
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
@@ -44,6 +52,42 @@ class ProjectRecoveryDeviceTest {
     @Test fun continuesAfterExhaustedRetriesAndBuildsASignedApk() = checkRecovery(Scenario.RECOVER_NEXT_TURN)
 
     @Test fun persistent502StopsAfterOneContinuation() = checkRecovery(Scenario.PERSISTENT_502)
+
+    @Test fun kotlinRecoversWithoutReplayingASavedEdit() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("projectRecovery") == "true")
+        runBlocking {
+            for (scenario in Scenario.entries) {
+                ProjectRecoveryFixture.open().use { fixture ->
+                    val token = UUID.randomUUID().toString()
+                    val responses = RecoveryResponses(token, scenario)
+                    val settings = ProviderSettings("https://fixture.invalid", "deepseek-flash", token)
+                    val client = OkHttpClient.Builder().addInterceptor { chain ->
+                        val req = chain.request()
+                        val body = Buffer().apply { requireNotNull(req.body).writeTo(this) }
+                        val mock = responses.answer(req.url.encodedPath, req.method, req.header("Authorization"), body.readUtf8())
+                        Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(mock.status.split(" ")[1].toInt())
+                            .message("Recovery test").body((mock.getBody()?.readByteString() ?: okio.ByteString.EMPTY)
+                                .toResponseBody(mock.headers["Content-Type"]?.toMediaType())).build()
+                    }.build()
+                    ProjectRecoveryTools.provider(settings, TaskMode.PROJECT, client).use { provider ->
+                        val result = withTimeout(if (scenario.buildsApk) 480_000L else 90_000L) {
+                            EngineSession(fixture.app, AgentEngineKind.KOTLIN).run(provider = provider, tools = fixture.tools,
+                                workspace = fixture.workspace, log = {}, task = "Fix the counter in this Android project.",
+                                mode = TaskMode.PROJECT, authorizeTool = { _, _ -> })
+                        }
+                        assertNull(responses.problem.get())
+                        assertEquals(scenario.status, result.status)
+                        assertEquals(scenario.totalRequests, provider.requestCount)
+                        assertEquals(scenario.totalFailures, responses.failures.get())
+                        assertEquals(1, fixture.editCalls.get())
+                        assertTrue(RECOVERY_AFTER in fixture.tools.readFile(RECOVERY_COUNTER_PATH))
+                        assertEquals(if (scenario.buildsApk) 1 else 0, fixture.buildCalls.get())
+                        if (scenario.buildsApk) fixture.assertSignedApk() else assertNull(fixture.artifact.get())
+                    }
+                }
+            }
+        }
+    }
 
     private fun checkRecovery(scenario: Scenario) {
         assumeTrue(InstrumentationRegistry.getArguments().getString("projectRecovery") == "true")
@@ -101,10 +145,13 @@ class ProjectRecoveryDeviceTest {
         @Volatile var lastResponseWas502 = false
             private set
 
-        @Synchronized override fun dispatch(request: RecordedRequest): MockResponse = try {
-            check(request.path == "/responses" && request.method == "POST" &&
-                request.getHeader("Authorization") == "Bearer $token") { "Invalid endpoint, method or authorization" }
-            val input = JSONObject(request.body.readUtf8()).getJSONArray("input")
+        override fun dispatch(request: RecordedRequest) =
+            answer(request.path, request.method, request.getHeader("Authorization"), request.body.readUtf8())
+
+        @Synchronized fun answer(path: String?, method: String?, auth: String?, body: String): MockResponse = try {
+            check(path == "/responses" && method == "POST" &&
+                auth == "Bearer $token") { "Invalid endpoint, method or authorization" }
+            val input = JSONObject(body).getJSONArray("input")
             round++
             check(round <= scenario.totalRequests) { "Retry budget exceeded (request $round)" }
             val continued = input.toString().contains("Continue the original task")

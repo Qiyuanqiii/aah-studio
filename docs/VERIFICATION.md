@@ -1,5 +1,126 @@
 # 编程助手实测
 
+## 手机与平板交互精修 · 2026-12-14
+
+本轮在 D 盘工作区直接联调，没有提交或发布。[交互规格](STUDIO_INTERACTION_SPEC.md)覆盖对话、工程与文件、任务、作品、设置、权限及各自详情。可在本机打开[前后对比、手机和平板录屏](../output/AAH-UX-20261214/index.html)、[完整报告](../output/AAH-UX-20261214/REPORT.md)与[最终 ARM64 调试 APK](../output/AAH-UX-20261214/AAH-Studio-UX-arm64-v8a-debug.apk)。
+
+| 环境 | 实测与证据 |
+| --- | --- |
+| Windows 主机 | JDK 17、Gradle 9.3.1。x86_64 和 arm64-v8a 离线编译主包与测试包。最终 [JVM 测试](../output/AAH-UX-20261214/verification/jvm.txt) 30 个类、190 项通过、0 跳过。 |
+| Android 16 模拟器，x86_64，16 KiB | [有构建记录](../output/AAH-UX-20261214/verification/navigation-9.txt)和[首次使用](../output/AAH-UX-20261214/verification/navigation-10.txt)各跑同一组 4 项导航测试。另有 19 项[设备回归](../output/AAH-UX-20261214/verification/regression-7.txt)，覆盖本地协议、双引擎权限边界、恢复、输出上限和 JavaScript。测试按逐项终态计数。 |
+| 模拟器真实操作 | 首次保存并发送使用无效域名和测试字符串，拒绝后模型请求为 0。实测文件冲突、恢复与撤销、SQLite 小库、SVG、工程脚本、构建和系统安装。计数器第 2 版归档与已安装 APK 的 SHA-256 一致，启动后按控件点击并读回 0 → 1 → 2。临时安装来源权限已恢复，未开启无障碍服务。 |
+| 模拟器真实错误 | 在隔离的工程副本中临时将计数器的加一改为加零。失败记录给出 `CounterTest.increasesTheCount`，对话和详情日志各保留一份诊断。还原源码并比对哈希后点「重试」，25 秒完成，JUnit 通过并生成调试 APK。另构造一条长断言，核对完整报告、队列回执和任务摘要在日志中合并显示。故障注入和源码修正由测试人员完成。 |
+| Android 17 小米平板 25079RPDCC，ARM64，4 KiB | [增量覆盖安装与设备回读](../output/AAH-UX-20261214/verification/physical.txt)。保留原有设置，仅查看已有密钥提示。验证抽屉、审批页、附件、工程标签、任务、作品与空作品跳转构建。退出后未见活动服务。没有在平板上安装示例或执行模型请求。 |
+| 安装包 | 两个 ABI 均为 v2 单个 Android Debug 证书，`zipalign -c -P 16 4` 通过。ELF 分别检查主包及 Kotlin 工具链，[ARM64](../output/AAH-UX-20261214/verification/arm64-v8a-elf.txt) 为 6/6 和 41/41，[x86_64](../output/AAH-UX-20261214/verification/x86_64-elf.txt) 为 6/6 和 42/42。ARM64 SHA-256 为 `aeaece5058ec20ab9fbc6acdff04085841e31f8e32356bfde3390a9742e75706`。 |
+
+**复跑方法**　以下为项目根目录下的 PowerShell 命令。将 `$serial`、`$emptyUser`、`$buildUser` 分别设为专用模拟器序列号、全新用户和有构建记录的测试用户。切换至相应用户后执行各自的测试命令。先保存和安装匹配架构的调试主包和测试包，两次打包默认使用同一输出路径。测试同时覆盖导航与真实控制器上的本地提问和计划夹具。仅在无作品、无进行中任务的全新用户下设置 `studioUiEmpty`。在已授权测试工作区、刚完成一次本机构建并且重启会显示该构建的用户下，改用 `studioUiBuiltProject`。
+
+```powershell
+.\gradlew.bat :engine-lab:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest --offline --max-workers=3 -PlabAbi=x86_64
+.\gradlew.bat :engine-lab:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest --offline --max-workers=3 -PlabAbi=arm64-v8a
+$runner = "dev.aah.test/androidx.test.runner.AndroidJUnitRunner"
+$nav = "dev.aah.StudioNavigationDeviceTest"
+adb -s $serial shell am instrument --user $emptyUser -w -r -e class $nav -e studioUi true -e studioUiEmpty true $runner
+adb -s $serial shell am instrument --user $buildUser -w -r -e class $nav -e studioUi true -e studioUiBuiltProject true $runner
+```
+
+实测时通过临时 Gradle 初始化脚本将 `:app` 输出改到 C 盘，两个 ABI 的 APK 独立保存。签名、对齐与 19 项回归的命令在[本机报告](../output/AAH-UX-20261214/REPORT.md)。手机与平板录屏均来自模拟器。未重新做云端计费、真实对外分享、Shizuku 写回、长库翻页或独立 Gradle 作业的设备验收。下文中的云端成绩对应各自注明的历史构建。
+
+**中途失败和修复**　低高度横屏弹出键盘后，旧输入区只剩 51 px，打开附件会立刻收回。调整条件后，430 dpi 下输入、加号和发送的可点击区域均高 129 px（48 dp）。UX11 编译时因 `maxHeight` 隐式接收者报错，已改用明确作用域。新模拟器缺少工作区授权导致 6 项失败，系统授权后 19 项通过。另一次漏传测试开关，20 项均为 `-4` 跳过，未计为通过。打开旧构建后，最新任务仍是另一条取消记录，重启回到工程起始页，导航夹具因此有 1 项等不到「已完成」。重新实际构建后 4 项通过。初始失败与复测日志均保留。
+
+## Kotlin 工程首轮复测 · 2026-12-14
+
+[规格](AAH_PROJECT_TURN_SPEC.md) · [对照与计量](ENGINE_BENCHMARK.md) · [交互报告](../output/AAH-FirstPass-20261214/REPORT.html) · [逐项报告](../output/AAH-FirstPass-20261214/REPORT.md) · [最终 ARM64 调试包](../output/AAH-FirstPass-20261214/ui/AAH-Studio-first-pass-arm64-v8a-debug.apk)
+
+| 层次 | 主测版 9b4dd2d0 | 最终版 772e3c0b |
+| --- | --- | --- |
+| 主机 | 29 类 176 项 JVM 测试通过 | 29 类 178 项通过，另覆盖边衬与路径指引 |
+| ARM64 平板回归 | 19/19 通过 | 19/19 通过，单独跑过的预算用例已包含在内 |
+| 平板短任务 | 正式真实模型双方各 4/4，固定回放双方各 4/4，四项各一次预热另计 | 未重复调用短任务 |
+| 真实 DeepSeek 原三题 | AAH 8/9，Codex 6/9，四次拒绝保留 | AAH 3/3，Codex 2/3，拒绝一次，单列统计 |
+| 只读 Android 16 模拟器 | 每题每引擎第一份合格原 APK，共 6 份。记账和计数共 4 次中心点击无效 | 5 份合格原 APK，240、440 dpi 中心点击通过。Codex 记账重启两次都未保留主题，收支数据保留。历史题仅 AAH 有合格 APK |
+| APK | 同签名原位更新，宿主与 14 份样例通过签名、ZIP 和 ELF 对齐检查 | 同签名原位更新，宿主与 5 份样例通过相同检查 |
+
+- 使用 JDK 17 和 Gradle Wrapper 离线执行 :engine-lab:testDebugUnitTest、:app:assembleDebug、:app:assembleDebugAndroidTest，labAbi=arm64-v8a。构建脚本隔离 app 输出目录。测试包与宿主均用 Android Build Tools 检查签名与 16 KiB ZIP 对齐。两版宿主的 6/6 APK ELF、41/41 Kotlin 运行时 ELF 均通过，各样例 1/1。原生库与前次平板安装包逐字节一致。宿主版本号仍为 0.17.2（19），最终 SHA-256 为 772e3c0b8c80336f56815ff670bb2a9fe7f5a0f4355fdfd0ababf6ba69d8d659。
+- 主测与追加共 24 个真实首轮，没有重新授权、换引擎、重跑失败项或人工改生成物。发起新请求的次数连同短任务和预热为 209，有 209 份用量回报。首轮独立复算工具的 11 项测试通过。[原始配置复查](../output/AAH-FirstPass-20261214/ui/checks/postflight.txt)与[平板结束状态](../output/AAH-FirstPass-20261214/checks/tablet-after.json)保留在本地。恢复原测试包与 USB 常亮设置，不变更电池豁免和无障碍。保留当前宿主和 24 份测试快照，实测合计约 111.8 MiB。
+- 追加版的两份记账应用分别按元和分导出。真实回读 90.21 / −3.97 元，重启后余额 86.24 元，搜索命中 Lunch 并排除 Main。主测 Codex 记账使用应用私有导出目录，仅确认界面提示。追加 AAH 记账回读 CSV 后，收键盘操作让应用退回桌面，重新打开同一包确认数据，未重复导出。计数应用验证计数、收藏、组合筛选、退出重启和取消收藏。实机新装仍受前次系统拒绝限制，本轮只在模拟器安装生成物。平板为 4 KiB 页，16 KiB 模拟器使用 ARM64 转译。
+- [离线工具](../output/AAH-FirstPass-20261214/verify.py)复算原始基线、三组和追加组，保留失败。对照 HTML 以 320、360、390、768、1440 px 五档宽度检查布局、分组切换、原始链接、截图、键盘操作及本地字体加载。
+
+## 小米平板与 DeepSeek 双引擎实测 · 2026-12-14
+
+[交互报告](../output/AAH-Tablet-20261214/REPORT.html) · [完整记录](../output/AAH-Tablet-20261214/REPORT.md) · [复测方法](TABLET_ENGINE_ACCEPTANCE.md) · [原始数据定义及对照表](ENGINE_BENCHMARK.md)
+
+- **主机与安装包**　重新执行 `:engine-lab:testDebugUnitTest`，28 个类共 169 项通过，零失败、错误或跳过。ARM64 使用下节列出的 0.17.2（19）双引擎调试包，SHA-256 以 `e45fe6af` 开头。主机和实机安装包相同。v2 签名、`zipalign -c -P 16 4`、APK 的 6 个 ELF 和 Kotlin 运行时的 41 个 ELF 通过。平板实际使用 4096 字节页。自动化脚本仅属于测试端。
+- **平板与配置**　小米 25079RPDCC，Android 17 API 37，ARM64，1880 × 3008。按相同证书原位更新主应用，前后在机内确认官方 HTTPS、`deepseek-flash`、HIGH、256,000 和持久化目录读写权。未导出凭据或更改模型。结束后主应用保留双引擎版，原 `dev.aah.test` 测试包已恢复并核对原始摘要。
+- **正式配对**　确认一对真实只读调用后，四个任务各预热一对，交替跑四对。每路 16/16。真实 DeepSeek 合计 156.493 / 171.277 秒、57,657 / 287,093 Token，平板独立固定回放为 114.305 / 122.085 秒。顺序均为 AAH / Codex。真实模型在一次写入确认后由本地模拟三次 502，两条恢复路径均只写入一次，复测后产生签名 APK。
+- **复杂任务**　15 个云端回合及 3 次离线复核均保留记录。小票、记账、历史收藏和预算各产生两份有效 APK，共 8 份，原始单测文件和构建配置未交给模型改写。严格验收保留 AAH 小票第一步不符及 Codex 预算版最终回合失败。各 APK 的 v3 签名、包名、版本号、ZIP 对齐、CRC 和唯一 ARM64 ELF 通过。两种引擎都出现过被拒绝或请求耗尽，需要独立续作。
+- **后台对照**　首次无界面插桩执行停在第 4 项，观察到 `do_freezer_trap`，切回应用后继续。测试进程直接启动窗口的探针也有一次超时。改由 ADB 打开 AAH 并等待前台回执后做正式模型对照。另按下节同一 18 项选择器做后台回归，USB 保持亮屏且仅豁免 AAH 时分别为 127.670 秒和 129.991 秒。撤销豁免而保持 USB 亮屏后，129.006 秒通过 18/18。最后恢复 USB 常亮原值 0，全局省电保持 0，AAH 不在用户豁免名单。不能由此确认厂商冻结的唯一原因或熄屏持续运行。
+- **安装与交互**　小米首次新装小票返回 `INSTALL_FAILED_USER_RESTRICTED`，确认无测试应用，未重复该操作，未开启平板无障碍。只读 `AAH_API36_16K` 模拟器采用 x86_64 和系统 ARM64 转译，直接安装平板产物，逐份核对摘要。两套计数器均验证收藏、组合筛选、冷启动和取消收藏。记账应用均验证输入保护、收入 90.21、支出 3.97、净额 86.24、分类与备注检索、CSV 回读及主题持久化。原签名覆盖升级至版本 2 后原记录仍在，预算 10.00 显示剩余 6.03，改为 3.00 后超支 0.97，冷启动后仍正确。
+- **AAH 自身的交付工具**　另用只读模拟器运行独立测试适配器，将两份平板小票交给正式的 `ProjectInstallation` 及 `GuiVerifier`。操作员通过系统安装确认并在设置打开临时服务。首次安装后服务未连接，验收停止。重新连接后核验同一安装摘要，未重复安装。两份应用均确认 0 → 275 → 550，获取目标窗口图像并核对摘要。服务和测试应用已复原，模拟器已关闭。适配器直接调用交付组件，未走完整模型会话审批链。
+- **边界**　按不同快照重启进程做的是同日续作。未验证跨自然日续作、真实断网、平板系统新装或平板跨应用观察，未向云端发送截图。各阶段证据不能合并为一次无人介入的平板端任务。所有云端试跑、恢复、失败和续作合计 299 份用量、2,210,086 Token，未核对实付金额。
+
+## AAH Studio 双引擎模拟器实测 · 2026-12-13 至 12-14
+
+本轮从 `5bceed1` 的工作区开始。实现边界和逐项验收见[双引擎规格](AAH_ENGINE_SPEC.md)，计时方法、每项结果与复测命令见[引擎对比](ENGINE_BENCHMARK.md)。
+
+### 引擎与任务
+
+- `:engine-lab:testDebugUnitTest` 共 28 个测试类，169 项通过，0 失败、0 错误、0 跳过。覆盖工具整批校验、回执配对、重复 ID、预算、超时、回合恢复、模型流终态、引擎偏好及旧任务兼容。
+- Android 16 API 36 的只读 x86_64 模拟器页大小 16,384 字节。标准包 `dev.aah` 运行 18 项设备回归，逐项核对 18 个成功终态，没有跳过。`CodexProtocolDeviceTest` 4 项、`ProjectRecoveryDeviceTest` 5 项、`ResponsesOutputLimitDeviceTest` 2 项、`DualEngineBoundaryDeviceTest` 6 项及 `StudioWorkflowDeviceTest` 1 项。协议事件由测试程序构造，应用宿主、Codex 进程、AAH 协程、SAF 访问、编译器、签名器和脚本沙箱实际运行。
+- 两个引擎分别验证一次 502、重试用尽后续作并构建签名 APK、持续 502 用尽预算。每个场景仅有一次成功修改。截断的工具调用没有写入。未知工具未进入审批，拒绝没有后续写入，取消时已阻塞的 Kotlin 请求被关闭。
+- 并行工具使用两个有同步屏障的子任务，回读各自请求和返回顺序，核对与主任务相同的引擎启动路径。合成图像带历史的测试禁止所有工具。此处验证的是输入协议与隔离，未评价真实视觉理解、第三方 MCP 服务或真实云端并发质量。
+
+### 界面、连接故障与实际恢复
+
+手机选择 AAH 后强制停止并重新打开，选择仍为 AAH。平板宽度的深色布局改回 Codex，偏好已写入。早期设置截图中的 `gpt-5` 为模拟器已有的本机测试端点标识。正式模型测试使用另外指定的 Qwen 模型，不读取该设置。
+
+界面测试包首次冷启动被 2560 MiB 模拟器的低内存管理回收一次，系统记录为 `LOW_MEMORY`。重新启动后完成了下述流程。该事件发生在提交界面任务之前，未纳入计时样本。
+
+正常会话界面使用独立测试应用 `dev.aah.pairtest`，与标准应用分开存储。临时构建只为 `127.0.0.1` 增加本轮测试服务的公钥证书，保持禁止明文。通过界面保存同一本机 Qwen 模型并按次审批。AAH 写入和回读 `Square.kt` 后，长时间等待审批触发下一个模型请求的连接故障。服务声明 `Keep-Alive: timeout=5`。两次探测均显示同一连接空闲 0.25 秒仍可用，空闲 7 秒后复用失败。
+
+改用服务声明的保活期限，保留单次 POST 和原请求预算。将默认引擎改为 Codex，覆盖升级隔离测试包。任务中心在等待网络与重新确认时仍显示 AAH。恢复后用 3 次模型请求完成原任务，只列目录和读取文件。日志统计仅一次写入。前后文件为 44 字节，修改时间不变，SHA-256 均为 `ffb1ec1bbfa8eccec443bbbf6698bed3dd23dd9b2a6db7810b3f5a1cb4a27be6`。同一会话下一轮审批显示 Codex，实际启动 Rust 子进程，经批准读取同一文件，回答 `square(13) = 169`，没有再次写入。此轮是阅读源码回答，未执行该函数。
+
+### 设备回归命令
+
+使用独立模拟器和专用空白工作区，先按[复测说明](ENGINE_BENCHMARK.md)安装标准应用与设备测试包。下列选择器排除需要真实云端账户的其他测试。需要授权的计费测试不会作为默认回归的一部分。
+
+```powershell
+$tests = @('dev.aah.CodexProtocolDeviceTest', 'dev.aah.ProjectRecoveryDeviceTest',
+  'dev.aah.ResponsesOutputLimitDeviceTest#continuesInTheSameThreadWithoutExecutingTheTruncatedWrite',
+  'dev.aah.ResponsesOutputLimitDeviceTest#upgradesPreviousModelDefaultsAndPreservesExplicitSettings',
+  'dev.aah.DualEngineBoundaryDeviceTest', 'dev.aah.StudioWorkflowDeviceTest') -join ','
+adb -s emulator-5562 shell am instrument -w -r -e class $tests -e codexFixture true -e projectRecovery true `
+  -e aahOutputLimit true -e aahDual true -e projectWorkflowFixture true dev.aah.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+### 构建与环境
+
+调试包沿用 0.17.2（19）。从 x86_64 切换到 ARM64 时，原有增量输出出现 `compressDebugAssets` 重复 ZIP 条目，未清理原工作区。通过 Gradle `-I` 为本轮 `:app` 分别选择空输出目录。以下为同样做法，运行前先准备目标 ABI 的依赖。构建后及时保存 APK，再切换构建目标。
+
+```groovy
+beforeProject { p ->
+    if (p.path == ":app") {
+        def abi = p.providers.gradleProperty("labAbi").getOrElse("arm64-v8a")
+        p.layout.buildDirectory.set(new File(p.rootDir, "output/engine-build/" + abi))
+    }
+}
+```
+
+两份 `dev.aah` 调试 APK 使用同一 Android Debug 证书，SHA-256 为 `70b55f3c28ddbad792e20fec515c5d3b2fefdd02e0ffe7f9feb1bb058cb62e10`。`apksigner verify --verbose --print-certs` 确认 v2 签名。两包均通过 `zipalign -c -P 16 4` 和 `tools/verify_android_elf.py`，各有 433 个唯一 ZIP 条目，CRC 完整。清单禁止明文连接，未包含实验网络信任配置、私钥或模型权重。均保留 Codex 动态库。
+
+| ABI | 字节 | 应用 ELF | Kotlin 运行时 ELF | APK SHA-256 |
+| --- | ---: | ---: | ---: | --- |
+| [arm64-v8a](../output/AAH-Engines-20261213/checks/package-arm64-v8a.txt) | 399071215 | 6/6 | 41/41 | `e45fe6afa05b1f104afb1f7d0c1f67813dbeedec8bb5c8b6b08efa889cca4c4f` |
+| [x86_64](../output/AAH-Engines-20261213/checks/package-x86_64.txt) | 412887157 | 6/6 | 42/42 | `7d7fe68d1fb6ec60d8197b977564121572b9d249aaec426b08caf60209545d29` |
+
+### 模型实测与复核
+
+[标准包实测记录](../output/AAH-Engines-20261213/checks/measured-apks.txt)显示，最终模拟器安装的应用及测试包与主机的 SHA-256 分别一致。使用本机的 Qwen3-4B-Instruct-2507 Q4_K_M，四项任务各自每路预热一次，再交错执行四对。两路各通过 16/16，16 对初始输入摘要均匹配。AAH 累计 231.600 秒、53,294 Token，Codex 333.375 秒、342,792 Token。服务报告用量包括重复输入。单独的固定回放各 16/16 通过，分别用时 108.038 与 120.356 秒，不调用模型。
+
+独立验收的首轮复核从主机测试 XML、模拟器记录和真实模型逐轮数据重新计算了通过数、耗时与用量。两路正式计时都保留慢样本和出错后重试的时间。两次实验的原始记录在[本地验证报告](../output/AAH-Engines-20261213/REPORT.md)中分别列出。[交互报告](../output/AAH-Engines-20261213/REPORT.html)在 390、768 和 1440 像素宽度下检查了指标切换、原始记录与本地图片，无外部请求。
+
+上述 Qwen 实验进行时未连接 ARM64 平板，未发送计费请求。后续平板云端结果见本文首节。实验使用的本机模型服务和只读模拟器已关闭。模拟器的结果不能直接推算到实机或云端。
+
 ## AAH Studio 动效回归 · 2026-12-12
 
 [手机原速对照](../output/AAH-Motion-20261212/AAH-motion-compare.mp4) · [平板深色侧栏](../output/AAH-Motion-20261212/03-tablet-dark.mp4) · [分轮帧耗时、原片与调试包](../output/AAH-Motion-20261212/REPORT.md)

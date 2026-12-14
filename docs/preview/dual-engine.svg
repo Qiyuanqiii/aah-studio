@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 792" width="1120" height="792" role="img" aria-labelledby="title desc">
+  <title id="title">AAH Studio 双引擎架构</title>
+  <desc id="desc">模型任务入队时选定 AAH Kotlin 或 Codex Rust。两个引擎共用同一模型连接、工具执行器与审批。手动构建和测试独立运行。</desc>
+  <defs>
+    <style>
+      text { font-family: "OPPO Sans 4.0", "OPPO Sans", "Microsoft YaHei", "PingFang SC", sans-serif; fill:#29263c; text-anchor: middle; }
+      .title { font-size:32px; font-weight:700; text-anchor:start; }
+      .meta { font-size:17px; fill:#675e7d; text-anchor:end; }
+      .h { font-size:23px; font-weight:650; }
+      .sub { font-size:18px; fill:#5e5970; }
+      .light { fill:#fff; }
+      .code { font-size:18px; fill:#6444bd; font-weight:550; }
+      .card { stroke-width:1.5; stroke:#dfdceb; fill:white; }
+      .wire { fill:none; stroke:#8c78cb; stroke-width:2.5; stroke-linejoin:round; }
+    </style>
+    <marker id="end" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+      <path fill="#8c78cb" d="M0 0 10 5 0 10Z"/>
+    </marker>
+  </defs>
+  <rect width="1120" height="792" rx="30" fill="#f8f7fc"/>
+  <text x="46" y="58" class="title">AAH Studio 双引擎架构</text>
+  <text x="1074" y="56" class="meta">Android　·　Kotlin + Jetpack Compose</text>
+  <rect x="46" y="88" width="1028" height="99" rx="21" fill="#6643bf"/>
+  <text x="560" y="128" class="h light">StudioQueue　→　StudioRunner　→　EngineSession</text>
+  <text x="560" y="160" class="sub light">新任务固定引擎，恢复与重试沿用原选择。宿主传入历史、工具、预算与审批规则。</text>
+  <g class="wire">
+    <path d="M560 187V204H293Q283 204 283 214V231" marker-end="url(#end)"/>
+    <path d="M560 204H827Q837 204 837 214V231" marker-end="url(#end)"/>
+  </g>
+  <rect x="46" y="234" width="474" height="134" rx="20" fill="#efe9ff" stroke="#cdbdf9" stroke-width="1.5"/>
+  <rect x="600" y="234" width="474" height="134" rx="20" class="card"/>
+  <text x="283" y="274" class="h">AAH · 原生 Kotlin</text>
+  <text x="283" y="308" class="code">AahEngine　/　AahResponses</text>
+  <text x="283" y="340" class="sub">进程内协程处理模型回合与工具回执</text>
+  <text x="837" y="274" class="h">Codex · Rust</text>
+  <text x="837" y="308" class="code">app-server　/　JSON-RPC</text>
+  <text x="837" y="340" class="sub">独立子进程管理线程与模型回合</text>
+  <g class="wire">
+    <path d="M283 368V387Q283 397 293 397H827Q837 397 837 387V368"/>
+    <path d="M560 397V425" marker-end="url(#end)"/>
+    <path d="M283 567V619" marker-start="url(#end)" marker-end="url(#end)"/>
+    <path d="M837 567V619" marker-start="url(#end)" marker-end="url(#end)"/>
+  </g>
+  <circle cx="560" cy="397" r="4.5" fill="#8c78cb"/>
+  <rect x="46" y="428" width="1028" height="134" rx="20" class="card"/>
+  <path d="M560 451V539" stroke="#e6e2ee" stroke-width="2"/>
+  <text x="283" y="468" class="h">共用模型连接</text>
+  <text x="283" y="502" class="code">CodexProvider　/　ModelVault</text>
+  <text x="283" y="534" class="sub">密钥管理、用量计数、响应校验</text>
+  <text x="837" y="468" class="h">共用工具执行器</text>
+  <text x="837" y="502" class="code">ToolExecutor　/　AgentToolGate</text>
+  <text x="837" y="534" class="sub">工具白名单、参数校验、审批和操作记录</text>
+  <text x="308" y="599" class="sub" style="text-anchor:start">HTTPS</text>
+  <text x="862" y="599" class="sub" style="text-anchor:start">授权范围内</text>
+  <rect x="46" y="624" width="474" height="94" rx="20" class="card"/>
+  <rect x="600" y="624" width="474" height="94" rx="20" class="card"/>
+  <text x="283" y="662" class="h">用户配置的模型</text>
+  <text x="283" y="694" class="sub">兼容 Responses API 的服务</text>
+  <text x="837" y="662" class="h">Android 工作区与设备</text>
+  <text x="837" y="694" class="sub">源码、MCP、JUnit、APK 签名与安装验收</text>
+  <text x="560" y="763" class="sub">两路共用任务记录与作品库。手动构建和编译测试可直接在设备上执行。</text>
+</svg>

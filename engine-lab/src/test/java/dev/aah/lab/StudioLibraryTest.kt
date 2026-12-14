@@ -9,6 +9,18 @@ class StudioLibraryTest {
     private val library = StudioLibrary(root.resolve("library"))
     private val path = "app/src/main/assets/picture.svg"
 
+    @Test fun olderVersionsRequiringDeletionMustOpenAsCopies() {
+        val first = mapOf("Counter.kt" to "a")
+        val extra = "CounterSnapshot.kt"
+        val second = first + (extra to "b")
+        assertEquals(setOf(extra), restoreRemovals(second, first))
+        assertEquals(setOf(extra), restoreRemovals(second, first + ("Other.kt" to "b")))
+        assertTrue(restoreRemovals(first, second).isEmpty())
+        assertTrue(restoreRemovals(first, first).isEmpty())
+        assertTrue(restoreRemovals(first, mapOf("Counter.kt" to "edit")).isEmpty())
+        assertEquals(listOf(extra), versionConflicts(second, second + (extra to "external edit")))
+    }
+
     @Test fun selectedContentSurvivesReplacementAndFailedCopy() {
         fun save(value: String) = library.save("uri-a", "same", null, SourceInput(mapOf(path to value)),
             texts = mapOf(path to value))
