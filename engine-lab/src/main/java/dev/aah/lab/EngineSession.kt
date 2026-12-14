@@ -45,6 +45,10 @@ interface SampleTools {
         require(firstColumn == 1)
         return readProjectLines(path, firstLine)
     }
+    fun readProjectLines(path: String, firstLine: Int, firstColumn: Int, maxLines: Int, maxChars: Int): String {
+        require(maxLines == PROJECT_PAGE_LINES && maxChars == PROJECT_PAGE_CHARS) { "当前工具不支持指定读取长度" }
+        return readProjectLines(path, firstLine, firstColumn)
+    }
     fun searchProject(query: String): String = throw UnsupportedOperationException()
     fun searchProject(query: String, directory: String, after: String): String {
         require(directory.isEmpty() && after.isEmpty())
@@ -454,6 +458,9 @@ class EngineSession @JvmOverloads constructor(
             val schema = allowedTools.getValue(requireNotNull(name))
             if (!matchesSchema(arguments, schema)) return toolResult(false, "Arguments do not match the tool schema.")
             return try {
+                if (name == "read_project_lines") {
+                    checkProjectPageLimits(arguments.int("max_lines", PROJECT_PAGE_LINES), arguments.int("max_chars", PROJECT_PAGE_CHARS))
+                }
                 val action: suspend () -> String = {
                     extensions[name]?.execute?.invoke(arguments) ?: when (name) {
                         "run_project_script" -> {
@@ -491,9 +498,11 @@ class EngineSession @JvmOverloads constructor(
                         }
                         "read_project_lines" -> {
                             val path = relativePath(arguments)
-                            val first = requireNotNull((arguments["first_line"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull)
-                            val column = (arguments["first_column"] as? JsonPrimitive)?.intOrNull ?: 1
-                            runInterruptible { tools.readProjectLines(path, first, column) }
+                            val first = requireNotNull(arguments.getValue("first_line").jsonPrimitive.intOrNull)
+                            val column = arguments.int("first_column", 1)
+                            val lines = arguments.int("max_lines", PROJECT_PAGE_LINES)
+                            val chars = arguments.int("max_chars", PROJECT_PAGE_CHARS)
+                            runInterruptible { tools.readProjectLines(path, first, column, lines, chars) }
                         }
                         in projectReadTools -> readProjectTool(tools, name, arguments)
                         "git_status" -> {
@@ -980,8 +989,12 @@ class EngineSession @JvmOverloads constructor(
                 "and the replacement content. Inspect status and details for conflicts or partial writes before retrying.",
                 listOf("edits"), structured = mapOf("edits" to patchEditsSchema())),
             toolSpec("read_file", "Read the beginning of a project text file. Use read_project_lines to continue reading.", listOf("path")),
-            toolSpec("read_project_lines", "Read a repository text page from a 1-based line. Pass the returned first_column for a continuation within a long line.",
-                listOf("path", "first_line", "first_column"), integers = setOf("first_line", "first_column"), optional = setOf("first_column")),
+            toolSpec("read_project_lines", "Read numbered text from a 1-based first_line and optional first_column (UTF-16). " +
+                "Limit the excerpt with max_lines (1–$PROJECT_PAGE_LINES) and max_chars (1–$PROJECT_PAGE_CHARS UTF-16 units). " +
+                "Use the returned position to continue, including within a long line.",
+                listOf("path", "first_line", "first_column", "max_lines", "max_chars"),
+                integers = setOf("first_line", "first_column", "max_lines", "max_chars"),
+                optional = setOf("first_column", "max_lines", "max_chars")),
             toolSpec("write_file", "Create or update a small UTF-8 project file.", listOf("path", "content")),
             toolSpec("replace_in_file", "Replace one unique literal in a project text file.", listOf("path", "old_text", "new_text")),
             toolSpec("build_apk", "Build and sign a debug APK from the selected project and run its JUnit tests. Returns diagnostics."),

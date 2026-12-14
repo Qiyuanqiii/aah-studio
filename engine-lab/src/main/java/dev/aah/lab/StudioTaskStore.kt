@@ -374,6 +374,20 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
         update { it.copy(delivery = value) }
     }
 
+    /** Keep the archive and job history, but do not present them as evidence for edited sources. */
+    @Synchronized fun invalidateSourceEvidence() = update { task ->
+        val lastJob = task.gradleJobs.lastOrNull { it.changeId == task.changeId }
+        task.copy(
+            delivery = task.delivery.takeUnless { task.deliveryChangeId == task.changeId },
+            run = requireNotNull(task.run).withFacts(
+                "version" to null, "apk" to null, "tests" to null, "files" to null,
+                "installed" to null, "installReceipt" to null, "launched" to null,
+                "verified" to null, "visual" to null, "uiReceipt" to null,
+                "lastJobBeforeEdit" to lastJob?.jobId,
+            ),
+        )
+    }
+
     @Synchronized fun saveConversationSummary(previous: StudioConversationMemory, consumed: Int, summary: String) {
         ensureRunning()
         check(record.memory == previous) { "待整理的会话内容已变更" }

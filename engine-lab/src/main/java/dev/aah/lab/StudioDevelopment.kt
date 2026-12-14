@@ -36,6 +36,14 @@ internal fun missingDelivery(run: StudioRun): String? {
     return null
 }
 
+internal fun StudioTaskRecord.isCurrentGradleJob(id: String): Boolean {
+    // Jobs are appended in submission order and evicted oldest first. A job always
+    // tests its submitted snapshot, even when its status arrives after a later edit.
+    val boundary = run?.fact("lastJobBeforeEdit")
+    return gradleJobs.asReversed().takeWhile { it.jobId != boundary }
+        .any { it.jobId == id && it.changeId == changeId && it.project == target }
+}
+
 internal class StudioDevelopment(private val execution: StudioTaskExecution) {
     private val state get() = requireNotNull(execution.record.run)
     fun facts(vararg updates: Pair<String, String?>) = execution.checkpoint { it.withFacts(*updates) }
@@ -82,18 +90,17 @@ internal class StudioDevelopment(private val execution: StudioTaskExecution) {
     fun result(name: String, success: Boolean, text: String) {
         if (name == "install_project_apk" && !success)
             throw TaskHold(RunPhase.REVIEW, "安装未确认，已保留 APK · ${text.take(200)}")
-        if (success && name in setOf("write_file", "replace_in_file", "apply_project_patch")) {
-            facts("version" to null, "tests" to null, "installed" to null, "verified" to null, "launched" to null,
-                "visual" to null, "uiReceipt" to null, "apk" to null, "files" to null)
-        }
         if (name == "gradle_job_status" && success) {
             val job = Json.parseToJsonElement(text).jsonObject
             val id = job.getValue("job_id").jsonPrimitive.content
-            if (execution.record.gradleJobs.none { it.jobId == id && it.changeId == execution.record.changeId }) return
-            val tests = job["tests"]?.jsonPrimitive?.longOrNull ?: 0
-            val failed = listOf("failures", "errors").sumOf { job[it]?.jsonPrimitive?.longOrNull ?: 0L }
+            if (!execution.record.isCurrentGradleJob(id)) return
             when (job.getValue("state").jsonPrimitive.content) {
-                "succeeded" -> if (tests > 0 && failed == 0L) facts("tests" to text)
+                "succeeded" -> {
+                    val passed = passedGradleTests { key -> (job[key] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull }
+                    if (passed != null) execution.checkpoint { run ->
+                        if (execution.record.isCurrentGradleJob(id)) run.withFacts("tests" to text) else run
+                    }
+                }
                 "cancelled", "interrupted" -> throw TaskHold(RunPhase.REVIEW, "原 Gradle 作业已停止，请核对日志")
             }
             return

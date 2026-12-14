@@ -67,7 +67,25 @@ class ProjectRepositoryContextTest {
         val second = ProjectTextSearch("needle")
         assertNull(ProjectTextReader(bytes.inputStream()).use { second.scan(path, it, cursor) })
         assertEquals(listOf(1, 2), second.matches.map(ProjectTextMatch::line))
+        assertEquals(listOf(999_998, 1), second.matches.map(ProjectTextMatch::column))
         assertTrue(second.matches.all { it.path == path && "needle" in it.preview })
+    }
+
+    @Test fun searchColumnsCanResumeWithinALongLineAcrossAChunkAndUnicode() {
+        val text = "头\r\n" + "a".repeat(4092) + "🐾needle and more"
+        for (regex in listOf(false, true)) {
+            val search = ProjectTextSearch("needle", regex)
+            ProjectTextReader(text.byteInputStream()).use { assertNull(search.scan("note", it, null)) }
+            val match = search.matches.single()
+            assertEquals(2, match.line)
+            assertEquals(4095, match.column)
+            assertEquals(" [first_column=4095]", match.columnHint)
+            ProjectTextReader(text.byteInputStream()).use {
+                val page = it.readPage(ProjectTextPosition(match.line, match.column), 6, 1)
+                assertEquals("needle", page.content)
+                assertEquals(ProjectTextPosition(2, 4101), page.next)
+            }
+        }
     }
 
     @Test fun searchSkipsBinaryAndContinuesOnTheNextMatchingLine() {

@@ -287,7 +287,8 @@ internal class StudioRunner(
             }
             val delegated = EngineSession.toolNames(mode, enableProjectScripts = scripts, enableGradleJobs = gradleTools != null) +
                 scopedExtensions.map(AgentExtensionTool::name)
-            val coordinator = if (mode.androidProject || mode == TaskMode.CODE) ProjectToolCoordinator() else null
+            val coordinator = if (mode.androidProject || mode == TaskMode.CODE)
+                ProjectToolCoordinator(execution::invalidateSourceEvidence) else null
             val parentGate = coordinator?.actor()
             val orchestration = if (coordinator != null && parentGate != null) {
                 val childCount = AtomicInteger()
@@ -638,7 +639,7 @@ internal class StudioRunner(
                     val result = if (done) "回读已确认写入 ${parts[2]}" else "回读无变更，重新审批后可执行 ${parts[2]}"
                     execution.checkpoint { it.withFacts("before:$id" to null).copy(pending = it.pending - id,
                         executed = if (done) it.executed + (id to result) else it.executed).note(result) }
-                    if (done) development.result(parts.first(), true, result)
+                    if (done) execution.invalidateSourceEvidence()
                     continue
                 }
             }

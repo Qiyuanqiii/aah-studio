@@ -13,7 +13,7 @@ import kotlinx.serialization.json.JsonPrimitive
 internal class ProjectFileChanged(path: String) : IllegalStateException("本轮已有其他任务写入 $path，请重新读取后再写入。")
 
 /** One project and approval UI are shared by the parent and its children. */
-internal class ProjectToolCoordinator {
+internal class ProjectToolCoordinator(private val onSourceChange: () -> Unit = {}) {
     private val mutex = Mutex()
     private val revision = mutableMapOf<String, Int>()
     private var denial: ToolApprovalDenied? = null
@@ -45,6 +45,8 @@ internal class ProjectToolCoordinator {
                 } catch (error: Exception) {
                     // A document provider can report an error after writing part of a file.
                     if (written != null && dispatched) markChanged(written)
+                    if (dispatched && (written != null || name == "apply_project_patch") &&
+                        error !is IllegalArgumentException) onSourceChange()
                     throw error
                 }
                 when (name) {
@@ -55,16 +57,22 @@ internal class ProjectToolCoordinator {
                     }
                     "apply_project_patch" -> {
                         val patch = Json.parseToJsonElement(result) as JsonObject
-                        (patch["changed"] as? JsonArray).orEmpty().forEach { item ->
+                        val changed = (patch["changed"] as? JsonArray).orEmpty()
+                        changed.forEach { item ->
                             val changedPath = (item as JsonPrimitive).content
                             seen[changedPath] = markChanged(changedPath)
                         }
                         val failure = patch["failure"] as? JsonObject
-                        if (failure?.get("may_have_changed") == JsonPrimitive(true)) {
-                            markChanged((failure.getValue("path") as JsonPrimitive).content)
-                        }
+                        val uncertain = failure?.get("may_have_changed") == JsonPrimitive(true)
+                        if (uncertain) markChanged((requireNotNull(failure).getValue("path") as JsonPrimitive).content)
+                        // A partial patch reports success=false. Invalidate before another
+                        // actor can build, present or submit tests for the next revision.
+                        if (changed.isNotEmpty() || uncertain) onSourceChange()
                     }
-                    else -> if (written != null) seen[written] = markChanged(written)
+                    else -> if (written != null) {
+                        seen[written] = markChanged(written)
+                        onSourceChange()
+                    }
                 }
                 result
             }

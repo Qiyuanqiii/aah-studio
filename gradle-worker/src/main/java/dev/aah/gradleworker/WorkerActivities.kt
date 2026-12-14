@@ -263,6 +263,10 @@ class BuildActivity : Activity() {
 
     private fun finishBuild(result: BuildResult) {
         val reply = Intent().putExtra("exitCode", result.exitCode).putExtra("diagnostics", result.diagnostics)
+        result.tests?.let {
+            reply.putExtra("tests", it.tests).putExtra("failures", it.failures)
+                .putExtra("errors", it.errors).putExtra("skipped", it.skipped)
+        }
         result.apk?.let {
             reply.data = FileProvider.getUriForFile(this, "dev.aah.gradleworker.artifacts", it)
             reply.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
