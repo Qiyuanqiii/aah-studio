@@ -20,7 +20,7 @@ internal class AahResponses(private val turn: AgentTurn) {
         }
     })
     private val progress = if (turn.mode.androidProject && tools.isNotEmpty()) {
-        ProjectProgress(turn.tools.any { it["name"] == JsonPrimitive("build_apk") })
+        ProjectProgress(turn.tools.any { it["name"] == JsonPrimitive("build_apk") }, turn.projectPreflight)
     } else null
     private val served = mutableMapOf<String, AahCall>()
     private var remaining = turn.mode.toolCalls
@@ -179,7 +179,7 @@ internal class AahResponses(private val turn: AgentTurn) {
 }
 
 /** Only observed outcomes enter developer context. Tool data stays in the corresponding output. */
-private class ProjectProgress(private val canBuild: Boolean) {
+private class ProjectProgress(private val canBuild: Boolean, private val preflight: String?) {
     private var receipts = 0
     private var lastBuild: Boolean? = null
     private var wrote = false
@@ -205,6 +205,8 @@ private class ProjectProgress(private val canBuild: Boolean) {
     }
 
     fun summary(requests: Int?) = buildString {
+        // Free space and device capabilities can change between turns with the same history.
+        if (preflight != null) append(preflight)
         append("Tool receipt count this turn is $receipts. ")
         if (workflow) {
             append("A workflow may have changed the project. Check the current state before relying on earlier results. ")

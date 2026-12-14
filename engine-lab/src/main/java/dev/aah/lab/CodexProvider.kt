@@ -80,7 +80,10 @@ class CodexProvider @JvmOverloads internal constructor(
     upstream: OkHttpClient.Builder,
     private val requestLimit: Int = mode.modelRequests,
     private val reserveRequest: () -> Boolean = { true },
+    // The device comparison harness counts one report per positive total_tokens.
     private val usage: (Long) -> Unit = {},
+    private val usageDetails: ((ResponsesUsage) -> Unit)? = null,
+    private val nanoTime: () -> Long = System::nanoTime,
 ) : AutoCloseable {
     constructor(settings: ProviderSettings, allowed: Set<String>, mode: TaskMode = TaskMode.CODE, onError: (String) -> Unit = {}) :
         this(settings, allowed, mode, onError, OkHttpClient.Builder())
@@ -214,7 +217,7 @@ class CodexProvider @JvmOverloads internal constructor(
                 continuation.invokeOnCancellation { call.cancel() }
                 continuation.resumeWith(runCatching {
                     exchange(call, offered) { source, names ->
-                        readResponsesEvents(source, names, MAX_RESPONSE_BYTES, usage) {}
+                        readResponsesEvents(source, names, MAX_RESPONSE_BYTES, usage, usageDetails, nanoTime) {}
                     }
                 })
             }
@@ -355,7 +358,7 @@ class CodexProvider @JvmOverloads internal constructor(
                     // Android keeps the open descriptors after unlinking. Even an app stop leaves no response file.
                     responseStorage { Files.delete(staging.toPath()) }
                     val output = writer.buffered()
-                    readResponsesEvents(source, offered, MAX_RESPONSE_BYTES, usage) { line ->
+                    readResponsesEvents(source, offered, MAX_RESPONSE_BYTES, usage, usageDetails, nanoTime) { line ->
                         responseStorage {
                             output.write(line.toByteArray(Charsets.UTF_8))
                             output.write('\n'.code)
@@ -483,9 +486,21 @@ internal enum class ResponsesStreamIssue(val detail: String) {
 internal class ResponsesStreamException(val issue: ResponsesStreamIssue, cause: Throwable? = null) : IOException(issue.detail, cause)
 
 private const val MAX_SSE_EVENT_BYTES = 8L * 1024 * 1024
+// A single buffered burst followed by a delayed terminal event is not a decode sample.
+private const val MIN_OUTPUT_SPAN_NANOS = 50_000_000L
 
-internal fun readResponsesEvents(source: BufferedSource, offered: Set<String>, byteLimit: Long, usage: (Long) -> Unit = {}, writeLine: (String) -> Unit): JsonArray {
+internal fun readResponsesEvents(
+    source: BufferedSource,
+    offered: Set<String>,
+    byteLimit: Long,
+    usage: (Long) -> Unit = {},
+    usageDetails: ((ResponsesUsage) -> Unit)? = null,
+    nanoTime: () -> Long = System::nanoTime,
+    writeLine: (String) -> Unit,
+): JsonArray {
     var data: StringBuilder? = null
+    var firstOutput: Long? = null
+    var lastOutput = 0L
     var remaining = byteLimit
     var eventRemaining = MAX_SSE_EVENT_BYTES
     while (remaining > 0 && eventRemaining > 0) {
@@ -509,6 +524,7 @@ internal fun readResponsesEvents(source: BufferedSource, offered: Set<String>, b
         eventRemaining = MAX_SSE_EVENT_BYTES
         val frame = data ?: continue
         data = null
+        val received = if (usageDetails != null) nanoTime() else 0L
         val event = try {
             Json.parseToJsonElement(frame.toString()) as? JsonObject ?: invalidEvent()
         } catch (_: SerializationException) {
@@ -519,13 +535,24 @@ internal fun readResponsesEvents(source: BufferedSource, offered: Set<String>, b
             checkOutputItem(event["item"] as? JsonObject ?: invalidEvent(), offered)
         }
         when (type) {
+            "response.output_text.delta", "response.reasoning_text.delta",
+            "response.reasoning_summary_text.delta", "response.function_call_arguments.delta" -> {
+                if (usageDetails != null && !event.string("delta").isNullOrEmpty()) {
+                    if (firstOutput == null) firstOutput = received
+                    lastOutput = received
+                }
+            }
             "response.completed" -> {
                 val response = event["response"] as? JsonObject ?: invalidEvent()
                 if (response["status"] != null && response.string("status") != "completed") invalidEvent()
                 val output = response["output"] as? JsonArray ?: invalidEvent()
                 output.forEach { checkOutputItem(it as? JsonObject ?: invalidEvent(), offered) }
-                val tokens = (response["usage"] as? JsonObject)?.get("total_tokens") as? JsonPrimitive
-                tokens?.content?.toLongOrNull()?.takeIf { it > 0 }?.let(usage)
+                val decodeNanos = firstOutput?.takeIf {
+                    lastOutput - it >= MIN_OUTPUT_SPAN_NANOS && received - lastOutput >= 0L
+                }?.let { received - it }
+                val report = (response["usage"] as? JsonObject).responsesUsage(decodeNanos)
+                report.totalTokens?.let(usage)
+                usageDetails?.invoke(report)
                 return output
             }
             "response.incomplete" -> {
