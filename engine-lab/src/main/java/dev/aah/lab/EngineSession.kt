@@ -238,6 +238,7 @@ class EngineSession @JvmOverloads constructor(
                 result
             },
             projectPreflight = runtime.progressPrefix,
+            replayProjectCheckpoints = aahProject && provider?.replayProjectCheckpoints == true,
             allowTransportContinuation = allowTransportContinuation ?: provider?.let { it::canContinueAfterTransportFailure },
             prepareOutputContinuation = prepareOutputContinuation ?: provider?.let { it::prepareOutputContinuation },
             continueRepair = continueRepair, log = log,

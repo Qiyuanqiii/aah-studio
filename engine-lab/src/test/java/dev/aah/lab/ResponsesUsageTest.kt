@@ -94,13 +94,61 @@ class ResponsesUsageTest {
         assertEquals(stream, wire)
         assertEquals(listOf(18L), totals)
         assertEquals(listOf(ResponsesUsage(18, 7, 0)), reports)
-        for (invalid in listOf(event(usage, "response.incomplete"), event(usage, "response.failed"),
+        for (invalid in listOf(event(usage, "response.created"), event(usage, "error"),
             event(usage, output = """[{"type":"function_call","name":"unknown"}]"""))) {
             assertThrows(ResponsesStreamException::class.java) {
                 readResponsesEvents(Buffer().writeUtf8(invalid), emptySet(), 4096,
                     usage = { fail("invalid response counted") }, usageDetails = { fail("invalid report") }) {}
             }
         }
+    }
+
+    @Test fun unsuccessfulResponsesCountExplicitUsageWithoutChangingLatestCompletedContext() {
+        val usage = """{"input_tokens":7,"input_tokens_details":{"cached_tokens":0},"total_tokens":18}"""
+        val completed = run.record(usage)
+        for ((type, reason, issue) in listOf(
+            Triple("incomplete", "max_output_tokens", ResponsesStreamIssue.OUTPUT_LIMIT),
+            Triple("incomplete", "content_filter", ResponsesStreamIssue.CONTENT_FILTER),
+            Triple("failed", "", ResponsesStreamIssue.FAILED_EVENT),
+        )) {
+            val request = """data: {"type":"response.$type","response":{"status":"$type","incomplete_details":{"reason":"$reason"},"output":[{"type":"function_call","name":"unknown"}],"usage":$usage}}""" + "\n\n"
+            val source = Buffer().writeUtf8(request + request)
+            val reports = mutableListOf<ResponsesUsage>()
+            val totals = mutableListOf<Long>()
+            val failure = assertThrows(ResponsesStreamException::class.java) {
+                readResponsesEvents(source, emptySet(), 4096, { totals.add(it) }, { reports.add(it) }) {}
+            }
+            assertEquals(issue, failure.issue)
+            assertEquals(request, source.readUtf8())
+            assertEquals(listOf(18L), totals)
+            assertEquals(ResponsesUsage(18, 7, 0, completed = false), reports.single())
+            val accounted = completed.recordModelRequest(true).withResponseUsage(reports.single().copy(inputTokens = 8), true)
+            assertEquals(36L, accounted.tokens)
+            assertEquals(7L, accounted.latestMainInputTokens)
+            assertNull(accounted.latestMainTokensPerSecond)
+            assertEquals(InputCache(15, 0, 2), accounted.inputCache)
+        }
+    }
+
+    @Test fun failedResponsesWithoutUsableExplicitUsageDoNotCountAsCovered() {
+        val billed = """{"input_tokens":9,"total_tokens":12}"""
+        for (frame in listOf(event("null", "response.incomplete"), event("{}", "response.failed"),
+            event("""{"input_tokens":42}""", "response.failed"), event(billed, "error"),
+            """data: {"type":"response.failed","response":{"status":"completed","usage":$billed}}""" + "\n\n")) {
+            assertThrows(ResponsesStreamException::class.java) {
+                readResponsesEvents(Buffer().writeUtf8(frame), emptySet(), 4096,
+                    usage = { fail("invalid terminal total") }, usageDetails = { fail("invalid terminal usage") }) {}
+            }
+        }
+        val reports = mutableListOf<ResponsesUsage>()
+        assertThrows(ResponsesStreamException::class.java) {
+            readResponsesEvents(Buffer().writeUtf8(event(billed, "response.incomplete")), emptySet(), 4096,
+                usageDetails = { reports.add(it) }) {}
+        }
+        val next = run.recordModelRequest(true).withResponseUsage(reports.single(), main = true)
+        assertEquals(12L, next.tokens)
+        assertNull(next.inputCache)
+        assertNull(next.latestMainInputTokens)
     }
 
     @Test fun weightsCoveredInputsOnlyAndKeepsTheLastMainContextSeparate() {

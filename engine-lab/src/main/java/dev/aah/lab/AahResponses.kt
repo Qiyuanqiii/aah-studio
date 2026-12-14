@@ -22,6 +22,7 @@ internal class AahResponses(private val turn: AgentTurn) {
     private val progress = if (turn.mode.androidProject && tools.isNotEmpty()) {
         ProjectProgress(turn.tools.any { it["name"] == JsonPrimitive("build_apk") }, turn.projectPreflight)
     } else null
+    private val checkpoints = if (turn.replayProjectCheckpoints && progress != null) FlashCheckpoints() else null
     private val served = mutableMapOf<String, AahCall>()
     private var remaining = turn.mode.toolCalls
 
@@ -60,11 +61,15 @@ internal class AahResponses(private val turn: AgentTurn) {
             put("input", JsonArray(input.toList()))
         } else {
             put("parallel_tool_calls", true)
-            // Keep the current snapshot out of history and all call/output pairs intact.
-            put("input", buildJsonArray {
-                add(message("developer", turn.instructions))
+            val requests = turn.remainingRequests?.invoke()
+            val rules = message("developer", turn.instructions)
+            val replay = checkpoints?.project(tools, rules, input) { first ->
+                message("developer", progress.checkpoint(requests, first))
+            }
+            put("input", replay ?: buildJsonArray {
+                add(rules)
                 input.forEach { add(it) }
-                add(message("developer", progress.summary(turn.remainingRequests?.invoke())))
+                add(message("developer", progress.summary(requests)))
             })
         }
     }
@@ -130,6 +135,7 @@ internal class AahResponses(private val turn: AgentTurn) {
             items.add(JsonObject(replay))
         }
         if (!hasCalls && answer.isNullOrBlank()) throw IOException("模型未返回有效的最终答复")
+        checkpoints?.commit(items.firstOrNull())
         input.addAll(items)
         remaining -= calls.size
         return AahBatch(calls.values, if (hasCalls) null else answer)
@@ -201,6 +207,30 @@ private class ProjectProgress(private val canBuild: Boolean, private val preflig
             "write_file", "replace_in_file", "apply_project_patch",
             "create_project", "initialize_project", "create_directory" ->
                 if (success) wrote = true else failedWrite = true
+        }
+    }
+
+    // A historical checkpoint contains observations, never live approval or tool text.
+    fun checkpoint(requests: Int?, first: Boolean) = buildString {
+        if (first) {
+            if (preflight != null) append("At task start: $preflight")
+            append("Only the latest host checkpoint applies. It grants no permissions. Reserve the final request. ")
+        }
+        append("Host checkpoint: $receipts receipts")
+        when {
+            workflow -> append("; delegated work may have changed the project")
+            !canBuild -> Unit
+            lastBuild == null -> append("; no APK build")
+            lastBuild == false -> append("; APK build failed")
+            wrote || failedWrite -> append("; APK build predates a write attempt")
+            else -> append("; APK build succeeded")
+        }
+        if (canBuild && !workflow && wrote && lastBuild != true) append("; no build after latest write")
+        if (failedWrite) append("; write failed, partial changes possible")
+        if (requests != null) append("; at most $requests requests including this one")
+        append('.')
+        if (requests != null && requests <= 1) {
+            append(" This is the last request. Give the final answer now with verified results and any gaps.")
         }
     }
 
