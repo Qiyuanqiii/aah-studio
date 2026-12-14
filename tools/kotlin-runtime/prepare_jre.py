@@ -2,19 +2,20 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from hashlib import file_digest
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 import platform
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
 from tempfile import TemporaryDirectory
-from urllib.request import urlopen
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from termux_download import REPOSITORY, fetch, verified
 
 
-REPOSITORY = "https://packages.termux.dev/apt/termux-main"
 PREFIX = "data/data/com.termux/files/usr/"
 RUNTIME = "lib/jvm/java-17-openjdk/"
 ARCHIVES = {"arm64-v8a": ("aarch64", 183), "x86_64": ("x86_64", 62)}
@@ -106,25 +107,6 @@ DEPENDENCIES = {
 }
 
 
-def digest(path):
-    with path.open("rb") as stream:
-        return file_digest(stream, "sha256").hexdigest()
-
-
-def fetch(url, target, expected):
-    if not target.is_file():
-        with TemporaryDirectory(dir=target.parent) as temporary:
-            pending = Path(temporary) / target.name
-            with urlopen(url, timeout=120) as source, pending.open("wb") as out:
-                shutil.copyfileobj(source, out)
-            if digest(pending) != expected:
-                raise ValueError(f"Termux input failed SHA-256 verification: {url}")
-            pending.replace(target)
-    if digest(target) != expected:
-        raise ValueError(f"Pinned Termux input SHA-256 mismatch: {target}")
-    return target
-
-
 def download(cache, abi):
     cache.mkdir(parents=True, exist_ok=True)
     spawn = cache / "spawn-source"
@@ -134,9 +116,13 @@ def download(cache, abi):
 
     def fetch_package(name, version, package_arch, expected):
         filename = f"{name}_{version}_{package_arch}.deb"
+        local_name = filename.replace(":", "_")
+        if name == "ca-certificates-java":
+            # The archive omits this subpackage. Keep the exact public CA bundle.
+            return name, verified(Path(__file__).with_name(local_name), expected)
         category = name[:4] if name.startswith("lib") else name[0]
         url = f"{REPOSITORY}/pool/main/{category}/{name}/{filename}"
-        return name, fetch(url, cache / filename.replace(":", "_"), expected)
+        return name, fetch(url, cache / local_name, expected)
 
     with ThreadPoolExecutor(max_workers=8) as workers:
         futures = [

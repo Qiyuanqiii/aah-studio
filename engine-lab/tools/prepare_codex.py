@@ -1,19 +1,20 @@
 """Prepare the pinned Termux Codex executable for the Android engine lab."""
 
 import argparse
-from hashlib import file_digest
 import io
 import mmap
 from pathlib import Path
 import shutil
 import struct
+import sys
 import tarfile
 from tempfile import TemporaryDirectory
-from urllib.request import urlopen
-
 
 LAB = Path(__file__).resolve().parents[1]
-TERMUX = "https://packages.termux.dev/apt/termux-main"
+sys.path.insert(0, str(LAB.parent / "tools"))
+from termux_download import REPOSITORY, fetch, sha256
+
+
 PREFIX = "data/data/com.termux/files/usr/"
 # Package SHA-256 values from the Termux Packages index verified against signed
 # InRelease dated 2026-11-25, signer CC72CF8BA7DBFA0182877D045A897D96E57CF20C.
@@ -41,29 +42,6 @@ DT_SONAME = 14
 DT_RUNPATH = 29
 LIBRARIES = {b"libssl.so.3": b"libssl3.so", b"libcrypto.so.3": b"libcrypto3.so"}
 TERMUX_RUNPATH = b"/data/data/com.termux/files/usr/lib"
-
-
-def sha256(path):
-    with path.open("rb") as stream:
-        return file_digest(stream, "sha256").hexdigest()
-
-
-def fetch(cache, source, name):
-    url, digest = source
-    target = cache / name
-    if target.is_file():
-        if sha256(target) != digest:
-            raise ValueError(f"SHA-256 mismatch in cached {target}")
-        return target
-
-    with TemporaryDirectory(dir=cache) as download:
-        partial = Path(download) / name
-        with urlopen(url, timeout=120) as src, partial.open("wb") as dst:
-            shutil.copyfileobj(src, dst)
-        if sha256(partial) != digest:
-            raise ValueError(f"SHA-256 mismatch downloading {url}")
-        partial.replace(target)
-    return target
 
 
 def extract_deb(package, directory, members):
@@ -141,17 +119,13 @@ def patch_dynamic_strings(path, machine, expected):
 def prepare(cache, abi):
     arch, machine, codex_digest, openssl_digest = ABIS[abi]
     cache.mkdir(parents=True, exist_ok=True)
-    codex = fetch(
-        cache,
-        (f"{TERMUX}/pool/main/c/codex/codex_0.172.0_{arch}.deb", codex_digest),
-        f"codex_0.172.0_{arch}.deb",
-    )
+    codex_name = f"codex_0.172.0_{arch}.deb"
+    codex = fetch(f"{REPOSITORY}/pool/main/c/codex/{codex_name}", cache / codex_name, codex_digest)
     openssl = fetch(
-        cache,
-        (f"{TERMUX}/pool/main/o/openssl/openssl_1:3.6.5_{arch}.deb", openssl_digest),
-        f"openssl_1_3.6.5_{arch}.deb",
+        f"{REPOSITORY}/pool/main/o/openssl/openssl_1:3.6.5_{arch}.deb",
+        cache / f"openssl_1_3.6.5_{arch}.deb", openssl_digest,
     )
-    license_file = fetch(cache, OPENSSL_LICENSE, "openssl-3.6.5-LICENSE.txt")
+    license_file = fetch(OPENSSL_LICENSE[0], cache / "openssl-3.6.5-LICENSE.txt", OPENSSL_LICENSE[1])
 
     with TemporaryDirectory(dir=LAB) as workspace:
         stage = Path(workspace)

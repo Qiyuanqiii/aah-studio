@@ -40,8 +40,9 @@ dependencies {
     }
 }
 
-tasks.named("preBuild").configure {
-    doFirst {
+// Host unit tests do not package the companion's on-device toolchain.
+val verifyWorkerToolchain = tasks.register("verifyWorkerToolchain") {
+    doLast {
         val layout = checkNotNull(workerToolchain) { "Set -PgradleWorkerToolchain to the prepared worker toolchain directory" }
         val native = layout.resolve("jniLibs/${workerAbi.get()}")
         for (asset in listOf("toolchain.zip", "toolchain.sha256")) {
@@ -51,4 +52,8 @@ tasks.named("preBuild").configure {
             check(native.resolve("libgradle_$name.so").isFile) { "Missing Gradle worker native binary libgradle_$name.so in $native" }
         }
     }
+}
+
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+    dependsOn(verifyWorkerToolchain)
 }

@@ -28,7 +28,8 @@ abstract class BundleKotlinHost : Exec() {
 }
 
 val bundleKotlinHost = tasks.register<BundleKotlinHost>("bundleKotlinHost") {
-    inputs.files(scripts.file("package_toolchain.py"), scripts.file("prepare_jre.py"), launcher)
+    inputs.files(scripts.file("package_toolchain.py"), scripts.file("prepare_jre.py"), launcher,
+        rootProject.file("tools/termux_download.py"), scripts.file("ca-certificates-java_1_2026.11.05-1_all.deb"))
     inputs.file(ndk.map { File(it, "source.properties") })
     inputs.property("abi", targetAbi)
     inputs.files(compilerJars).withPropertyName("compilerJars").withNormalizer(ClasspathNormalizer::class)

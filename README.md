@@ -102,6 +102,12 @@ DeepSeek 官方端点默认使用「高」思考强度和 256,000 个单次输�
 - 同一入口可填写一个 HTTPS MCP 端点及可选 Bearer 令牌。令牌由 Android Keystore 保护。助手读取可用工具，调用前核对参数模式并走应用审批。 [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 - 工程技能可放在 `.dsh/skills/<名称>/SKILL.md` 或 `.agents/skills/<名称>/SKILL.md`。助手在授权工程内查找并按需读取。
 
+### 下载 ARM64 调试包
+
+每次推送都会触发 [Android CI](https://github.com/Qiyuanqiii/aah-studio/actions/workflows/android.yml)。在成功运行的 **Artifacts** 中下载 `AAH-Studio-arm64-v8a-debug`，解压可得 APK 和 SHA-256 校验文件。产物保留 7 天。每台临时构建机生成独立的调试签名，签名不同的 APK 无法覆盖安装。需要保留设备数据时，请用原签名构建。
+
+CI 运行 Python 和各模块的 JVM 单元测试，编译主应用及仪器测试 APK，检查 ARM64 架构、APK 签名、16 KiB ZIP 和 ELF 对齐。设备交互与真实模型验收另行执行。
+
 ### 在电脑上构建编程助手
 
 主机使用 JDK 17、Android SDK Platform 36、Build Tools 36.0.0、NDK 27.3.13750724 和 Python 3.11 或更新版本。目标为 Android 11 / API 30 以上、64 位 ARM 平板或手机。NDK 安装在 SDK 外时设置 `ANDROID_NDK_HOME` 或 Gradle 参数 `-PkotlinNdkDir=<NDK 目录>`。首次构建联网获取固定版本的 Android OpenJDK 和 Kotlin 编译器，随 APK 分发。

@@ -44,7 +44,7 @@ abstract class BundleAapt2 : Exec() {
 
 val bundleAapt2 = tasks.register<BundleAapt2>("bundleAapt2") {
     inputs.files(scripts.file("prepare_aapt2.py"), scripts.file("termux-packages.json"),
-        rootProject.file("tools/kotlin-runtime/prepare_jre.py"))
+        rootProject.file("tools/kotlin-runtime/prepare_jre.py"), rootProject.file("tools/termux_download.py"))
     inputs.property("abi", targetAbi)
     assets.set(generated.map { it.dir("assets") })
     binaries.set(generated.map { it.dir("jniLibs") })
