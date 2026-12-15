@@ -18,6 +18,8 @@ internal class AgentTurn(
     val imageInput: String?,
     val accepts: (String, JsonObject) -> Boolean,
     val dispatch: suspend (String, JsonObject) -> JsonObject,
+    // Studio's device observation at turn start. Never derived from tool output or repository text.
+    val projectPreflight: String? = null,
     val allowTransportContinuation: (() -> Boolean)? = null,
     val prepareOutputContinuation: (() -> Boolean)? = null,
     val continueRepair: (() -> String?)? = null,

@@ -278,8 +278,15 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
                 val limit = if (item.phase.ended) "" else " / ${run.minutes} 分钟"
                 Text("${attempt}用时 $duration$limit", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
             }
-            if (run.kind == RunKind.MODEL) Text("模型请求 ${run.requests} / ${run.limit}   修复 ${run.repairs} / ${run.rounds}" +
-                if (run.tokens > 0) "   ${run.tokens} tokens" else "", style = MaterialTheme.typography.bodyMedium)
+            if (run.kind == RunKind.MODEL) {
+                Text("模型请求 ${run.requests} / ${run.limit}   修复 ${run.repairs} / ${run.rounds}   累计 ${run.tokens.takeIf { it > 0 } ?: "—"} tokens",
+                    style = MaterialTheme.typography.bodyMedium)
+                if (run.requests > 0) {
+                    Text(run.inputCacheSummary(), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    Text(item.scope.contextWindowSummary(run.latestMainInputTokens),
+                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                }
+            }
             if (!item.phase.ended) {
                 val battery = app.getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
                 val thermal = app.getSystemService(PowerManager::class.java).currentThermalStatus
