@@ -4,7 +4,6 @@ import android.content.ActivityNotFoundException
 import android.net.Uri
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,7 +23,7 @@ import kotlinx.coroutines.*
 internal fun rememberStudioLocalArchivePicker(report: (String) -> Unit): () -> Unit {
     val context = LocalContext.current
     var selected by remember { mutableStateOf<Uri?>(null) }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val picker = rememberLauncherForActivityResult(PickStudioLocalPreview()) { uri ->
         if (uri != null) {
             if (uri.scheme == "content") selected = uri
             else report("请从系统文件选择器选择一个 ZIP 文件")
