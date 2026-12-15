@@ -682,12 +682,10 @@ internal class StudioRunner(
                 "install_project_apk", "verify_project_ui" -> {
                     addDetail("包名", externalProject.apk?.applicationId)
                     addDetail("初始", args.approvalString("initial_text"))
-                    (args["steps"] as? JsonArray)?.forEachIndexed { i, step ->
-                        addDetail("${i + 1}", step.jsonObject.approvalString("tap_label") + " → " + step.jsonObject.approvalString("expected_text"))
-                    }
+                    val steps = (args["steps"] as? JsonArray).orEmpty()
+                    if (steps.isEmpty() && ("tap_label" in args || "expected_text" in args)) addDetail("步骤", uiStepApprovalText(args))
+                    steps.forEachIndexed { i, step -> addDetail("${i + 1}", uiStepApprovalText(step.jsonObject)) }
                     if (args["capture_window"] == JsonPrimitive(true)) add("仅保存目标应用窗口截图到本机，外发需另行确认")
-                    addDetail("点击", args.approvalString("tap_label"))
-                    addDetail("预期", args.approvalString("expected_text"))
                 }
                 "web_search" -> addDetail("搜索", args.approvalString("query"))
                 "web_fetch" -> addDetail("网页", args.approvalString("url"))
@@ -769,6 +767,29 @@ internal class StudioRunner(
 }
 
 private fun JsonObject.approvalString(key: String) = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+/**
+ * The approver decides on the action itself, so the prompt names the action kind, the scroll direction and the text
+ * that will be typed. Typed text stays out of stage descriptions, receipts and evidence, which this line never feeds.
+ */
+internal fun uiStepApprovalText(step: JsonObject): String {
+    fun shown(key: String) = step.approvalString(key)?.takeIf { it.isNotBlank() }
+    val action = step.approvalString("action")
+    val kind = when (action) {
+        null, "tap" -> "点击"
+        "long_press" -> "长按"
+        "input" -> "输入"
+        "scroll" -> when (step.approvalString("scroll_direction")) {
+            "forward" -> "向前滚动"
+            "backward" -> "向后滚动"
+            else -> "滚动"
+        }
+        // An unknown action never reaches the device, but the approver must not read it as a tap.
+        else -> "未知动作 $action"
+    }
+    val head = listOfNotNull(kind, shown("tap_label"), shown("input_text")?.let { "「$it」" }).joinToString(" ")
+    return head + shown("expected_text")?.let { " → $it" }.orEmpty()
+}
 
 /** Durable operation checks shared by model, child and workflow tool calls. */
 internal class StudioToolLedger(
