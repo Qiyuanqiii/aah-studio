@@ -44,6 +44,8 @@ class StudioThemeDeviceTest : StudioUiFixture() {
                     scrollTo(label)
                     click(label)
                     assertEquals(wire, preferences.getString("mode", null))
+                    // The preference write can precede the updated Compose accessibility tree.
+                    find(label) { it.control()?.chosen() == true }
                     for (candidate in choices.keys) assertEquals(candidate, candidate == label, selected(candidate))
                 }
                 click("返回")
