@@ -163,6 +163,26 @@ class ResponsesUsageTest {
         assertNull(StudioRun.read(corrupt).inputCache)
     }
 
+    @Test fun inconsistentInputAndOutputCannotInflateCacheCoverageOrReplaceContext() {
+        val valid = run.record("""{"input_tokens":10,"input_tokens_details":{"cached_tokens":0},"output_tokens":50,"total_tokens":60}""")
+        val invalid = """{"input_tokens":1000,"input_tokens_details":{"cached_tokens":1000},"output_tokens":500,"total_tokens":1001}"""
+        val current = valid.record(invalid)
+        assertEquals(InputCache(10, 0, 1), current.inputCache)
+        assertEquals("输入缓存命中 0 / 10 tokens（0%） · 已统计 1 / 2 次请求", current.inputCacheSummary())
+        assertNull(current.latestMainInputTokens)
+        assertNull(current.latestMainTokensPerSecond)
+        // Preserve the provider's explicit total for billing, even when the breakdown is invalid.
+        assertEquals(1061L, current.tokens)
+        val auxiliary = valid.record(invalid, main = false)
+        assertEquals(10L, auxiliary.latestMainInputTokens)
+        assertEquals(valid.inputCache, auxiliary.inputCache)
+        assertEquals(current, StudioRun.read(current.json()))
+        // Accept exact equality, and add with Long arithmetic at the largest input sizes.
+        assertEquals(InputCache(1010, 1000, 2), valid.record(invalid.replace("1001", "1500")).inputCache)
+        assertEquals(ResponsesUsage(4_294_967_293, null, null), read(
+            """{"input_tokens":2147483647,"input_tokens_details":{"cached_tokens":1},"output_tokens":2147483647,"total_tokens":4294967293}"""))
+    }
+
     @Test fun concurrentReportsShareOneCheckpointEachWithoutChangingTheLogEvidenceOrModelHistory() {
         val file = temp.root.resolve("tasks.json")
         val store = StudioTaskStore(file)
