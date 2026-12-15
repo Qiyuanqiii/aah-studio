@@ -33,6 +33,7 @@ internal fun ProjectFileRow(
     val name = file.path.substringAfterLast('/')
     val symbol = when {
         file.directory -> StudioSymbol.Folder
+        file.path.isStudioArchivePreview() -> StudioSymbol.Package
         file.path.hasOfflinePreview -> StudioSymbol.Eye
         name.endsWith(".kt") || name.endsWith(".java") || name.endsWith(".kts") -> StudioSymbol.Code
         else -> StudioSymbol.File
@@ -62,12 +63,17 @@ internal fun ProjectEditor(project: CodingWorkspace, writable: Boolean = true, o
 
 @Composable
 internal fun ProjectEditor(project: AndroidProjectTree, writable: Boolean = true, initialPath: String? = null, onSaved: (ProjectFileChange) -> Unit, onClose: () -> Unit) {
+    if (initialPath != null && initialPath.isStudioArchivePreview()) {
+        StudioArchivePreviewDialog(project.uri to initialPath, open = { project.openProjectArchive(initialPath) }, close = onClose)
+        return
+    }
+    var archivePath by remember(project.uri) { mutableStateOf<String?>(null) }
     ProjectEditor(
         writable = writable,
         projectKey = project.uri,
         initialPath = initialPath,
         sourcePrefix = "app/src/main",
-        listFiles = project::browseRepository,
+        listFiles = { directory, after -> project.browseRepository(directory, after, includeArchives = true) },
         openDocument = project::openEditorFile,
         canCreate = project::canCreateAppFiles,
         saveFile = { path, content, creating ->
@@ -75,7 +81,11 @@ internal fun ProjectEditor(project: AndroidProjectTree, writable: Boolean = true
         },
         onSaved = onSaved,
         onClose = onClose,
+        openArchive = { archivePath = it },
     )
+    archivePath?.let { path ->
+        StudioArchivePreviewDialog(project.uri to path, open = { project.openProjectArchive(path) }) { archivePath = null }
+    }
 }
 
 @Composable
@@ -90,6 +100,7 @@ private fun ProjectEditor(
     saveFile: (String, String, Boolean) -> ProjectFileChange?,
     onSaved: (ProjectFileChange) -> Unit,
     onClose: () -> Unit,
+    openArchive: ((String) -> Unit)? = null,
 ) = key(projectKey) {
     val scope = rememberCoroutineScope()
     var directory by remember { mutableStateOf("") }
@@ -369,7 +380,8 @@ private fun ProjectEditor(
                     if (loaded && !busy && files.files.isEmpty() && files.after == null && error.isEmpty()) {
                         item {
                             Text(
-                                "此目录没有可读文本文件", Modifier.padding(12.dp),
+                                if (openArchive != null) "此目录没有可预览的文件" else "此目录没有可读文本文件",
+                                Modifier.padding(12.dp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyMedium,
                             )
@@ -382,6 +394,7 @@ private fun ProjectEditor(
                             selected = if (split) opened && path == file.path else null,
                         ) {
                             if (file.directory) scope.launch { refreshFiles(file.path) }
+                            else if (openArchive != null && file.path.isStudioArchivePreview()) openArchive(file.path)
                             else if (!opened || path != file.path) leaving { scope.launch { openFile(file.path) } }
                         }
                     }

@@ -548,7 +548,9 @@ open class CodingActivity : ComponentActivity() {
                     onChanged = { fileRevision++ },
                     onReview = { reviewId = it; reviewingChanges = true },
                     report = { notice = it })
+                val openLocalZip = rememberStudioLocalArchivePicker(report = { notice = it })
                 val tools = buildList {
+                    add(StudioProjectAction(StudioSymbol.Package, "本地预览 ZIP（不发送）", run = openLocalZip))
                     if (mode == TaskMode.PROJECT && project.uri != null) {
                         if (!wide) {
                             add(StudioProjectAction(StudioSymbol.Files, "工程文件") { openProjectFile(null) })
