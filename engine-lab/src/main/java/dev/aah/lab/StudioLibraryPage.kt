@@ -23,7 +23,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
@@ -182,13 +181,15 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
 @Composable
 private fun LibraryProjectRow(item: StudioVersion, versionCount: Int, selected: Boolean, wide: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val highlight by animateColorAsState(if (selected) colors.primaryContainer else Color.Transparent,
+    val visual = LocalStudioVisuals.current
+    val highlight by animateColorAsState(if (selected) visual.selection else visual.readingPanel,
         tween(155), label = "selected project")
-    val ink = if (selected) colors.onPrimaryContainer else colors.onSurface
+    val ink = if (selected) visual.onSelection else colors.onSurface
     val interactions = remember { MutableInteractionSource() }
-    val shape = MaterialTheme.shapes.medium
+    val shape = studioSelectionShape()
     Surface(selected = selected, onClick = onClick,
-        interactionSource = interactions, modifier = Modifier.studioFocusRing(interactions, shape),
+        interactionSource = interactions,
+        modifier = Modifier.studioFocusRing(interactions, shape).studioSelectionEdge(selected, shape),
         shape = shape, color = highlight, contentColor = ink) {
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -395,7 +396,8 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
                         Text("最近成功构建", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
                     installed?.let { matches ->
                         Text(if (matches) "已安装本版" else "未检测到本版",
-                            style = MaterialTheme.typography.labelLarge, color = if (matches) colors.primary else colors.onSurfaceVariant)
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (matches) LocalStudioVisuals.current.success else colors.onSurfaceVariant)
                     }
                 }
             }
@@ -403,12 +405,12 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (file == apkFile) {
                     if (installed == true) {
-                        Button(onClick = ::launch, enabled = !busy) { Text("运行") }
+                        StudioButton(onClick = ::launch, enabled = !busy) { Text("运行") }
                         OutlinedButton(onClick = ::install, enabled = !busy) { Text("重新安装") }
                     } else {
-                        Button(onClick = ::install, enabled = !busy) { Text("安装") }
+                        StudioButton(onClick = ::install, enabled = !busy) { Text("安装") }
                     }
-                } else Button(onClick = { view = VersionView.PREVIEW }) { Text("预览") }
+                } else StudioButton(onClick = { view = VersionView.PREVIEW }) { Text("预览") }
                 TextButton(onClick = { perform {
                     exportPath = file
                     save.launch(file.substringAfterLast('/'))
@@ -522,6 +524,8 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
                 VersionView.RESTORE -> editable && local?.canRestore == true
                 else -> editable
             }
+            // Use the page's view: the dialog window closes before the IO operation completes.
+            val haptics = rememberStudioActionHaptics(dialog == VersionView.DELETE && enabled, v.id)
             AlertDialog(onDismissRequest = close, containerColor = colors.surface, title = { Text(title) }, text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("${v.name}   版本 $number   ${studioTime(v.date)}", style = MaterialTheme.typography.titleMedium)
@@ -564,7 +568,8 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
                     }
                 }
             }, confirmButton = {
-                TextButton(enabled = enabled, onClick = {
+                TextButton(enabled = enabled, modifier = Modifier.studioActionTouch(haptics), onClick = {
+                    val confirmDeletion = haptics?.claim()
                     close()
                     perform {
                         when (dialog) {
@@ -584,6 +589,7 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
                             } finally { refresh() }
                             VersionView.DELETE -> {
                                 withContext(Dispatchers.IO) { library.remove(v) }
+                                confirmDeletion?.invoke()
                                 select("")
                                 refresh()
                                 "已删除归档"

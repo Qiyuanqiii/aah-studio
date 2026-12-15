@@ -130,6 +130,7 @@ open class CodingActivity : ComponentActivity() {
         val hasInterruptedTask = savedTask?.status == StudioTaskStatus.RUNNING
         setContent {
             StudioTheme {
+                StudioSystemBars(window)
                 val wide = LocalConfiguration.current.screenWidthDp >= 600
                 var deskTab by rememberSaveable { mutableStateOf(DeskTab.SESSION) }
                 val page = if (deskTab == DeskTab.SESSION) StudioPage.SESSION else StudioPage.PROJECTS
@@ -342,9 +343,9 @@ open class CodingActivity : ComponentActivity() {
                     else showMode(TaskMode.NEW_PROJECT)
                 }
 
-                fun submit() {
+                fun submit(): Boolean {
                     val instruction = task.trim()
-                    if (!controlsEnabled || running || instruction.isEmpty()) return
+                    if (!controlsEnabled || running || instruction.isEmpty()) return false
                     deskTab = DeskTab.SESSION
                     val issue = draftFile.submissionIssue(attachmentTarget()?.toString(), attachments.projectAttachment)
                     when {
@@ -359,8 +360,10 @@ open class CodingActivity : ComponentActivity() {
                             drafting = false
                             task = ""
                             clearDocuments()
+                            return true
                         }
                     }
+                    return false
                 }
 
                 val snackbar = remember { SnackbarHostState() }

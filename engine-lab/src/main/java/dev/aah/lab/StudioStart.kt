@@ -6,7 +6,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -27,6 +26,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -37,6 +37,7 @@ internal fun StudioStart(
     onCreate: () -> Unit, onOpen: () -> Unit, onFiles: () -> Unit, onBuild: () -> Unit, onWorkspace: () -> Unit,
 ) {
     val inProject = mode == TaskMode.PROJECT && project.uri != null
+    val visual = LocalStudioVisuals.current
     val creating = mode == TaskMode.NEW_PROJECT
     val title = when {
         inProject -> project.name.ifBlank { "当前工程" }
@@ -45,10 +46,12 @@ internal fun StudioStart(
     }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         if (!compact) {
-            StudioIllustration()
+            if (visual.mode == StudioThemeMode.SKETCHBOOK && !visual.highContrast) StudioSketchCover()
+            else StudioIllustration()
             Spacer(Modifier.height(12.dp))
         }
-        Text(title, Modifier.padding(horizontal = 12.dp).semantics { heading() },
+        Text(title, Modifier.padding(horizontal = 12.dp)
+            .then(if (inProject || creating) Modifier else Modifier.studioInkTitle()).semantics { heading() },
             style = if (wide) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.MiddleEllipsis,
             textAlign = TextAlign.Center)
@@ -76,25 +79,40 @@ private fun StartAction(
     icon: StudioSymbol, title: String, enabled: Boolean, onClick: () -> Unit, modifier: Modifier, accented: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
+    val visual = LocalStudioVisuals.current
+    val primaryAction = accented && enabled && visual.mode != StudioThemeMode.NATIVE
     val shape = MaterialTheme.shapes.medium
     val interactions = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick, enabled = enabled, interactionSource = interactions,
-        modifier = modifier.studioFocusRing(interactions, shape, enabled).semantics { role = Role.Button },
+        modifier = modifier.then(if (enabled) Modifier.studioInkFrame(shape) else Modifier)
+            .studioFocusRing(interactions, shape, enabled, if (primaryAction) visual.onAction else colors.primary)
+            .semantics { role = Role.Button },
         shape = shape,
-        color = if (accented && enabled) colors.primaryContainer else colors.surface,
+        color = when {
+            primaryAction -> visual.action
+            accented && enabled -> colors.primaryContainer
+            else -> visual.panel
+        },
         contentColor = when {
             !enabled -> colors.onSurface.copy(alpha = .38f)
+            primaryAction -> visual.onAction
             accented -> colors.onPrimaryContainer
+            visual.mode == StudioThemeMode.LIGHT -> colors.onSurfaceVariant
             else -> colors.onSurface
         },
-        border = if (accented) null else BorderStroke(1.dp, colors.outlineVariant),
+        border = when {
+            primaryAction -> BorderStroke(1.dp, visual.actionBorder)
+            accented -> null
+            else -> BorderStroke(1.dp, colors.outlineVariant)
+        },
     ) {
         Row(Modifier.heightIn(min = 50.dp).studioPressScale(interactions, enabled).padding(horizontal = 10.dp, vertical = 9.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically) {
             StudioMark(icon, Modifier.size(20.dp))
-            Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (primaryAction) FontWeight.SemiBold else null, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -131,7 +149,7 @@ internal fun StudioEmptyState(symbol: StudioSymbol, title: String, action: Strin
             Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium,
                 color = colors.onSurface, textAlign = TextAlign.Center)
             Spacer(Modifier.height(18.dp))
-            Button(onClick = onAction, enabled = enabled, shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = 48.dp)) {
+            StudioButton(onClick = onAction, enabled = enabled, shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(action)
             }
         }

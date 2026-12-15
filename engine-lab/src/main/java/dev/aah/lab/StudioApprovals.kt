@@ -55,12 +55,10 @@ internal fun StudioApprovalSettings(mode: ApprovalMode, editable: Boolean, onSav
     if (editable) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
             TextButton(onClick = { draft = mode; onClose() }) { Text("取消") }
-            Button(
+            StudioButton(
                 enabled = selected != mode,
                 onClick = { onSave(selected) },
-                colors = if (selectingFullPermissions) {
-                    ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError)
-                } else ButtonDefaults.buttonColors(),
+                destructive = selectingFullPermissions,
             ) {
                 Text(if (selectingFullPermissions) "启用完全权限" else "保存")
             }
@@ -130,7 +128,7 @@ internal fun StudioApprovalDialog(prompt: StudioApprovalPrompt, onAllow: (String
                 }
             }, actions = {
                 TextButton(onClick = onDeny) { Text("拒绝") }
-                Button(enabled = !dangerous && !invalid, onClick = { onAllow(label.takeIf { it.isNotBlank() }) }) {
+                StudioButton(enabled = !dangerous && !invalid, onClick = { onAllow(label.takeIf { it.isNotBlank() }) }) {
                     Text(confirm)
                 }
             })

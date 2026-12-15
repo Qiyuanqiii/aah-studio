@@ -213,7 +213,7 @@ private fun StudioMcpFields(
                 }
             }
             if (setup.canSave) {
-                Button(onClick = { setup.save(webEnabled, onSave) }, modifier = button, shape = MaterialTheme.shapes.medium) {
+                StudioButton(onClick = { setup.save(webEnabled, onSave) }, modifier = button, shape = MaterialTheme.shapes.medium) {
                     Text(when {
                         setup.unchanged -> "保存"
                         setup.endpoint.isBlank() -> "保存并断开 MCP"

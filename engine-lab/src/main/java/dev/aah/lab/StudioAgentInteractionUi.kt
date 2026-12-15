@@ -130,7 +130,7 @@ private fun StudioQuestionPrompt(
             keyboard?.hide()
             onCancel()
         }) { Text("取消任务") }
-        Button(enabled = answer.canSubmit, onClick = {
+        StudioButton(enabled = answer.canSubmit, onClick = {
             if (controller.answerQuestion(question.id, answer.choiceIndex, answer.freeAnswer)) {
                 focus.clearFocus()
                 keyboard?.hide()
@@ -147,7 +147,7 @@ private fun StudioPlanPrompt(plan: StudioAgentPlan, controller: StudioAgentInter
         StudioPlanSteps(plan.steps)
     }, actions = {
         TextButton(onClick = { controller.reviewPlan(plan.id, approved = false) }) { Text("拒绝计划") }
-        Button(onClick = { controller.reviewPlan(plan.id, approved = true) }) { Text("批准并继续") }
+        StudioButton(onClick = { controller.reviewPlan(plan.id, approved = true) }) { Text("批准并继续") }
     })
 }
 

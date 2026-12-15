@@ -46,17 +46,17 @@ class StudioInteractionPolishDeviceTest : StudioUiFixture() {
         val send = "连接模型后发送"
         val draft = "为日程列表添加离线筛选功能，保留原有数据和已选择的日期。".repeat(5)
         fun edit(value: String) {
-            val field = find("任务指令") { it.isEditable }
+            val field = requireNotNull(find("任务指令") { it.control()?.isEditable == true }.control())
             assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
             }))
         }
-        find(send) { !it.isEnabled }
+        find(send) { it.control()?.isEnabled == false }
         click("任务指令")
-        find("任务指令") { it.isFocused }
+        find("任务指令") { it.control()?.isFocused == true }
         edit(draft)
         find(draft)
-        find(send) { it.isEnabled }
+        find(send) { it.control()?.isEnabled == true }
         val add = target("添加附件")
         val tools = target("工具")
         val submit = target(send)
@@ -76,7 +76,7 @@ class StudioInteractionPolishDeviceTest : StudioUiFixture() {
         back()
         find(draft)
         edit("   ")
-        find(send) { !it.isEnabled }
+        find(send) { it.control()?.isEnabled == false }
     }
 
     @Test fun backgroundTaskDisablesApprovalChangesUntilIdle() = withStudio(phone = true) {

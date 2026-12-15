@@ -15,12 +15,7 @@ class StudioTaskListDeviceTest : StudioUiFixture() {
     private val first = "第一条测试任务"
     private val second = "第二条测试任务：切换窄屏和宽屏时保留可用的任务标题与列表位置"
 
-    private fun row(label: String, selected: Boolean): Rect {
-        // Compare the resting bounds, not an intermediate position in the page slide.
-        ui.waitForIdle(350, 5_000)
-        val node = find(label) { it.control()?.chosen() == selected }
-        return Rect().also { bounds -> requireNotNull(node.control()).getBoundsInScreen(bounds) }
-    }
+    private fun row(label: String, selected: Boolean) = settledBounds(label) { it.chosen() == selected }
 
     @Test fun completedTasksKeepTheirSelectionAndPosition() {
         assumeTrue(args.getString("studioUiEmpty") == "true")

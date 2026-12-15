@@ -164,9 +164,9 @@ private fun StudioSkillImportDialog(
         FlowRow(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.End) {
             TextButton(onClick = onClose, enabled = !saving) { Text(if (id == null) "取消" else "完成") }
             when {
-                failure != null -> Button(onClick = onRetry) { Text("重选文件") }
-                id != null -> Button(onClick = { onReview(id) }) { Text("查看或撤销") }
-                skill != null -> Button(onClick = ::confirm, enabled = writable && !saving) { Text("确认导入") }
+                failure != null -> StudioButton(onClick = onRetry) { Text("重选文件") }
+                id != null -> StudioButton(onClick = { onReview(id) }) { Text("查看或撤销") }
+                skill != null -> StudioButton(onClick = ::confirm, enabled = writable && !saving) { Text("确认导入") }
             }
         }
     }

@@ -65,13 +65,13 @@ internal fun ProjectBuildPreflightDialog(
                 Text(result.nextStep)
                 result.unindexed.take(5).forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                 if (result.unindexed.size > 5) Text("另有 ${result.unindexed.size - 5} 项未列出")
-                if (result.showSetup) Button(onClick = openSetup) { Text("打开构建器导入依赖") }
+                if (result.showSetup) StudioButton(onClick = openSetup) { Text("打开构建器导入依赖") }
             }
         }
         HorizontalDivider()
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.End) {
             TextButton(onClick = close) { Text("关闭") }
-            Button(onClick = retry, enabled = result != null) { Text("重新检查") }
+            StudioButton(onClick = retry, enabled = result != null) { Text("重新检查") }
         }
     }
 }

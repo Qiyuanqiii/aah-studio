@@ -59,7 +59,42 @@ abstract class StudioUiFixture {
     protected fun AccessibilityNodeInfo.control() =
         generateSequence(this) { it.parent }.firstOrNull { it.isClickable || it.isSelected || it.isCheckable }
 
+    // Compose can expose the radio icon as a sibling of the label. The row owns the checked state.
+    protected fun AccessibilityNodeInfo.radioControl() =
+        generateSequence(this) { it.parent }.firstOrNull { it.isCheckable }
+
+    protected fun radio(label: String) = scrollTo(label).radioControl()
+        ?: error("Missing radio semantics: $label")
+
+    protected fun selectRadio(label: String) {
+        scrollTo(label)
+        click(label)
+        // A click can finish before Compose publishes the new selection to accessibility.
+        find(label) { it.radioControl()?.chosen() == true }
+    }
+
     protected fun AccessibilityNodeInfo.bounds() = Rect().also { getBoundsInScreen(it) }
+
+    // Keyboard and page animations can move controls without emitting accessibility events.
+    protected fun settledBounds(label: String, ready: (AccessibilityNodeInfo) -> Boolean): Rect {
+        var last: Rect? = null
+        var stableSince = 0L
+        find(label) { node ->
+            val control = node.control() ?: return@find false
+            if (!control.refresh() || !ready(control)) {
+                last = null
+                return@find false
+            }
+            val bounds = control.bounds()
+            val now = SystemClock.uptimeMillis()
+            if (last != bounds) {
+                last = bounds
+                stableSince = now
+            }
+            !bounds.isEmpty && now - stableSince >= 300
+        }
+        return requireNotNull(last)
+    }
 
     protected fun target(label: String, selected: Boolean = false): Rect {
         val minimum = (48 * app.resources.displayMetrics.density).roundToInt()
@@ -75,8 +110,8 @@ abstract class StudioUiFixture {
 
     // ACTION_CLICK bypasses pointer hit testing. A transparent toolbar must not intercept either anchor.
     protected fun tap(label: String) {
-        ui.waitForIdle(350, 5_000)
-        val hit = target(label)
+        val hit = settledBounds(label) { it.isEnabled }
+        assertEquals("Hit area changed for $label", hit, target(label))
         val downTime = SystemClock.uptimeMillis()
         for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
             val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action,

@@ -53,7 +53,11 @@ internal fun StudioPageFrame(title: String, back: () -> Unit, actions: @Composab
     // Match the phone destination header. A tablet drawer has no persistent bottom navigation.
     val root = !detail && LocalConfiguration.current.screenWidthDp < 600
     val colors = MaterialTheme.colorScheme
-    Surface(Modifier.fillMaxSize(), color = if (root) colors.background else colors.surface) {
+    val mist = LocalStudioVisuals.current.mode == StudioThemeMode.MIST
+    val page = if (mist) Modifier.studioWindowBackground() else Modifier
+    Surface(Modifier.fillMaxSize().then(page),
+        color = if (mist) Color.Transparent else if (root) colors.background else colors.surface,
+        contentColor = if (root) colors.onBackground else colors.onSurface) {
         Box(Modifier.safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = 1100.dp).fillMaxSize()) {
                 // Keep Back and its title together; move the actions to the next line before hiding the title.
@@ -81,7 +85,7 @@ internal fun StudioPageFrame(title: String, back: () -> Unit, actions: @Composab
 internal fun StudioListSelectionMark(selected: Boolean, modifier: Modifier = Modifier) {
     val visibility by animateFloatAsState(if (selected) 1f else 0f, tween(155), label = "list selection")
     StudioMark(StudioSymbol.Check, modifier.size(18.dp).graphicsLayer { alpha = visibility },
-        MaterialTheme.colorScheme.onPrimaryContainer)
+        LocalStudioVisuals.current.onSelection)
 }
 
 @Composable
@@ -150,16 +154,30 @@ internal fun TaskCenter(queue: StudioQueue, records: List<StudioTaskRecord>, id:
 }
 
 @Composable
+private fun RunPhase.studioColor(selected: Boolean = false): Color {
+    val visual = LocalStudioVisuals.current
+    return when {
+        this == RunPhase.FAILED -> visual.colors.error
+        selected && visual.mode == StudioThemeMode.NATIVE -> visual.onSelection
+        this == RunPhase.DONE -> visual.success
+        group == 1 -> visual.warning
+        selected -> visual.onSelection
+        else -> visual.colors.primary
+    }
+}
+
+@Composable
 private fun TaskListRow(item: StudioTaskRecord, selected: Boolean, wide: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val shape = MaterialTheme.shapes.medium
+    val visual = LocalStudioVisuals.current
+    val shape = studioSelectionShape()
     val interactions = remember { MutableInteractionSource() }
-    val highlight by animateColorAsState(if (selected) colors.primaryContainer else Color.Transparent,
+    val highlight by animateColorAsState(if (selected) visual.selection else visual.readingPanel,
         tween(155), label = "selected task")
-    val muted = if (selected) colors.onPrimaryContainer.copy(alpha = .86f) else colors.onSurfaceVariant
+    val muted = if (selected) visual.onSelection.copy(alpha = .86f) else colors.onSurfaceVariant
     Surface(selected = selected, onClick = onClick, interactionSource = interactions,
-        modifier = Modifier.studioFocusRing(interactions, shape), shape = shape, color = highlight,
-        contentColor = if (selected) colors.onPrimaryContainer else colors.onSurface) {
+        modifier = Modifier.studioFocusRing(interactions, shape).studioSelectionEdge(selected, shape),
+        shape = shape, color = highlight, contentColor = if (selected) visual.onSelection else colors.onSurface) {
         Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -168,11 +186,7 @@ private fun TaskListRow(item: StudioTaskRecord, selected: Boolean, wide: Boolean
                 if (wide) StudioListSelectionMark(selected)
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(item.phase.title, color = when {
-                    item.phase == RunPhase.FAILED -> colors.error
-                    selected -> colors.onPrimaryContainer
-                    else -> colors.primary
-                }, style = MaterialTheme.typography.labelMedium)
+                Text(item.phase.title, color = item.phase.studioColor(selected), style = MaterialTheme.typography.labelMedium)
                 Text(remember(item.updatedAtMillis) { studioTime(item.updatedAtMillis) },
                     style = MaterialTheme.typography.bodySmall, color = muted)
                 item.projectLabel?.let { project ->
@@ -214,7 +228,7 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 12.dp, horizontal = 4.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(item.phase.title, color = if (item.phase == RunPhase.FAILED) colors.error else colors.primary,
+            Text(item.phase.title, color = item.phase.studioColor(),
                 style = MaterialTheme.typography.labelLarge)
             Text(studioTime(item.updatedAtMillis), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         }
@@ -242,17 +256,17 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (run != null) {
                 if (item.phase == RunPhase.ACTIVE || item.phase == RunPhase.QUEUED)
-                    Button(onClick = { queue.pause(id) }) { Text("暂停") }
-                if (resume) Button(onClick = { queue.resume(id, strict, extra) }) {
+                    StudioButton(onClick = { queue.pause(id) }) { Text("暂停") }
+                if (resume) StudioButton(onClick = { queue.resume(id, strict, extra) }) {
                     Text(if (extra) "追加预算并继续" else "核对并继续")
                 }
-                if (retry != null) Button(onClick = { select(retry.changeId) }) {
+                if (retry != null) StudioButton(onClick = { select(retry.changeId) }) {
                     Text(if (retry.sessionId == item.sessionId) "查看重试任务" else "查看新对话中的重试")
                 } else if (item.status == StudioTaskStatus.FAILED && !item.hasTurnAttachments && run.pending.isEmpty())
-                    Button(onClick = { queue.retry(item)?.let(select) }) { Text("重试") }
+                    StudioButton(onClick = { queue.retry(item)?.let(select) }) { Text("重试") }
             }
-            if (linked?.getOrNull() == true) Button(onClick = { version(id) }) { Text("查看作品版本") }
-            if (missingAttachments) Button(onClick = { open(item) }) { Text("回到对话") }
+            if (linked?.getOrNull() == true) StudioButton(onClick = { version(id) }) { Text("查看作品版本") }
+            if (missingAttachments) StudioButton(onClick = { open(item) }) { Text("回到对话") }
             else OutlinedButton(onClick = { open(item) }) { Text("回到对话") }
             if (item.status == StudioTaskStatus.RUNNING && run != null)
                 TextButton(onClick = { viewer = "取消任务" }) { Text("取消任务", color = colors.error) }
@@ -350,7 +364,7 @@ private fun BudgetDialog(close: () -> Unit) {
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }, confirmButton = {
-        Button(enabled = options.indices.all { values[it].toIntOrNull() in options[it].third }, onClick = {
+        StudioButton(enabled = options.indices.all { values[it].toIntOrNull() in options[it].third }, onClick = {
             prefs.edit().also { editor -> options.forEachIndexed { i, option -> editor.putInt(option.first, values[i].toInt()) } }.apply()
             close()
         }) { Text("保存") }

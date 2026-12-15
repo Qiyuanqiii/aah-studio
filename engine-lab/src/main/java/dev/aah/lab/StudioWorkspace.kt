@@ -1,5 +1,6 @@
 package dev.aah.lab
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -39,7 +40,7 @@ internal fun StudioProjects(
                         FilledTonalButton(onClick = editor, modifier = button, enabled = enabled, shape = MaterialTheme.shapes.medium) {
                             ToolButtonLabel(StudioSymbol.Files, "工程文件")
                         }
-                        Button(onClick = build, modifier = button, enabled = enabled, shape = MaterialTheme.shapes.medium) {
+                        StudioButton(onClick = build, modifier = button, enabled = enabled, shape = MaterialTheme.shapes.medium) {
                             ToolButtonLabel(StudioSymbol.Build, "构建 APK")
                         }
                     }
@@ -117,13 +118,18 @@ internal fun ProjectActionPair(
 @Composable
 internal fun ProjectEntryActions(enabled: Boolean, select: () -> Unit, create: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val visual = LocalStudioVisuals.current
+    val native = visual.mode == StudioThemeMode.NATIVE
     Column(Modifier.widthIn(max = 476.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         PhoneProjectCard("打开工程", detail = null, onClick = select, enabled = enabled)
         FilledTonalButton(onClick = create, enabled = enabled, shape = MaterialTheme.shapes.medium,
             colors = ButtonDefaults.filledTonalButtonColors(
-                containerColor = colors.primaryContainer, contentColor = colors.onPrimaryContainer,
+                containerColor = if (native) colors.primaryContainer else visual.action,
+                contentColor = if (native) colors.onPrimaryContainer else visual.onAction,
             ),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
+            border = if (native || !enabled) null else BorderStroke(1.dp, visual.actionBorder),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
+                .then(if (enabled) Modifier.studioInkFrame(MaterialTheme.shapes.medium) else Modifier)) {
             ToolButtonLabel(StudioSymbol.Plus, "新建工程")
         }
     }
@@ -176,7 +182,7 @@ internal fun ProjectApkActions(
         StudioApkLabel(artifact, Modifier.weight(1f).semantics { heading() }, detail = "已签名")
     }
     ProjectActionPair { button ->
-        Button(onClick = install, modifier = button, enabled = enabled, shape = MaterialTheme.shapes.medium) {
+        StudioButton(onClick = install, modifier = button, enabled = enabled, shape = MaterialTheme.shapes.medium) {
             ToolButtonLabel(StudioSymbol.Package, "安装 APK")
         }
         OutlinedButton(onClick = export, modifier = button, enabled = enabled, shape = MaterialTheme.shapes.medium) {

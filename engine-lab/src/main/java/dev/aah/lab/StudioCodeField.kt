@@ -198,10 +198,11 @@ internal fun StudioCodeField(
     enabled: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
-    val transform = remember(colors, path) {
+    val dark = LocalStudioVisuals.current.isDark
+    val transform = remember(colors, path, dark) {
         val extension = path.substringAfterLast('.').lowercase()
         if (extension in setOf("kt", "kts", "java", "xml", "svg", "json", "gradle")) {
-            studioCodeTransformation(colors.primary, Color(if (colors.surface.red < .5f) 0xFFFFBF9B else 0xFF994220),
+            studioCodeTransformation(colors.primary, Color(if (dark) 0xFFFFBF9B else 0xFF994220),
                 colors.onSurfaceVariant, markup = extension == "xml" || extension == "svg")
         } else VisualTransformation.None
     }

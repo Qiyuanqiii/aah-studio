@@ -32,21 +32,13 @@ class StudioSelectorsDeviceTest : StudioUiFixture() {
         click(label)
     }
 
-    // Compose can expose the Android role as a sibling of the label. The row owns the checked state.
-    private fun AccessibilityNodeInfo.radioControl() = generateSequence(this) { it.parent }.firstOrNull { it.isCheckable }
-
-    private fun radio(label: String) = scrollTo(label).radioControl()
-        ?: error("Missing radio semantics: $label")
-
     @Test fun modelChoicesAreExclusiveAndCancellingApprovalRestoresTheSavedMode() = withStudio {
         openSettings()
         activate("模型与连接")
         // Selected radios need not expose ACTION_CLICK to accessibility services.
-        if (radio("低").chosen()) activate("高")
-        activate("低")
-        assertTrue(radio("低").chosen())
-        activate("最高")
-        assertTrue(radio("最高").chosen())
+        if (radio("低").chosen()) selectRadio("高")
+        selectRadio("低")
+        selectRadio("最高")
         if (args.getString("studioUiEmpty") == "true") capture("reasoning")
         assertFalse(radio("低").chosen())
         click("返回")
@@ -54,8 +46,7 @@ class StudioSelectorsDeviceTest : StudioUiFixture() {
         val preferences = app.getSharedPreferences("studio-approval", Context.MODE_PRIVATE)
         val before = preferences.getString("mode", null)
         val alternative = if (before == "FULL") "自动审批" else "完全权限"
-        activate(alternative)
-        assertTrue(radio(alternative).chosen())
+        selectRadio(alternative)
         scrollTo(if (before == "FULL") "保存" else "启用完全权限")
         capture("approval-draft")
         activate("取消")
@@ -71,8 +62,7 @@ class StudioSelectorsDeviceTest : StudioUiFixture() {
         activate("工具审批")
         val before = app.getSharedPreferences("studio-approval", Context.MODE_PRIVATE).getString("mode", null)
         val alternative = if (before == "AUTO") "完全权限" else "自动审批"
-        activate(alternative)
-        assertTrue(radio(alternative).chosen())
+        selectRadio(alternative)
         val directory = Files.createTempDirectory(app.cacheDir.toPath(), "studio-selector-lock-").toFile()
         try {
             StudioPromptFixture.background(app, directory.resolve("turn.json"), "Lock fixture").use {
@@ -110,13 +100,12 @@ class StudioSelectorsDeviceTest : StudioUiFixture() {
                             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, draft)
                         }))
                         find(draft)
-                        activate(preset)
-                        assertTrue(radio(preset).chosen())
+                        selectRadio(preset)
                         scrollTo(draft)
                         val input = current().single { it.isEditable && !it.isPassword }
                         assertTrue(input.performAction(AccessibilityNodeInfo.ACTION_FOCUS))
                         find(draft) { it.isFocused }
-                        if (restore) activate("使用自定义回答")
+                        if (restore) selectRadio("使用自定义回答")
                         capture(if (restore) "answer-custom" else "answer-preset")
                         activate("提交回答")
                         val answer = Json.parseToJsonElement(question.await()).jsonObject.getValue("answer").jsonObject
