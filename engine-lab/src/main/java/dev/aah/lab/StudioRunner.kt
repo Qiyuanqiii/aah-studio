@@ -179,11 +179,14 @@ internal class StudioRunner(
         } ?: throw TaskHold(RunPhase.REVIEW, "请恢复原模型与服务地址")
         key = providerSettings.key
         if (record.hasTurnAttachments && attachments.isEmpty) throw TaskHold(RunPhase.REVIEW, "请重新选择附件后提交")
+        attachments.projectAttachment?.requireSelected(queue.project.uri?.toString())
+        attachments.projectAttachment?.checkProject(record.scope, record.target)
+        attachments.projectAttachment?.checkCredential(key, extensionSettings)
         val configured = getSharedPreferences("studio-approval", MODE_PRIVATE).getString("mode", null)
         val approvals = minOf(state.approval, ApprovalMode.entries.find { it.name == configured } ?: ApprovalMode.REQUEST)
         val protectWrites = approvals != ApprovalMode.FULL
         val interrupted = record.takeIf { state.attempt > 1 }
-        val attachmentTools = StudioAttachmentTools(applicationContext, attachments, ::line)
+        val attachmentTools = StudioAttachmentTools(applicationContext, attachments, ::line) { queue.project.uri }
         var connectors: StudioExtensionTools? = null
         try {
             if (approvals == ApprovalMode.REQUEST) {
@@ -262,6 +265,8 @@ internal class StudioRunner(
                 val old = args.approvalString("old_text")
                 val replacement = if (prior != null && !old.isNullOrEmpty() && prior.contains(old) &&
                     prior.indexOf(old) == prior.lastIndexOf(old)) prior.replaceFirst(old, args.approvalString("new_text").orEmpty()) else null
+                if (name == LIST_ATTACHMENT_ENTRIES || name == READ_ATTACHMENT_TEXT)
+                    attachments.projectAttachment?.requireSelected(queue.project.uri?.toString())
                 val toolScope = if (name in deviceNames) "本机" else attachments.scopeFor(name) ?: state.project
                 authorizeModelTool(approvals, name, args, toolScope)
                 if (path != null && tree?.fileStamp(path) != before)
@@ -483,6 +488,8 @@ internal class StudioRunner(
             "initialize_project" -> "初始化 Android 工程"
             "compile_test" -> "编译并运行测试"
             "build_apk" -> "构建 APK 并运行测试"
+            LIST_ATTACHMENT_ENTRIES -> "向模型提供附件文件名和相对路径"
+            READ_ATTACHMENT_TEXT -> "向模型提供附件指定页文本"
             "read_document" -> "读取所选文件"
             "list_database_tables" -> "向模型提供数据库表名"
             "read_database_rows" -> "向模型提供表中记录"
@@ -545,6 +552,11 @@ internal class StudioRunner(
                 "create_project", "initialize_project" -> {
                     addDetail("目录", args.approvalString("directory_name"))
                     addDetail("包名", args.approvalString("application_id"))
+                }
+                LIST_ATTACHMENT_ENTRIES -> addDetail("起始位置", args["offset"]?.toString() ?: "0")
+                READ_ATTACHMENT_TEXT -> {
+                    addDetail("条目", attachments.projectAttachment?.entryName(args.approvalString("reference").orEmpty()))
+                    addDetail("页码", args["page"]?.toString())
                 }
                 "read_document" -> addDetail("页码", args["page"]?.toString())
                 "read_database_rows", "count_database_rows" -> addDetail("数据表", args.approvalString("table"))

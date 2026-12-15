@@ -40,6 +40,7 @@ internal object ToolApprovalPolicy {
             "gradle_start_job", "gradle_cancel_job",
             "install_project_apk", "verify_project_ui", "project_parallel_research",
             "web_search", "web_fetch", "mcp_list_tools",
+            LIST_ATTACHMENT_ENTRIES, READ_ATTACHMENT_TEXT,
             "set_alarm", "cancel_alarm", "list_alarms", "create_calendar_event", "cancel_calendar_event", "list_calendar_events",
             "search_browser", "launch_app", "read_current_screen", "click_screen",
             "open_display_settings", "launch_target", "click_ui" -> Review.Always
