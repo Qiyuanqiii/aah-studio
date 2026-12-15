@@ -490,6 +490,7 @@ open class CodingActivity : ComponentActivity() {
                     { showGradleJobs = true }
                 } else null
                 val review: () -> Unit = { reviewId = null; reviewingChanges = true }
+                val preflight = rememberBuildPreflightAction(project, gradleWorker) { notice = it }
                 val importSkill = rememberStudioSkillPicker(project, changeJournal,
                     writable = controlsEnabled && currentProject != null && activeTask?.record?.target != currentProject &&
                         records.none { it.target == currentProject && it.phase == RunPhase.QUEUED },
@@ -502,6 +503,7 @@ open class CodingActivity : ComponentActivity() {
                             add(StudioProjectAction(StudioSymbol.Files, "工程文件") { openProjectFile(null) })
                             add(StudioProjectAction(StudioSymbol.Build, "构建 APK", run = ::localBuild))
                         }
+                        add(StudioProjectAction(StudioSymbol.Check, "构建预检", run = preflight))
                         add(StudioProjectAction(StudioSymbol.Git, "变更审阅", run = review))
                         add(StudioProjectAction(StudioSymbol.Download, "导入技能", run = importSkill))
                         if (visibleRecord?.delivery != null) {

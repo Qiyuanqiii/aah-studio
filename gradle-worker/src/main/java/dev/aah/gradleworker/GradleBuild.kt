@@ -287,10 +287,10 @@ internal class GradleBuild(private val app: Context) {
         })
     }
 
-    private companion object {
+    companion object {
         private val buildLock = ReentrantLock()
         private val wrapperDistribution = Regex("gradle-([0-9][A-Za-z0-9.-]*)-(?:bin|all)\\.zip")
-        private const val VERSION = "8.11.1"
+        const val VERSION = "8.11.1"
         private const val MAX_OUTPUT = 36_000
     }
 }

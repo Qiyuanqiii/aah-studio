@@ -21,6 +21,23 @@ class GradleJobProvider : ContentProvider() {
         ) {
             throw SecurityException("Gradle 任务仅对同签名的 AAH 开放")
         }
+        if (method == "readiness" || method == "dependencyHashes") {
+            val hashes = if (method == "dependencyHashes") {
+                require(arg == null && extras != null && extras.keySet() == setOf("hashes")) { "依赖检查参数无效" }
+                requireNotNull(extras.getStringArrayList("hashes")) { "依赖检查需要 SHA-256 列表" }
+            } else {
+                require(arg == null && (extras == null || extras.isEmpty)) { "构建器检查不接受工程或任务参数" }
+                null
+            }
+            val evidence = WorkerReadiness.dependencies(BuildArchives.dependencyArchive(app), hashes)
+            return Bundle().apply {
+                putInt("version", 1)
+                putString("gradleVersion", GradleBuild.VERSION)
+                putString("dependencies", evidence.state.wireValue)
+                if (hashes == null) putString("toolchain", WorkerReadiness.toolchain(app).wireValue)
+                evidence.missingHashes?.let { putStringArrayList("missingHashes", ArrayList(it)) }
+            }
+        }
         val id = requireJobId(arg)
         val jobs = GradleJobs.of(app)
         return when (method) {

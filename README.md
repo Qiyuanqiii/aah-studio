@@ -84,6 +84,8 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 
 ## 构建
 
+**先检查，再运行。** 当前源码提供[配套安装与构建预检](docs/BUILD_PREFLIGHT.md)。打开已有工程，在「工具 → 构建预检」核对构建器、签名、Wrapper 版本与离线依赖。要求构建或测试时，已确认的阻塞项会在调用模型前提示。只读代码或修改源码仍可继续。公开 Beta 下载链接仍指向旧版本。
+
 **运行工程自己的 Gradle 配置。** 按[构建器备包说明](tools/gradle-worker/README.md)构建独立 Gradle 构建器，并使用与主应用相同的证书签名后安装到设备。首次打开构建器，导入该工程的离线 Maven 依赖 ZIP。返回 AAH，选中已授权的工程并点「构建 APK」。有 `gradle/wrapper/gradle-wrapper.properties` 的工程会进入构建器确认页，可以填写单个测试类，也可以运行默认测试任务。确认后 Gradle 在单独应用的 UID 下运行，返回诊断和构建产物。项目脚本具备联网能力，Gradle 的依赖解析使用离线缓存。
 
 这个版本的构建器包含 Gradle 8.11.1、JDK 17、Android SDK 35 和 Build Tools 34.0.0。工程需要的插件及 Maven 依赖必须已导入。支持范围和备包方式见[工具链说明](tools/gradle-worker/README.md)。
@@ -94,7 +96,7 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 
 平板上的 **Android 工程** 模式支持系统授权的 Compose 应用工程和它直接或间接依赖的顶层 Java 库模块。开发已有工程时，选包含 `settings.gradle.kts` 和 `app/` 的目录。要从头制作应用，点「新建工程」，第一次通过系统选择器授权一个工作区，例如 Documents/AAH-Projects。描述要做的应用后，助手会为它创建一个新的子目录，写源码和测试，再在设备上构建。之后可在同一工作区创建其他应用。输入修改指令后，Codex 可以列目录、搜索和修改工程文件并构建。也可以手动点「构建 APK」在本机编译、测试和签名，再点「安装 APK」交给系统确认，或点「导出 APK」保存文件。
 
-可用 [Compose 计数器工程](samples/compose-counter) 复测。当前构建器识别样例所示的 Gradle Kotlin 声明，使用内置 API 36、Kotlin/Compose 2.3.21、Activity Compose 1.13.0、Compose BOM 2026.03.00 及 JUnit 4.13.2。资源、清单、用户源码和项目测试均在设备上处理。[多模块工程](samples/modular-counter) 增加了 Java 库、固定版本的 Maven Central JAR 和挂在 preBuild 的 Copy 任务。AAH 在授权工程的私有快照上执行声明。首次下载外部依赖需要网络，缓存后可以复用。默认使用 Maven Central；多模块示例在 settings.gradle.kts 中显式选择了阿里云 Central 镜像。支持的任务形式是 `tasks.register<Copy>` 的单个字面量 `from` 和 `into`，路径位于模块的 `src/main/` 下。库模块接收 `implementation` 依赖和 Java 主源码。带 Wrapper 的工程也可以选用独立的 Gradle 构建器。
+可用 [Compose 计数器工程](samples/compose-counter) 复测。当前构建器识别样例所示的 Gradle Kotlin 声明，使用内置 API 36、Kotlin/Compose 2.3.21、Activity Compose 1.13.0、Compose BOM 2026.03.00 及 JUnit 4.13.2。资源、清单、用户源码和项目测试均在设备上处理。[多模块工程](samples/modular-counter) 增加了 Java 库、固定版本的 Maven Central JAR 和挂在 preBuild 的 Copy 任务。AAH 在授权工程的私有快照上执行声明。首次下载外部依赖需要网络，缓存后可以复用。默认使用 Maven Central；多模块示例在 settings.gradle.kts 中显式选择了阿里云 Central 镜像。支持的任务形式是 `tasks.register<Copy>` 的单个字面量 `from` 和 `into`，路径位于模块的 `src/main/` 下。库模块接收 `implementation` 依赖和 Java 主源码。带 Wrapper 的已有工程走独立 Gradle 构建器，不会自动改用内置编译器。
 
 [Pocket Snake 贪吃蛇](samples/pocket-snake) 是由平板助手在授权工作区内新建并实现的游戏，包含方向控制、计分、暂停、重新开始以及 10 项 JUnit 测试。
 
@@ -115,6 +117,8 @@ DeepSeek 官方端点默认使用「高」思考强度和 256,000 个单次输�
 - 工程技能可放在 `.dsh/skills/<名称>/SKILL.md` 或 `.agents/skills/<名称>/SKILL.md`。助手在授权工程内查找并按需读取。
 
 ### 下载 ARM64 调试包
+
+下面的常规 CI 产物只提供主应用。要同时运行工程的 Gradle Wrapper，请使用[同批配套包](docs/BUILD_PREFLIGHT.md)，避免与另一次 CI 的调试签名混用。
 
 每次推送都会触发 [Android CI](https://github.com/Qiyuanqiii/aah-studio/actions/workflows/android.yml)。在成功运行的 **Artifacts** 中下载 `AAH-Studio-arm64-v8a-debug`，解压可得 APK 和 SHA-256 校验文件。产物保留 7 天。每台临时构建机生成独立的调试签名，签名不同的 APK 无法覆盖安装。需要保留设备数据时，请用原签名构建。
 

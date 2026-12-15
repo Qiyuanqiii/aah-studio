@@ -214,8 +214,8 @@ internal class AndroidProjectTools(
         lastBuildTestReport = null
         onArtifact(null)
         check(runInterruptible { tree.hasAppModule() }) { "此目录没有 app 模块，无法构建 Android APK" }
-        val worker = gradleBuild
-        if (worker != null && tree.hasGradleWrapper()) {
+        if (runInterruptible { tree.hasGradleWrapper() }) {
+            val worker = gradleBuild ?: throw TaskHold(RunPhase.REVIEW, "此工程需要 Gradle 构建器，请先在工程工具中进行构建预检")
             report("使用工程指定的 Gradle 构建")
             val (apk, diagnostics, testReport) = worker(tree)
             lastBuildTestReport = testReport

@@ -12,13 +12,11 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.DigestInputStream
 import java.security.MessageDigest
-import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 internal object BuildArchives {
     private const val MAX_PROJECT = 256L * 1024 * 1024
     private const val MAX_TOOLCHAIN = 2L * 1024 * 1024 * 1024
-    private const val MAX_DEPENDENCIES = 3L * 1024 * 1024 * 1024
 
     fun hasToolchain(context: Context) = context.assets.list("gradle-worker")?.contains("toolchain.zip") == true
 
@@ -29,15 +27,10 @@ internal object BuildArchives {
         val staged = Files.createTempFile(context.filesDir.toPath(), "dependencies-", ".zip")
         try {
             context.open(source).use { input ->
-                Files.newOutputStream(staged).use { output -> transfer(input, output, MAX_DEPENDENCIES) }
+                Files.newOutputStream(staged).use { output -> transfer(input, output, OfflineCache.MAX_BYTES) }
             }
-            ZipFile(staged.toFile()).use { zip ->
-                val entries = zip.entries().asSequence().filterNot { it.isDirectory }.map { it.name }.toList()
-                check(entries.any { it.startsWith("modules-2/files-2.1/") } &&
-                    entries.any { it.startsWith("modules-2/metadata-2.107/") } && entries.all(::isDependency)) {
-                    "依赖 ZIP 应包含 Gradle 8.11.1 的 modules-2/files-2.1 和 metadata-2.107"
-                }
-            }
+            OfflineCache.validate(staged.toFile(), verifyContents = true)
+            checkInterrupted()
             Files.move(staged, dependencyArchive(context).toPath(), REPLACE_EXISTING, ATOMIC_MOVE)
         } finally {
             Files.deleteIfExists(staged)
@@ -51,7 +44,7 @@ internal object BuildArchives {
     fun extractDependencies(context: Context, destination: File) {
         val archive = dependencyArchive(context)
         check(Files.isRegularFile(archive.toPath(), NOFOLLOW_LINKS)) { "请先在 Gradle 构建应用中导入离线依赖 ZIP" }
-        archive.inputStream().use { unpack(it, destination, MAX_DEPENDENCIES, 90_000, allowedFile = ::isDependency) }
+        archive.inputStream().use { unpack(it, destination, OfflineCache.MAX_BYTES, OfflineCache.MAX_ENTRIES, allowedFile = OfflineCache::accepts) }
     }
 
     fun extractToolchain(context: Context, destination: File) {
@@ -70,9 +63,6 @@ internal object BuildArchives {
     private fun Context.open(uri: Uri): InputStream = contentResolver.openInputStream(uri)
         ?: error("无法打开所选 ZIP")
 
-    private fun isDependency(path: String) = path.startsWith("modules-2/files-2.1/") ||
-        path.startsWith("modules-2/metadata-2.107/")
-
     private fun unpack(
         input: InputStream,
         directory: File,
@@ -90,9 +80,7 @@ internal object BuildArchives {
             val entry = zip.nextEntry ?: break
             check(++entries <= entryLimit) { "ZIP 文件条目过多" }
             val name = entry.name.removeSuffix("/")
-            check(name.length in 1..1024 && name.split('/').all { part ->
-                part.isNotEmpty() && part != "." && part != ".." && part.none { it == '\\' || it == ':' || it.isISOControl() }
-            }) { "ZIP 路径无效 ${entry.name.take(120)}" }
+            check(safeArchivePath(name)) { "ZIP 路径无效 ${entry.name.take(120)}" }
             val target = root.resolve(name).normalize()
             check(target.startsWith(root)) { "ZIP 路径无效 ${entry.name.take(120)}" }
             if (entry.isDirectory) {

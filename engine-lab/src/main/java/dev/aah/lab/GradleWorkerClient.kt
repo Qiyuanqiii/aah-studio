@@ -21,6 +21,13 @@ import kotlinx.coroutines.withContext
 
 internal data class GradleApkResult(val apk: ProjectApk, val diagnostics: String, val testReport: String?)
 
+// A project without a Wrapper never needs a worker or a foreground Activity for this check.
+internal fun AndroidProjectTree.buildPreflight(
+    tasks: List<String>? = null,
+    worker: () -> GradleWorkerClient,
+): ProjectBuildPreflight =
+    if (hasGradleWrapper()) worker().wrapperPreflight(this, tasks) else ProjectBuildPreflight.builtIn
+
 internal class GradleWorkerClient(
     private val activity: ComponentActivity,
     private val onRestoredResult: (Uri, ActivityResult, File) -> Unit,
@@ -80,16 +87,70 @@ internal class GradleWorkerClient(
         releaseInput(archiveFile(build.archiveName))
     }
 
-    fun installed(): Boolean = activity.packageManager.checkSignatures(activity.packageName, worker) ==
-        PackageManager.SIGNATURE_MATCH
+    private fun installation(): WorkerInstall = try {
+        val pm = activity.packageManager
+        val app = pm.getApplicationInfo(worker, 0)
+        when (pm.checkSignatures(activity.packageName, worker)) {
+            PackageManager.SIGNATURE_MATCH -> if (app.enabled) WorkerInstall.VERIFIED else WorkerInstall.UNKNOWN
+            PackageManager.SIGNATURE_UNKNOWN_PACKAGE -> WorkerInstall.UNKNOWN
+            else -> WorkerInstall.SIGNATURE_MISMATCH
+        }
+    } catch (_: PackageManager.NameNotFoundException) {
+        WorkerInstall.MISSING
+    } catch (_: SecurityException) {
+        WorkerInstall.UNKNOWN
+    }
 
-    fun supportsJobs(): Boolean = installed() &&
-        activity.packageManager.resolveContentProvider(JOBS_URI.authority.orEmpty(), 0)?.packageName == worker
+    fun installed(): Boolean = installation() == WorkerInstall.VERIFIED
+
+    private fun ownsProvider() = activity.packageManager.resolveContentProvider(JOBS_URI.authority.orEmpty(), 0)
+        ?.let { it.packageName == worker && it.enabled && it.exported } == true
+
+    fun supportsJobs(): Boolean = try {
+        installed() && ownsProvider()
+    } catch (_: SecurityException) {
+        false
+    }
+
+    fun wrapperPreflight(tree: AndroidProjectTree, tasks: List<String>? = null) = checkGradleBuild(installation(), readiness = {
+        if (!ownsProvider()) null else activity.contentResolver.call(JOBS_URI, "readiness", null, null)?.let {
+            WorkerReadiness(it.getInt("version"), it.getString("gradleVersion"),
+                it.getString("toolchain"), it.getString("dependencies"))
+        }
+    }, wrapper = {
+        // A later declaration could override the first one. Never trust a truncated page.
+        tree.readRepositoryPage("gradle/wrapper/gradle-wrapper.properties", ProjectTextPosition(),
+            16 * 1024, 1024).takeIf { it.next == null }?.content
+    }).checkDirectDependencies(tasks, tree::hasAppModule, read = { path ->
+        try {
+            tree.readRepositoryPage(path, ProjectTextPosition(), 16 * 1024, 1024)
+                .takeIf { it.next == null }?.content ?: throw java.io.IOException("构建脚本超出预检范围")
+        } catch (_: ProjectAccessException) {
+            null // Optional build file, e.g. the project uses Groovy instead of Kotlin DSL.
+        }
+    }, probe = { hashes ->
+        if (!supportsJobs()) null else {
+            val query = Bundle().apply { putStringArrayList("hashes", ArrayList(hashes)) }
+            activity.contentResolver.call(JOBS_URI, "dependencyHashes", null, query)?.let {
+                DirectCacheReport(it.getInt("version"), it.getString("gradleVersion"),
+                    it.getString("dependencies"), it.getStringArrayList("missingHashes"))
+            }
+        }
+    })
+
+    fun openSetup() {
+        check(installed()) { "请先核对 Gradle 构建器的签名" }
+        activity.startActivity(Intent().setClassName(worker, "$worker.SetupActivity"))
+    }
+
+    private suspend fun requireWorkerBuild(tree: AndroidProjectTree, tasks: List<String>? = null) = runInterruptible {
+        check(tree.hasGradleWrapper()) { "此工程没有 Gradle Wrapper 配置" }
+        wrapperPreflight(tree, tasks).requireBuild()
+    }
 
     suspend fun startJob(tree: AndroidProjectTree, projectName: String, id: String, request: GradleJobRequest,
         register: () -> Unit) = withContext(Dispatchers.IO) {
-        check(supportsJobs()) { "请安装支持作业的同签名 Gradle 构建器" }
-        check(runInterruptible { tree.hasGradleWrapper() }) { "此工程没有 Gradle Wrapper 配置" }
+        requireWorkerBuild(tree, request.tasks)
         val archive = jobArchive(id)
         archive.parentFile?.mkdirs()
         check(archive.createNewFile()) { "无法创建 Gradle 作业工程归档" }
@@ -107,6 +168,7 @@ internal class GradleWorkerClient(
             if (request.testFilter.isNotEmpty()) intent.putExtra("testFilter", request.testFilter)
             register()
             withContext(Dispatchers.Main.immediate) {
+                check(installed()) { "Gradle 构建器状态已变更，请重新预检" }
                 check(pending == null) { "上一次构建器页面尚未返回" }
                 pending = PendingBuild(tree.uri, archive.name, jobId = id)
                 try {
@@ -160,7 +222,7 @@ internal class GradleWorkerClient(
     }
 
     suspend fun build(tree: AndroidProjectTree, projectName: String, report: (String) -> Unit, capture: (File) -> Unit = {}): GradleApkResult = withContext(Dispatchers.IO) {
-        check(installed()) { "请安装与 AAH 签名一致的 Gradle 构建器" }
+        requireWorkerBuild(tree)
         val archive = archiveFile("project-${UUID.randomUUID()}.zip")
         archive.parentFile?.mkdirs()
         check(archive.createNewFile()) { "无法创建 Gradle 工程归档" }
@@ -173,6 +235,7 @@ internal class GradleWorkerClient(
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 .putExtra("projectName", projectName)
             val result = withContext(Dispatchers.Main.immediate) {
+                check(installed()) { "Gradle 构建器状态已变更，请重新预检" }
                 check(pending == null) { "上一项 Gradle 构建尚未返回" }
                 val reply = CompletableDeferred<ActivityResult>()
                 pending = PendingBuild(tree.uri, archive.name, reply)
