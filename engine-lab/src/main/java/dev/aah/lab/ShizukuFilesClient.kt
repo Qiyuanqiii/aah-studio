@@ -36,6 +36,16 @@ enum class ShizukuFilesStatus {
     OFFLINE, UNSUPPORTED, ROOT_UNSUPPORTED, PERMISSION_REQUIRED, PERMISSION_DENIED, READY,
 }
 
+/** What the user has to do before runtime logs can be read. Empty while the service is ready. */
+internal fun shizukuLogGuidance(status: ShizukuFilesStatus): String = when (status) {
+    ShizukuFilesStatus.OFFLINE -> "Shizuku 服务未运行。请先在 Shizuku 中启动服务，然后重试读取目标应用日志。"
+    ShizukuFilesStatus.UNSUPPORTED -> "当前 Shizuku 版本不支持用户服务。请更新 Shizuku 到 13 或更高版本后重试。"
+    ShizukuFilesStatus.ROOT_UNSUPPORTED -> "Shizuku 以 root 身份运行。请改用 ADB 或无线调试启动 Shizuku 后重试。"
+    ShizukuFilesStatus.PERMISSION_REQUIRED -> "AAH 尚未获得 Shizuku 授权。请在 Shizuku 的应用列表中为 AAH 授权后重试。"
+    ShizukuFilesStatus.PERMISSION_DENIED -> "Shizuku 授权已被拒绝。请在 Shizuku 的已授权应用中为 AAH 开启权限后重试。"
+    ShizukuFilesStatus.READY -> ""
+}
+
 /** Manual file operations against the selected package's primary emulated storage. */
 class ShizukuFilesClient @MainThread constructor(context: Context) : AutoCloseable {
     private val component = ComponentName(context, ShizukuFilesService::class.java)
@@ -154,6 +164,15 @@ class ShizukuFilesClient @MainThread constructor(context: Context) : AutoCloseab
             val target = Target(packageName, relativePath, file = true)
             lastRead = null
             checkNotNull(call(target.request(ShizukuFileAction.SHA256)).getString(SHIZUKU_READ_TEXT))
+        }
+
+    /** Reads the newest logcat records of one running package. Nothing is written to the device. */
+    suspend fun logs(packageName: String, pid: Int, maxLines: Int, maxBytes: Int): ShizukuLogPage =
+        withContext(Dispatchers.Main.immediate) {
+            val request = ShizukuFileRequest(
+                ShizukuFileAction.LOGCAT, packageName, "", pid = pid, maxLines = maxLines, maxBytes = maxBytes,
+            )
+            call(request).logPage()
         }
 
     suspend fun create(packageName: String, relativePath: String, text: String): String =
@@ -308,6 +327,7 @@ class ShizukuFilesClient @MainThread constructor(context: Context) : AutoCloseab
         ShizukuFileAction.SHA256 -> textReply(remote.sha256(packageName, path))
         ShizukuFileAction.CREATE -> textReply(remote.create(packageName, path, content))
         ShizukuFileAction.REPLACE -> remote.replace(packageName, path, device, inode, previous, content)
+        ShizukuFileAction.LOGCAT -> remote.logs(packageName, pid, maxLines, maxBytes)
     }
 
     private suspend fun callProcess(request: ShizukuFileRequest): Bundle {

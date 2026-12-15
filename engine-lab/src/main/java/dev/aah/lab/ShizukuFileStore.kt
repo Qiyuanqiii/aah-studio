@@ -23,6 +23,7 @@ import android.system.OsConstants.S_ISDIR
 import android.system.OsConstants.S_ISREG
 import android.system.OsConstants.errnoName
 import android.system.StructStat
+import java.io.File
 import java.io.FileDescriptor
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -30,6 +31,7 @@ import java.nio.file.DirectoryIteratorException
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.security.MessageDigest
+import kotlin.concurrent.thread
 
 internal const val SHIZUKU_IO_ERROR = "shizuku-file-io:"
 internal const val SHIZUKU_FILE_CHANGED = "shizuku-file-changed"
@@ -356,6 +358,51 @@ internal class ShizukuFileStore(userId: Int, private val checkAlive: () -> Unit)
         const val FILE_MODE = 0b110_110_000
         const val WRITE_BITS = 0b010_010_010
         const val SET_ID_BITS = 0b110_000_000_000
+    }
+}
+
+/** Reads the target process's own logcat records. Nothing is written to the device or to logcat. */
+internal class ShizukuLogReader(private val checkAlive: () -> Unit) {
+    fun read(packageName: String, pid: Int, maxLines: Int, maxBytes: Int): Bundle {
+        val target = ShizukuFileScope.targetPackage(packageName)
+        val lines = ShizukuLogScope.maxLines(maxLines)
+        val process = targetPid(target, pid)
+        val window = ShizukuLogWindow(process, lines, maxBytes)
+        val logcat = ProcessBuilder(
+            "/system/bin/logcat", "-d", "-v", "threadtime", "--pid=$process", "-t", lines.toString(),
+        ).start()
+        try {
+            thread(isDaemon = true, name = "aah-logcat-stderr") {
+                runCatching { logcat.errorStream.use { stream -> while (stream.read() >= 0) Unit } }
+            }
+            logcat.inputStream.bufferedReader().use { reader ->
+                while (true) {
+                    checkAlive()
+                    window.add(reader.readLine() ?: break)
+                }
+            }
+        } finally {
+            logcat.destroy()
+        }
+        return logPageReply(window.page())
+    }
+
+    private fun targetPid(packageName: String, pid: Int): Int {
+        if (pid > 0) {
+            val name = processName(pid)
+            if (name == packageName || name.startsWith("$packageName:")) return pid
+            throw IOException("进程 $pid 不属于 $packageName")
+        }
+        for (candidate in File("/proc").list().orEmpty().mapNotNull(String::toIntOrNull)) {
+            if (processName(candidate) == packageName) return candidate
+        }
+        throw IOException("目标应用未在运行：$packageName")
+    }
+
+    private fun processName(pid: Int): String = try {
+        File("/proc/$pid/cmdline").readBytes().takeWhile { it != 0.toByte() }.toByteArray().toString(Charsets.UTF_8)
+    } catch (_: IOException) {
+        ""
     }
 }
 
