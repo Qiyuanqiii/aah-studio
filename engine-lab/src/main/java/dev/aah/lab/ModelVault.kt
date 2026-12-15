@@ -15,6 +15,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import org.json.JSONObject
 
+// An inactive API key still needs redaction. Never attach it to a plan's transport settings.
+internal fun ProviderSettings.keyForRedaction(savedApiKey: () -> ProviderSettings?): String =
+    if (chatGpt == null) key else savedApiKey()?.key.orEmpty()
+
 class ModelVault(context: Context) {
     private val storage = EncryptedStudioSettings(context, "encrypted_model_settings", "dev.aah.model_settings.v1")
 

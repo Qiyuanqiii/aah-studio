@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.aah.lab.BuildConfig
 import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -30,6 +31,25 @@ class StudioSelectorsDeviceTest : StudioUiFixture() {
     private fun activate(label: String) {
         scrollTo(label)
         click(label)
+    }
+
+    @Test fun localPlanEntryFollowsTheBuildFlagAndLeavesThemeSettingsReachable() = withStudio {
+        openSettings()
+        val plan = "ChatGPT 方案"
+        if (BuildConfig.LOCAL_CHATGPT) {
+            activate(plan)
+            scrollTo("管理 ChatGPT 用量")
+            click("返回")
+            find("API Key")
+        } else {
+            assertFalse(current().any { it.matches(plan) })
+        }
+        activate("主题")
+        scrollTo("原生")
+        click("返回")
+        scrollTo("API Key")
+        click("关闭")
+        find("任务指令")
     }
 
     @Test fun modelChoicesAreExclusiveAndCancellingApprovalRestoresTheSavedMode() = withStudio {

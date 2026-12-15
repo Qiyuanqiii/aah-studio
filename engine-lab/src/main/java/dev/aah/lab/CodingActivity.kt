@@ -930,7 +930,7 @@ open class CodingActivity : ComponentActivity() {
             val model = settings.takeIf { kind == RunKind.MODEL }
             val scope = if (model != null) requireNotNull(projectTaskScope(mode, model)) else
                 StudioTaskScope(mode, externalProject.uri?.toString()?.takeIf { mode == TaskMode.PROJECT }, "", "")
-            val text = redactTaskText(title, model?.key.orEmpty())
+            val text = redactTaskText(title, model?.keyForRedaction(vault::loadApiKey).orEmpty())
             val record = nextStudioTurn(scope, text, displayed)
             val name = when (mode) {
                 TaskMode.PROJECT -> externalProject.name

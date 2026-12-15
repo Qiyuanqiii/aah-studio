@@ -13,6 +13,21 @@ import org.junit.rules.TemporaryFolder
 class ChatGptResponsesTest {
     @get:Rule val files = TemporaryFolder()
 
+    @Test fun switchingToAPlanKeepsSavedKeyOutOfAttachmentsAndTaskText() = runBlocking {
+        val local = ChatGptFixture()
+        val api = ProviderSettings(PLAN_RESOURCE, "fixture", "synthetic-local-model-marker")
+        val plan = local.activation(local.login())
+        val file = StudioProjectAttachment.importSnapshot("content://fixture/tree/project", "notes.md",
+            "notes ${api.key}".byteInputStream(), files.root)
+        assertEquals(api.key, api.keyForRedaction { error("The active key is already available") })
+        val sensitive = plan.keyForRedaction { api }
+        assertThrows(StudioAttachmentException::class.java) { file.checkCredential(sensitive) }
+        assertEquals("notes [credential]", redactTaskText("notes ${api.key}", sensitive))
+        assertEquals("", plan.keyForRedaction { null })
+        assertEquals("", plan.key)
+        assertEquals(0, local.inferences.get())
+    }
+
     @Test fun differentBillingSourceNeverRestoresOrResumesHistoryAndRecordsRemainOpaque() = runBlocking {
         val local = ChatGptFixture()
         val id = local.login()
