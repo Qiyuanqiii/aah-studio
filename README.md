@@ -76,7 +76,7 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 | --- | --- |
 | 请求审批（默认） | 发起云端任务前先确认模型与服务。读取已选文件、修改源码、编译构建等操作分别询问。 |
 | 自动审批 | 已授权的常规读取、创建工程等自动执行。写文件、运行工程测试、构建 APK 和打开系统设置仍需批准。 |
-| 完全权限 | 在当前任务已提供的工具与系统授权范围内直接执行，风险最高。 |
+| 完全权限 | 在当前任务已提供的工具与系统授权范围内直接执行，风险最高。调用远程 MCP 工具仍需逐次确认。 |
 
 前两档会在落盘前拦截清空已有非空白源码，并拦截已识别的危险界面操作。界面验收审批列出目标包名、点击标签与预期文字。没有点击步骤时只观察。助手拒绝操作或用户点「拒绝」都会终止本次任务。三档均使用同一套工具，Android 文件授权、APK 安装、无障碍授权仍由系统管理。
 
@@ -109,7 +109,7 @@ DeepSeek 官方端点默认使用「高」思考强度和 256,000 个单次输�
 ## 联网与技能
 
 - 「设置 → 联网与 MCP」可以启用 DeepSeek 网页搜索与读取。使用官方 DeepSeek 模型地址及用户的 API Key，Search 与 Fetch 按对应服务的用量计费。 [DeepSeek Search 与 Fetch](https://api-docs.deepseek.com/zh-cn/guides/search/)
-- 同一入口可填写一个 HTTPS MCP 端点及可选 Bearer 令牌。令牌由 Android Keystore 保护。助手读取可用工具，调用前核对参数模式并走应用审批。 [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+- 同一入口点「粘贴 MCP 配置」，导入单个 HTTPS 地址或 JSON，核对目标后点「验证并预览」→「保存并启用 MCP」。验证只发现工具，不执行工具。可选 Bearer 令牌单独填写，由 Android Keystore 保护。[支持的格式、审批和排错](docs/MCP_SETUP.md)
 - 工程技能可放在 `.dsh/skills/<名称>/SKILL.md` 或 `.agents/skills/<名称>/SKILL.md`。助手在授权工程内查找并按需读取。
 
 ### 下载 ARM64 调试包

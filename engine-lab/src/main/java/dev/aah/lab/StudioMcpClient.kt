@@ -173,8 +173,9 @@ internal class StudioMcpClient(
         val seen = mutableSetOf<String>()
         val tools = rows.take(maxTools).mapNotNull { item ->
             val objectValue = item as? JsonObject ?: return@mapNotNull null
-            val name = objectValue.toolString("name")?.takeIf { it.isNotBlank() && it.length <= 128 && it.none(Char::isISOControl) }
-                ?: return@mapNotNull null
+            val name = objectValue.toolString("name")?.takeIf {
+                it.isNotBlank() && it.length <= 128 && !mcpInvisible.containsMatchIn(it) && (token.isEmpty() || token !in it)
+            } ?: return@mapNotNull null
             val definition = objectValue["inputSchema"] as? JsonObject ?: return@mapNotNull null
             if (name in seen || (objectValue["execution"] as? JsonObject)?.toolString("taskSupport") == "required") return@mapNotNull null
             val schema = try {
@@ -425,4 +426,27 @@ internal fun readMcpEventStream(source: BufferedSource, id: JsonPrimitive, limit
         value = line()
     }
     throw StudioExtensionToolException("MCP 事件流结束前没有收到对应的响应")
+}
+
+private val mcpInvisible = Regex("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]")
+
+/** Keep the destination and the entire argument object visible, including values past the generic 160-char preview. */
+internal fun StudioExtensionSettings.mcpApprovalDetails(args: JsonObject, providerKey: String): List<String> = buildList {
+    fun visible(value: String): String {
+        // Limit a generic Bearer redaction to one JSON string, not every following argument.
+        val masked = withoutSecret(withoutSecret(value, mcpToken), providerKey)
+            .splitToSequence('"').joinToString("\"") { redactTaskText(it) }
+        return mcpInvisible.replace(masked) { match ->
+            match.value.map { "\\u" + it.code.toString(16).padStart(4, '0') }.joinToString("")
+        }
+    }
+    add("服务器  ${visible(mcpEndpoint)}")
+    args.toolString("name")?.let {
+        if (it.length !in 1..128) throw StudioExtensionToolException("MCP 工具名无效")
+        add("工具  ${visible(it)}")
+    }
+    args["arguments"]?.toString()?.let {
+        if (it.toByteArray(Charsets.UTF_8).size > MCP_ARGUMENT_LIMIT_BYTES) throw StudioExtensionToolException("MCP 参数超过大小限制")
+        add("发送参数  ${visible(it)}")
+    }
 }

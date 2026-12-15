@@ -10,6 +10,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 
+internal const val MCP_ARGUMENT_LIMIT_BYTES = 16_000
+
 internal class StudioMcpSchema(val definition: JsonObject) {
     private data class Header(val name: String, val path: List<String>, val type: String)
 
@@ -25,7 +27,7 @@ internal class StudioMcpSchema(val definition: JsonObject) {
 
     fun validate(arguments: JsonObject) {
         checkStructure(arguments, 512)
-        require(arguments.toString().toByteArray(Charsets.UTF_8).size <= 16_000) { "MCP 参数超过大小限制" }
+        require(arguments.toString().toByteArray(Charsets.UTF_8).size <= MCP_ARGUMENT_LIMIT_BYTES) { "MCP 参数超过大小限制" }
         require(validator.validate(arguments, OutputCollector.flag()).valid) { "MCP 参数不符合已列出的输入模式" }
     }
 

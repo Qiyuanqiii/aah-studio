@@ -64,6 +64,7 @@ androidComponents.onVariants { variant ->
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     implementation(project(":lab-compiler"))
     implementation(project(":apk-pack"))
     implementation("androidx.core:core:1.18.0")
