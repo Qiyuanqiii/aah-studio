@@ -71,7 +71,7 @@ private fun DeskProjectDirectory(
                 val entries = current.files.toMutableList()
                 var after = current.after
                 for (i in 0 until pending) {
-                    val page = tree.browseRepository(target, after.orEmpty(), includeArchives = true)
+                    val page = tree.browseRepository(target, after.orEmpty(), includeArchives = true, includeMedia = true)
                     entries.addAll(page.files)
                     after = page.after
                     if (after == null) break

@@ -255,11 +255,13 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
     fun listRepositoryFiles(directory: String, after: String, glob: String = ""): ProjectFilePage =
         listRepositoryPage(directory, after, limit = 192, recursive = true, glob = glob)
 
-    // Only the interactive Files screen may opt into ZIP metadata. Model tools continue using
+    // Only the interactive Files screen may opt into ZIP or media metadata. Model tools continue using
     // listRepositoryFiles/searchRepository and never request this view.
     @JvmOverloads
-    fun browseRepository(directory: String, after: String, includeArchives: Boolean = false): ProjectFilePage =
-        listRepositoryPage(directory, after, limit = 96, recursive = false, includeArchives = includeArchives)
+    fun browseRepository(
+        directory: String, after: String, includeArchives: Boolean = false, includeMedia: Boolean = false,
+    ): ProjectFilePage = listRepositoryPage(directory, after, limit = 96, recursive = false,
+        includeArchives = includeArchives, includeMedia = includeMedia)
 
     fun openProjectArchive(path: String): StudioArchivePreview =
         StudioArchivePreview.openProjectSnapshot(path, appContext.cacheDir) { output ->
@@ -280,6 +282,23 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
             access(refreshModules = false) { bytes }
         }
 
+    fun openProjectMedia(path: String): StudioLocalMedia =
+        StudioLocalMedia.openProjectSnapshot(path, appContext.cacheDir) { output ->
+            val bytes = access(refreshModules = false) {
+                if (!path.isStudioMediaPreview() || !isValidPath(path) || !ProjectRepositoryContext.allowsDirectory(path)) {
+                    throw StudioLocalMediaException("请选择当前工程中可读取的音视频文件")
+                }
+                val file = resolve(path, bounded = false)?.takeUnless { it.directory }
+                    ?: throw StudioLocalMediaException("找不到选中的音视频文件")
+                try {
+                    copyFile(file, path, STUDIO_LOCAL_MEDIA_MAX_BYTES, output)
+                } catch (_: ProjectFileLimitException) {
+                    throw StudioLocalMediaException("媒体文件不能超过 48 MiB")
+                }
+            }
+            access(refreshModules = false) { bytes }
+        }
+
     private fun listRepositoryPage(
         directory: String,
         after: String,
@@ -287,6 +306,7 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         recursive: Boolean,
         glob: String = "",
         includeArchives: Boolean = false,
+        includeMedia: Boolean = false,
     ): ProjectFilePage =
         access(refreshModules = false) {
             val matchesFilename = projectFilenameGlob(glob)
@@ -297,12 +317,12 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
             var outputChars = 0
             var last = after
             for ((path, file) in repositoryEntries(directory, root, after,
-                    recursive = recursive, includeArchives = includeArchives)) {
+                    recursive = recursive, includeArchives = includeArchives, includeMedia = includeMedia)) {
                 if (files.size == limit || scanned == 192 || outputChars + path.length + 1 > 12_000) {
                     return@access ProjectFilePage(files, last)
                 }
                 if (matchesFilename(path) &&
-                    (file.directory || includeArchives && path.isStudioArchivePreview() || isRepositoryText(file, path))) {
+                    (file.directory || isInteractiveBinary(path, includeArchives, includeMedia) || isRepositoryText(file, path))) {
                     files += ProjectFile(path, file.size, file.directory)
                     outputChars += path.length + 1
                 }
@@ -446,6 +466,27 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         return null
     }
 
+    /** Preview-only: resolve a small number of precise references under the opened HTML's folder. */
+    fun openOfflinePreviewAssets(path: String, html: String): StudioWebAssetLoad = access(refreshModules = false) {
+        require(OfflinePreviewKind.fromPath(path) == OfflinePreviewKind.HTML &&
+            isValidPath(path) && ProjectRepositoryContext.allowsFile(path))
+        requireRootDirectory()
+        val frozen = loadStudioWebAssets(path, html) { related, limit ->
+            try {
+                val file = resolve(related)?.takeUnless { it.directory }
+                if (file == null || file.size?.let { it > limit } == true) null
+                else openFile(file, related).use { it.readStudioWebAsset(limit) }
+            } catch (_: IOException) {
+                null
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+        // Refuse to display a snapshot obtained during loss of the document grant.
+        checkAccess()
+        frozen
+    }
+
     fun openEditorFile(path: String, first: ProjectTextPosition?): ProjectEditorDocument = access(refreshModules = first == null) {
         val file = repositoryFile(path)
         val fitsEditor = first == null && file.size?.let { it <= MAX_TEXT_BYTES } != false
@@ -519,6 +560,7 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         includeAfter: Boolean = false,
         recursive: Boolean = true,
         includeArchives: Boolean = false,
+        includeMedia: Boolean = false,
     ) =
         sequence<Pair<String, Entry>> {
             val ancestors = mutableSetOf<String>()
@@ -530,9 +572,14 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
                 for (child in children.sortedBy { if (recursive && it.directory) "${it.name}/" else it.name }) {
                     checkInterrupted()
                     val relative = prefix + child.name
-                    val allowed = if (child.directory || includeArchives && relative.isStudioArchivePreview())
-                        ProjectRepositoryContext.allowsDirectory(relative)
-                        else ProjectRepositoryContext.allowsFile(relative)
+                    val binaryPreview = isInteractiveBinary(relative, includeArchives, includeMedia)
+                    // Known media extensions would otherwise enter the text scanner. Keep fresh
+                    // preview targets on the explicit UI-only binary path.
+                    val allowed = when {
+                        child.directory || binaryPreview -> ProjectRepositoryContext.allowsDirectory(relative)
+                        relative.isStudioMediaPreview() -> false
+                        else -> ProjectRepositoryContext.allowsFile(relative)
+                    }
                     if (!allowed || child.flags and Document.FLAG_VIRTUAL_DOCUMENT != 0) continue
                     require(validName(child.name) && isValidPath(relative)) { "项目中包含无效文件路径 $relative" }
                     if (!names.add(child.name)) throw ProjectAccessException("目录存在重名项目 $relative")
@@ -547,6 +594,9 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
             }
             visit(directory, root)
         }
+
+    private fun isInteractiveBinary(path: String, includeArchives: Boolean, includeMedia: Boolean) =
+        includeArchives && path.isStudioArchivePreview() || includeMedia && path.isStudioMediaPreview()
 
     fun writeFile(path: String, content: String, protectFileClearing: Boolean = false): ProjectFileChange =
         writeFile(path, content, createOnly = false, protectFileClearing = protectFileClearing)

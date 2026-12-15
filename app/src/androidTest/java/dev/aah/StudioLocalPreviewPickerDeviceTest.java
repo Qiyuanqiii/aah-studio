@@ -14,7 +14,11 @@ import org.junit.runner.RunWith;
 @RunWith(AndroidJUnit4.class)
 public class StudioLocalPreviewPickerDeviceTest {
     @Test public void previewPickerRequestsOpenableLocalDocumentsAndKeepsMimeFilters() {
-        String[] mimeTypes = new String[] {"application/zip", "application/x-zip-compressed"};
+        assertLocalCapture(new String[] {"application/zip", "application/x-zip-compressed"});
+        assertLocalCapture(new String[] {"audio/*", "video/*"});
+    }
+
+    private static void assertLocalCapture(String[] mimeTypes) {
         Intent request = new PickStudioLocalPreview().createIntent(
                 InstrumentationRegistry.getInstrumentation().getTargetContext(), mimeTypes);
         assertEquals(Intent.ACTION_OPEN_DOCUMENT, request.getAction());

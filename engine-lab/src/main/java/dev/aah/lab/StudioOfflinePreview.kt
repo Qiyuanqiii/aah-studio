@@ -57,13 +57,19 @@ internal sealed interface OfflinePreviewDocument {
     data class Unavailable(val message: String) : OfflinePreviewDocument
 }
 
-private const val PREVIEW_CSP = "default-src 'none'; script-src 'none'; connect-src 'none'; " +
-    "object-src 'none'; frame-src 'none'; worker-src 'none'; media-src 'none'; " +
-    "base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:"
+private fun previewCsp(origin: OfflinePreviewOrigin?) = buildString {
+    val local = origin?.takeIf { it.servesAssets }?.let { " ${it.origin}" }.orEmpty()
+    append("default-src 'none'; script-src 'none'; connect-src 'none'; ")
+    append("object-src 'none'; frame-src 'none'; worker-src 'none'; media-src 'none'; ")
+    append("base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'$local; ")
+    append("img-src data:$local; font-src data:")
+}
 
 // Only the app's frame and style are on the top page. The authored HTML is parsed in an
 // opaque-origin, scriptless frame. An attribute-escaped srcdoc is not concatenated to the top DOM.
-internal fun prepareOfflinePreview(path: String, content: String): OfflinePreviewDocument {
+internal fun prepareOfflinePreview(
+    path: String, content: String, origin: OfflinePreviewOrigin? = null,
+): OfflinePreviewDocument {
     val kind = OfflinePreviewKind.fromPath(path)
         ?: return OfflinePreviewDocument.Unavailable("此格式不支持离线预览")
     if (content.isBlank()) return OfflinePreviewDocument.Unavailable("文件为空")
@@ -75,11 +81,8 @@ internal fun prepareOfflinePreview(path: String, content: String): OfflinePrevie
         OfflinePreviewKind.HTML -> {
             if (!isHtmlPreviewDocument(content))
                 return OfflinePreviewDocument.Unavailable("未找到有效的 HTML 文档开头，请查看源码")
-            // This self-contained preview has no use for link or HTTP-equivalent
-            // directives. Some browser hints do not use the resource interceptor.
-            if (content.contains("<link", ignoreCase = true) || content.contains("http-equiv", ignoreCase = true))
-                return OfflinePreviewDocument.Unavailable("文件包含链接资源或网页控制属性，请查看源码")
-            """<iframe sandbox="" title="HTML 文档" srcdoc="${escapePreviewAttribute(content)}"></iframe>"""
+            val guarded = offlineHtmlHead(content, origin)
+            """<iframe sandbox="" title="HTML 文档" srcdoc="${escapePreviewAttribute(guarded)}"></iframe>"""
         }
         OfflinePreviewKind.SVG -> {
             // The XML check rejects document type declarations. SVG remains an image, never
@@ -90,8 +93,9 @@ internal fun prepareOfflinePreview(path: String, content: String): OfflinePrevie
             """<img src="data:image/svg+xml;base64,$encoded" alt="SVG 图形">"""
         }
     }
+    val policy = previewCsp(origin.takeIf { kind == OfflinePreviewKind.HTML })
     val shell = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
-            <meta http-equiv="Content-Security-Policy" content="$PREVIEW_CSP">
+            <meta http-equiv="Content-Security-Policy" content="$policy">
             <meta http-equiv="x-dns-prefetch-control" content="off">
             <meta name="referrer" content="no-referrer">
             <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -130,6 +134,108 @@ private fun isHtmlPreviewDocument(text: String): Boolean {
     return tag("html")
 }
 
+// Chromium's speculative networking hints use a separate browser path. Remove authored
+// link/meta tags before parsing in WebView and rebuild only inert metadata and allowlisted CSS.
+// This intentionally scans raw tag-name starts even inside inert markup: on uncertainty, omit.
+private val previewHeadTag = Regex("<(link|meta)", RegexOption.IGNORE_CASE)
+
+private fun offlineHtmlHead(source: String, origin: OfflinePreviewOrigin?): String = buildString(source.length) {
+    var at = 0
+    while (true) {
+        val tag = previewHeadTag.find(source, at) ?: break
+        val afterName = tag.range.last + 1
+        val separator = source.getOrNull(afterName)
+        // Keep ordinary longer names (e.g. SVG metadata); a malformed boundary is not
+        // affirmative evidence for an inert link or meta tag.
+        if (separator != null && (separator.isLetterOrDigit() || separator in "_-:")) {
+            append(source, at, afterName + 1)
+            at = afterName + 1
+            continue
+        }
+        append(source, at, tag.range.first)
+        val end = previewTagEnd(source, afterName)
+        if (end < 0) return@buildString
+        if (separator != null && separator in " \t\r\n\u000c/>" && end - tag.range.first <= 4096) {
+            val attrs = previewTagAttributes(source, tag.range.last + 1, end)
+            if (attrs != null) {
+                if (tag.groupValues[1].equals("link", ignoreCase = true)) {
+                    val style = if (attrs["rel"]?.equals("stylesheet", ignoreCase = true) == true &&
+                        "disabled" !in attrs) origin?.approvedStylesheet(attrs["href"]) else null
+                    if (style != null) {
+                        append("""<link rel="stylesheet" href="${escapePreviewAttribute(style)}"""")
+                        attrs["media"]?.takeIf { it.length <= 256 }?.let {
+                            append(""" media="${escapePreviewAttribute(it)}"""")
+                        }
+                        append('>')
+                    }
+                } else if ("http-equiv" !in attrs) {
+                    if ("charset" in attrs) append("""<meta charset="utf-8">""")
+                    else if (attrs["name"]?.equals("viewport", ignoreCase = true) == true) {
+                        attrs["content"]?.takeIf { it.length <= 512 }?.let {
+                            append("""<meta name="viewport" content="${escapePreviewAttribute(it)}">""")
+                        }
+                    }
+                }
+            }
+        }
+        // Do not join adjacent pieces of authored markup when a tag was removed.
+        append(' ')
+        at = end + 1
+    }
+    append(source, at, source.length)
+}
+
+private fun previewTagEnd(text: String, start: Int): Int {
+    var quote: Char? = null
+    for (at in start until text.length) {
+        val ch = text[at]
+        if (quote != null) {
+            if (ch == quote) quote = null
+        } else when (ch) {
+            '>' -> return at
+            '"', '\'' -> quote = ch
+        }
+    }
+    return -1
+}
+
+/** The positive subset supports ordinary HTML attributes; values in output are always escaped anew. */
+private fun previewTagAttributes(text: String, start: Int, end: Int): Map<String, String>? {
+    val result = linkedMapOf<String, String>()
+    var at = start
+    fun whitespace() { while (at < end && text[at].isWhitespace()) at++ }
+    while (at < end) {
+        whitespace()
+        if (at == end || at + 1 == end && text[at] == '/') break
+        val from = at
+        while (at < end && (text[at].isLetterOrDigit() || text[at] in "-_:")) at++
+        if (at == from) return null
+        val name = text.substring(from, at).lowercase()
+        whitespace()
+        val value = if (at < end && text[at] == '=') {
+            at++
+            whitespace()
+            if (at == end) return null
+            val quote = text[at].takeIf { it == '"' || it == '\'' }
+            if (quote != null) {
+                val first = ++at
+                while (at < end && text[at] != quote) at++
+                if (at == end) return null
+                text.substring(first, at++)
+            } else {
+                val first = at
+                while (at < end && !text[at].isWhitespace()) {
+                    if (text[at] in "\"'<=>`") return null
+                    at++
+                }
+                text.substring(first, at)
+            }
+        } else ""
+        if (result.put(name, value) != null) return null
+    }
+    return result
+}
+
 private fun escapePreviewAttribute(value: String) = buildString(value.length + 64) {
     for (ch in value) when (ch) {
         '&' -> append("&amp;")
@@ -141,13 +247,21 @@ private fun escapePreviewAttribute(value: String) = buildString(value.length + 6
 }
 
 @Composable
-internal fun StudioOfflinePreview(path: String, content: String, modifier: Modifier = Modifier) = key(path, content) {
+internal fun StudioOfflinePreview(
+    path: String,
+    content: String,
+    modifier: Modifier = Modifier,
+    assets: OfflinePreviewAssets = OfflinePreviewAssets.Empty,
+) = key(path, content, assets) {
+    val origin = remember {
+        OfflinePreviewOrigin(if (OfflinePreviewKind.fromPath(path) == OfflinePreviewKind.HTML) assets else OfflinePreviewAssets.Empty)
+    }
     var document by remember { mutableStateOf<OfflinePreviewDocument?>(null) }
     var rendererFailed by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val background = colors.surfaceContainerLow.toArgb()
     LaunchedEffect(Unit) {
-        document = withContext(Dispatchers.Default) { prepareOfflinePreview(path, content) }
+        document = withContext(Dispatchers.Default) { prepareOfflinePreview(path, content, origin) }
     }
     Box(modifier.clip(MaterialTheme.shapes.medium), contentAlignment = Alignment.Center) {
         when (val result = document) {
@@ -157,7 +271,7 @@ internal fun StudioOfflinePreview(path: String, content: String, modifier: Modif
                 Text("此设备暂时无法渲染预览，请查看源码", Modifier.padding(12.dp), color = colors.onSurfaceVariant)
             } else {
                 AndroidView(
-                    factory = { context -> OfflinePreviewHost(context) { rendererFailed = true }.apply { show(result.markup) } },
+                    factory = { context -> OfflinePreviewHost(context, origin) { rendererFailed = true }.apply { show(result.markup) } },
                     modifier = Modifier.fillMaxSize(),
                     update = { it.setPreviewBackground(background) },
                     onRelease = { it.release() },
@@ -167,7 +281,11 @@ internal fun StudioOfflinePreview(path: String, content: String, modifier: Modif
     }
 }
 
-private class OfflinePreviewHost(context: Context, private val onFailure: () -> Unit) : FrameLayout(context) {
+private class OfflinePreviewHost(
+    context: Context,
+    private val origin: OfflinePreviewOrigin,
+    private val onFailure: () -> Unit,
+) : FrameLayout(context) {
     private var web: WebView? = null
     private var released = false
 
@@ -184,7 +302,9 @@ private class OfflinePreviewHost(context: Context, private val onFailure: () -> 
                 allowFileAccessFromFileURLs = false
                 allowUniversalAccessFromFileURLs = false
                 blockNetworkLoads = true
-                blockNetworkImage = true
+                // Synthetic HTTPS image requests must reach our interceptor. The global
+                // network block and the explicit rejection of every miss stay in place.
+                blockNetworkImage = !origin.servesAssets
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 cacheMode = WebSettings.LOAD_NO_CACHE
                 domStorageEnabled = false
@@ -218,6 +338,21 @@ private class OfflinePreviewHost(context: Context, private val onFailure: () -> 
                     val url = request.url
                     if (url.scheme == "data" || url.scheme == "about" && url.schemeSpecificPart in setOf("blank", "srcdoc"))
                         return null
+                    val asset = origin.open(url.toString(), request.method, request.isForMainFrame)
+                    if (asset != null) {
+                        val headers = mutableMapOf(
+                            "Cache-Control" to "no-store",
+                            "X-Content-Type-Options" to "nosniff",
+                            "Content-Length" to asset.size.toString(),
+                        )
+                        if (asset.kind == OfflinePreviewAssetKind.SVG) {
+                            // A resource SVG may render as an image, never as an active page.
+                            headers["Content-Security-Policy"] = "sandbox; default-src 'none'; script-src 'none'; " +
+                                "style-src 'unsafe-inline'; img-src data:"
+                        }
+                        return WebResourceResponse(asset.kind.mime, asset.kind.encoding, 200, "OK", headers, asset.open())
+                    }
+                    // A null reply for an unknown HTTPS URL could fall back to WebView fetching.
                     return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden",
                         mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(ByteArray(0)))
                 }
@@ -234,7 +369,7 @@ private class OfflinePreviewHost(context: Context, private val onFailure: () -> 
             // No bridge, storage, popup host, download action, document/content scheme, or base
             // derived from a project path. The app injects this one in-memory page itself.
             addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-            view.loadDataWithBaseURL("https://aah-preview.invalid/", markup, "text/html", "UTF-8", null)
+            view.loadDataWithBaseURL(origin.documentUrl, markup, "text/html", "UTF-8", null)
         } catch (_: RuntimeException) {
             fail()
         }

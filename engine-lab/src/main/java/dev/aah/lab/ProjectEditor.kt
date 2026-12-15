@@ -34,6 +34,7 @@ internal fun ProjectFileRow(
     val symbol = when {
         file.directory -> StudioSymbol.Folder
         file.path.isStudioArchivePreview() -> StudioSymbol.Package
+        file.path.isStudioMediaPreview() -> StudioSymbol.Play
         file.path.hasOfflinePreview -> StudioSymbol.Eye
         name.endsWith(".kt") || name.endsWith(".java") || name.endsWith(".kts") -> StudioSymbol.Code
         else -> StudioSymbol.File
@@ -67,13 +68,18 @@ internal fun ProjectEditor(project: AndroidProjectTree, writable: Boolean = true
         StudioArchivePreviewDialog(project.uri to initialPath, open = { project.openProjectArchive(initialPath) }, close = onClose)
         return
     }
+    if (initialPath != null && initialPath.isStudioMediaPreview()) {
+        StudioLocalMediaDialog(project.uri to initialPath, open = { project.openProjectMedia(initialPath) }, close = onClose)
+        return
+    }
     var archivePath by remember(project.uri) { mutableStateOf<String?>(null) }
+    var mediaPath by remember(project.uri) { mutableStateOf<String?>(null) }
     ProjectEditor(
         writable = writable,
         projectKey = project.uri,
         initialPath = initialPath,
         sourcePrefix = "app/src/main",
-        listFiles = { directory, after -> project.browseRepository(directory, after, includeArchives = true) },
+        listFiles = { directory, after -> project.browseRepository(directory, after, includeArchives = true, includeMedia = true) },
         openDocument = project::openEditorFile,
         canCreate = project::canCreateAppFiles,
         saveFile = { path, content, creating ->
@@ -82,9 +88,14 @@ internal fun ProjectEditor(project: AndroidProjectTree, writable: Boolean = true
         onSaved = onSaved,
         onClose = onClose,
         openArchive = { archivePath = it },
+        openMedia = { mediaPath = it },
+        loadPreviewAssets = project::openOfflinePreviewAssets,
     )
     archivePath?.let { path ->
         StudioArchivePreviewDialog(project.uri to path, open = { project.openProjectArchive(path) }) { archivePath = null }
+    }
+    mediaPath?.let { path ->
+        StudioLocalMediaDialog(project.uri to path, open = { project.openProjectMedia(path) }) { mediaPath = null }
     }
 }
 
@@ -101,6 +112,8 @@ private fun ProjectEditor(
     onSaved: (ProjectFileChange) -> Unit,
     onClose: () -> Unit,
     openArchive: ((String) -> Unit)? = null,
+    openMedia: ((String) -> Unit)? = null,
+    loadPreviewAssets: ((String, String) -> StudioWebAssetLoad)? = null,
 ) = key(projectKey) {
     val scope = rememberCoroutineScope()
     var directory by remember { mutableStateOf("") }
@@ -324,7 +337,8 @@ private fun ProjectEditor(
             if (previewActive && code != savedCode) Text("预览的是未保存的改动", Modifier.padding(bottom = 6.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             key(path, previewStarts.last()) {
-                StudioFilePreviewBody(path, code, canPreview, previewActive, Modifier.fillMaxWidth().weight(1f)) {
+                StudioFilePreviewBody(path, code, canPreview, previewActive,
+                    Modifier.fillMaxWidth().weight(1f), loadAssets = loadPreviewAssets) {
                     StudioCodeField(path, code, onChange = { code = it }, editable = canEdit,
                         enabled = opened && !previewActive && (!loading || saving), firstLine = previewStarts.last().line,
                         modifier = Modifier.fillMaxSize())
@@ -395,6 +409,7 @@ private fun ProjectEditor(
                         ) {
                             if (file.directory) scope.launch { refreshFiles(file.path) }
                             else if (openArchive != null && file.path.isStudioArchivePreview()) openArchive(file.path)
+                            else if (openMedia != null && file.path.isStudioMediaPreview()) openMedia(file.path)
                             else if (!opened || path != file.path) leaving { scope.launch { openFile(file.path) } }
                         }
                     }

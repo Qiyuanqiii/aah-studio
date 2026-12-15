@@ -247,6 +247,21 @@ internal class StudioLibrary(private val root: File) {
         return file
     }
 
+    /** A missing/corrupt member remains missing. There is no lookup in the live project or another version. */
+    fun openOfflinePreviewAssets(version: StudioVersion, path: String, html: String): StudioWebAssetLoad =
+        loadStudioWebAssets(path, html) { related, limit ->
+            val fromSource = related !in version.files
+            val expected = (if (fromSource) version.source else version.files)[related]
+                ?: return@loadStudioWebAssets null
+            val stored = storedFile(version, related, fromSource)
+            try {
+                if (!stored.isFile || stored.length() > limit) null
+                else stored.inputStream().use { it.readStudioWebAsset(limit) }?.takeIf { it.studioDigest() == expected }
+            } catch (_: java.io.IOException) {
+                null
+            }
+        }
+
     fun screenshot(change: String, buildFile: String, bytes: ByteArray) = synchronized(lock) {
         val v = list().first { it.change == change && it.buildFile == buildFile }
         val hash = bytes.inputStream().studioHash()
