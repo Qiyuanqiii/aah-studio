@@ -98,14 +98,16 @@ abstract class StudioUiFixture {
 
     protected fun target(label: String, selected: Boolean = false): Rect {
         val minimum = (48 * app.resources.displayMetrics.density).roundToInt()
-        val node = find(label) {
+        val rect = Rect()
+        find(label) {
             val control = it.control() ?: return@find false
-            val rect = control.bounds()
+            if (!control.refresh() || !control.isVisibleToUser) return@find false
+            control.getBoundsInScreen(rect)
             (!selected || control.isSelected) && rect.width() >= minimum && rect.height() >= minimum
         }
         val visible = current().filter { it.matches(label) }.mapNotNull { it.control() }.distinct()
         assertEquals("Expected a single reachable control: $label", 1, visible.size)
-        return requireNotNull(node.control()).bounds()
+        return rect
     }
 
     // ACTION_CLICK bypasses pointer hit testing. A transparent toolbar must not intercept either anchor.
