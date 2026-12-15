@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.Build
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
@@ -24,6 +25,9 @@ abstract class StudioUiFixture {
     protected fun withStudio(phone: Boolean = false, block: () -> Unit) {
         assumeTrue(args.getString("studioUi") == "true")
         if (phone) assumeTrue(app.resources.configuration.screenWidthDp < 600)
+        // A previous ACTION_FOCUS can leave the display in keyboard mode across test runs.
+        // Start each touch scenario without auto-focusing the first editable field.
+        instrumentation.setInTouchMode(true)
         val activity = instrumentation.startActivitySync(
             Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
@@ -41,7 +45,11 @@ abstract class StudioUiFixture {
         for (i in 0 until root.childCount) addAll(nodes(root.getChild(i)))
     }
 
-    protected fun current() = nodes(ui.rootInActiveWindow).filter { it.packageName == app.packageName }
+    protected fun current(): List<AccessibilityNodeInfo> {
+        // The IME and page transitions can leave cached children from the previous layout.
+        if (Build.VERSION.SDK_INT >= 34) ui.clearCache()
+        return nodes(ui.rootInActiveWindow).filter { it.packageName == app.packageName }
+    }
     protected fun AccessibilityNodeInfo.matches(label: String) = text?.toString() == label || contentDescription?.toString() == label
 
     @Suppress("DEPRECATION")

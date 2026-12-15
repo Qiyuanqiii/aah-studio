@@ -6,6 +6,7 @@ import android.os.ParcelFileDescriptor
 import dev.aah.lab.CodingWorkspace
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -60,7 +61,8 @@ class IsolatedKotlinTest {
             assertTrue(first, "Tests run: 1, Failures: 0" in first)
 
             workspace.writeFile(multiplierPath, multiplier.replace("value * 2", "missingKotlinMultiplier(value)"))
-            val diagnostic = workspace.compileTest()
+            val failure = assertThrows(IllegalStateException::class.java) { workspace.compileTest() }
+            val diagnostic = requireNotNull(failure.message)
             assertTrue(diagnostic, "Multiplier.kt" in diagnostic && "missingKotlinMultiplier" in diagnostic)
             assertTrue(diagnostic, "Tests run:" !in diagnostic)
 
