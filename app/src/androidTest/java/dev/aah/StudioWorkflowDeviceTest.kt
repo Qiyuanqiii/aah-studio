@@ -11,12 +11,47 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class StudioWorkflowDeviceTest {
+    @Test fun onlyACompleteFinalValueCanBecomeAnExplicitPreview() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("projectWorkflowFixture") == "true")
+        runBlocking {
+            val app = InstrumentationRegistry.getInstrumentation().targetContext
+            var calls = 0
+            val workflow = StudioWorkflowFixture.workflow(app) { _, _, _ ->
+                calls++
+                "index.html"
+            }
+            suspend fun execute(script: String) = withTimeout(30_000) {
+                workflow.execute(JsonObject(mapOf("script" to JsonPrimitive(script))))
+            }
+            val output = execute("""
+                ({stage}) => stage === 0
+                    ? {calls: [{name: 'list_files', arguments: {}}]}
+                    : {done: 'x'.repeat(511) + '🧪' + '文'.repeat(6000) + '🧪' + 'y'.repeat(511)}
+            """.trimIndent())
+            val preview = Json.parseToJsonElement(output).jsonObject
+            assertEquals(JsonPrimitive(true), preview["truncated"])
+            assertEquals(JsonPrimitive("x".repeat(511)), preview["previewStart"])
+            assertEquals(JsonPrimitive("🧪" + "y".repeat(511)), preview["previewEnd"])
+            assertTrue(output.toByteArray().size < 16 * 1024)
+            for (script in listOf(
+                "() => ({calls:[{name:'list_files', arguments:{}}], state:'文'.repeat(6000)})",
+                "() => ({done:'文'.repeat(6000), calls:[{name:'list_files', arguments:{}}]})",
+                "() => ({done:Array.from({length:32}).reduce(v => [v], '文'.repeat(6000))})",
+            )) {
+                val failure = runCatching { execute(script) }.exceptionOrNull()
+                assertTrue(failure.toString(), "read_project_lines" in failure?.message.orEmpty())
+            }
+            assertEquals(1, calls)
+        }
+    }
+
     @Test fun javascriptSelectsAndSummarizesProjectSources() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("projectWorkflowFixture") == "true")
         runBlocking {

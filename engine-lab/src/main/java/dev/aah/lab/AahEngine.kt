@@ -7,7 +7,12 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
-internal class AahEngine(private val request: suspend (JsonObject) -> JsonArray) : AgentEngine {
+internal class AahEngine(
+    private val reportLocalLimit: (String) -> Unit,
+    private val request: suspend (JsonObject) -> JsonArray,
+) : AgentEngine {
+    constructor(request: suspend (JsonObject) -> JsonArray) : this({}, request)
+
     override suspend fun run(turn: AgentTurn): RunResult {
         val context = currentCoroutineContext()
         context.ensureActive()
@@ -18,9 +23,15 @@ internal class AahEngine(private val request: suspend (JsonObject) -> JsonArray)
         for (number in 1..turn.mode.modelRequests) {
             context.ensureActive()
             val output = try {
-                request(responses.request())
+                send(responses)
             } catch (failure: AahRequestFailure) {
                 context.ensureActive()
+                // Only a terminal preflight failure reaches here. A successful local repack
+                // must not replace provider state or produce a spurious error notification.
+                if (failure.localInputTooLarge) {
+                    reportLocalLimit(failure.message.orEmpty())
+                    return RunResult("failed", failure.message.orEmpty())
+                }
                 if (number == turn.mode.modelRequests) return RunResult("failed", failure.message.orEmpty())
                 val temporary = turn.mode.androidProject && failure.status in 502..504 &&
                     turn.allowTransportContinuation?.invoke() != false
@@ -73,6 +84,16 @@ internal class AahEngine(private val request: suspend (JsonObject) -> JsonArray)
             responses.addUserInput(repair)
         }
         return RunResult("failed", "已达到本次任务的模型请求上限")
+    }
+
+    private suspend fun send(responses: AahResponses): JsonArray = try {
+        request(responses.request())
+    } catch (failure: AahRequestFailure) {
+        // Provider options may add bytes at the boundary. Only a local, unsent request can
+        // be repacked once; an upstream rejection must never replay a one-shot POST.
+        val limit = failure.localInputLimit ?: throw failure
+        currentCoroutineContext().ensureActive()
+        request(responses.request(limit))
     }
 
     private fun displayedAnswer(answer: String): String {

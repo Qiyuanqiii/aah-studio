@@ -3,28 +3,44 @@ package dev.aah.lab
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -32,17 +48,87 @@ import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlin.coroutines.coroutineContext
+import kotlin.math.roundToInt
 
 internal val StudioEase = CubicBezierEasing(.2f, 0f, 0f, 1f)
 internal val LocalStudioActive = compositionLocalOf { true }
 
-// Keep outgoing content for drawing only. Never dispatch touches or accessibility actions to it.
-internal fun Modifier.studioActive(active: Boolean) = if (active) this else
-    clearAndSetSemantics { hideFromAccessibility() }.pointerInput(Unit) {
-        awaitPointerEventScope {
-            while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+@Composable
+internal fun Modifier.studioFocusRing(
+    interactions: InteractionSource, shape: Shape, enabled: Boolean = true,
+    color: Color = MaterialTheme.colorScheme.primary,
+): Modifier {
+    val focused by interactions.collectIsFocusedAsState()
+    return if (enabled && focused) border(2.dp, color, shape) else this
+}
+
+/** Apply inside clickable/selectable: only the contents move, never the hit box or focus ring. */
+@Composable
+internal fun Modifier.studioPressScale(
+    interactions: InteractionSource, enabled: Boolean = true, pressedScale: Float = .96f,
+): Modifier {
+    if (!enabled) return this
+    val scale = remember(interactions, pressedScale) { Animatable(1f) }
+    LaunchedEffect(scale) { scale.trackStudioPress(interactions, pressedScale) }
+    return graphicsLayer { scaleX = scale.value; scaleY = scale.value }
+}
+
+internal suspend fun Animatable<Float, AnimationVector1D>.trackStudioPress(
+    interactions: InteractionSource, pressedScale: Float,
+) {
+    val motion = coroutineContext[MotionDurationScale]
+    interactions.interactions.filterIsInstance<PressInteraction>().collectLatest { event ->
+        // A quick tap can start and end in the same frame. Finish its visual press only;
+        // actions are still dispatched by Compose immediately. A new event cancels this one.
+        when {
+            motion?.scaleFactor == 0f -> snapTo(1f)
+            event is PressInteraction.Press -> animateTo(pressedScale, tween(75, easing = StudioEase))
+            event is PressInteraction.Release -> {
+                if (value > pressedScale) animateTo(pressedScale, tween(55, easing = StudioEase))
+                animateTo(1f, spring(dampingRatio = .88f, stiffness = 900f))
+            }
+            event is PressInteraction.Cancel -> animateTo(1f, tween(80))
         }
     }
+}
+
+@Composable
+internal fun Modifier.studioControl(
+    shape: Shape, selected: Boolean? = null, enabled: Boolean = true, role: Role = Role.Button,
+    pressedScale: Float = .96f, focusColor: Color = MaterialTheme.colorScheme.primary,
+    onClickLabel: String? = null, onClick: () -> Unit,
+): Modifier {
+    val interactions = remember { MutableInteractionSource() }
+    val base = clip(shape).studioFocusRing(interactions, shape, enabled, focusColor)
+    val touch = if (selected == null) {
+        base.clickable(interactionSource = interactions, indication = ripple(), enabled = enabled,
+            onClickLabel = onClickLabel, role = role, onClick = onClick)
+    } else {
+        base.selectable(selected, interactionSource = interactions, indication = ripple(), enabled = enabled,
+            role = role, onClick = onClick)
+    }
+    return touch.studioPressScale(interactions, enabled, pressedScale)
+}
+
+// Outgoing content is draw-only: a previously focused button must not receive Enter behind a panel.
+internal fun Modifier.studioActive(active: Boolean) = if (active) this else
+    focusProperties { canFocus = false }
+        // A nested scroll/focus group can retain a descendant's focus until disposal.
+        .onPreviewKeyEvent {
+            when (it.key) {
+                Key.Enter, Key.NumPadEnter, Key.Spacebar, Key.DirectionCenter -> true
+                else -> false
+            }
+        }
+        .clearAndSetSemantics { hideFromAccessibility() }.pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+            }
+        }
 
 /** Peers share a short horizontal axis. A child page moves over its parent and reverses on back. */
 @Composable
@@ -86,32 +172,64 @@ internal fun <T> StudioSwitch(
     }
 }
 
-/** Measure the actual labels so the moving selection also fits long dates and larger system fonts. */
+/** Both the moving indicator and the scroll target use the actual, unscaled item bounds. */
 @Composable
-internal fun StudioChoices(labels: List<String>, selected: Int, choose: (Int) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val bounds = remember(labels) { mutableStateMapOf<Int, Rect>() }
-    val highlight = bounds[selected]?.let {
-        animateRectAsState(it, spring(dampingRatio = 1f, stiffness = 650f), label = "selected option")
-    }
-    Row(Modifier.horizontalScroll(rememberScrollState()).selectableGroup().drawBehind {
-        highlight?.value?.let { rect ->
-            drawRoundRect(colors.primaryContainer, rect.topLeft, rect.size, CornerRadius(15.dp.toPx()))
+internal fun StudioSelectionStrip(
+    count: Int, selected: Int, modifier: Modifier = Modifier, spacing: Dp = 0.dp,
+    indicator: DrawScope.(Rect) -> Unit, item: @Composable (Int, Modifier) -> Unit,
+) {
+    val scroll = rememberScrollState()
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val bounds = remember(count) { mutableStateMapOf<Int, Rect>() }
+    val target = bounds[selected]
+    val highlight = target?.let { rect ->
+        LaunchedEffect(selected, rect, scroll.viewportSize, scroll.maxValue, rtl) {
+            val destination = studioSelectionScroll(scroll.value, scroll.viewportSize, scroll.maxValue,
+                rect.left.roundToInt(), rect.right.roundToInt(), rtl)
+            if (destination != scroll.value) scroll.animateScrollTo(destination, tween(200, easing = StudioEase))
         }
-    }, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        labels.forEachIndexed { i, label ->
-            val selectedHere = selected == i
-            val ink by animateColorAsState(if (selectedHere) colors.onPrimaryContainer else colors.onSurfaceVariant,
-                tween(160), label = "option ink")
-            val reveal = remember { BringIntoViewRequester() }
-            LaunchedEffect(selectedHere) { if (selectedHere) reveal.bringIntoView() }
-            Box(Modifier.padding(vertical = 5.dp).onPlaced { bounds[i] = it.boundsInParent() }
-                .clip(RoundedCornerShape(15.dp)).bringIntoViewRequester(reveal)
-                .selectable(selectedHere, role = Role.Tab, onClick = { choose(i) })
-                .heightIn(min = 38.dp).padding(horizontal = 15.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center) {
-                Text(label, style = MaterialTheme.typography.labelLarge, color = ink, maxLines = 1)
+        animateRectAsState(rect, spring(dampingRatio = 1f, stiffness = 650f), label = "selected option")
+    }
+    Row(modifier.horizontalScroll(scroll).selectableGroup().drawBehind {
+        highlight?.value?.let { indicator(it) }
+    }, horizontalArrangement = Arrangement.spacedBy(spacing)) {
+        repeat(count) { i ->
+            item(i, Modifier.onPlaced { bounds[i] = Rect(it.positionInParent(), it.size.toSize()) })
+        }
+    }
+}
+
+@Composable
+internal fun StudioChoices(
+    labels: List<String>, selected: Int, enabled: Boolean = true, role: Role = Role.Tab,
+    modifier: Modifier = Modifier, choose: (Int) -> Unit,
+) {
+    if (role == Role.RadioButton) {
+        FlowRow(modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            labels.forEachIndexed { i, label ->
+                StudioChoiceRow(label, null, i == selected, enabled = enabled, compact = true) { choose(i) }
             }
+        }
+        return
+    }
+    val colors = MaterialTheme.colorScheme
+    val fill = if (enabled) colors.primaryContainer else colors.onSurface.copy(alpha = .12f)
+    val shape = RoundedCornerShape(15.dp)
+    StudioSelectionStrip(labels.size, selected, modifier, spacing = 4.dp, indicator = { rect ->
+        val inset = 5.dp.toPx()
+        drawRoundRect(fill, Offset(rect.left, rect.top + inset),
+            Size(rect.width, (rect.height - 2 * inset).coerceAtLeast(0f)), CornerRadius(15.dp.toPx()))
+    }) { i, placement ->
+        val active = selected == i
+        val ink by animateColorAsState(when {
+            !enabled -> colors.onSurface.copy(alpha = .38f)
+            active -> colors.onPrimaryContainer
+            else -> colors.onSurfaceVariant
+        }, tween(150), label = "option ink")
+        Box(placement.studioControl(shape, active, enabled, role) { choose(i) }
+            .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 15.dp, vertical = 11.dp),
+            contentAlignment = Alignment.Center) {
+            Text(labels[i], style = MaterialTheme.typography.labelLarge, color = ink, maxLines = 1)
         }
     }
 }

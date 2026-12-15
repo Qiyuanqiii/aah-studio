@@ -7,13 +7,14 @@ import android.os.Build
 import android.os.PowerManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -22,6 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -54,19 +56,32 @@ internal fun StudioPageFrame(title: String, back: () -> Unit, actions: @Composab
     Surface(Modifier.fillMaxSize(), color = if (root) colors.background else colors.surface) {
         Box(Modifier.safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = 1100.dp).fillMaxSize()) {
-                Row(Modifier.fillMaxWidth().heightIn(min = if (root) 54.dp else 64.dp)
+                // Keep Back and its title together; move the actions to the next line before hiding the title.
+                FlowRow(Modifier.fillMaxWidth().heightIn(min = if (root) 54.dp else 64.dp)
                     .padding(start = if (root) 20.dp else 16.dp, end = if (root) 8.dp else 16.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    if (!root) StudioIconButton(StudioSymbol.Back, "返回", onClick = back)
-                    Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    actions()
+                    horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.Center) {
+                    Row(Modifier.align(Alignment.CenterVertically).heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        if (!root) StudioIconButton(StudioSymbol.Back, "返回", onClick = back)
+                        Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically,
+                        content = actions)
                 }
                 Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = if (root) 20.dp else 16.dp),
                     content = content)
             }
         }
     }
+}
+
+/** Reserve a stable slot so selecting a long task or project title never changes the row height. */
+@Composable
+internal fun StudioListSelectionMark(selected: Boolean, modifier: Modifier = Modifier) {
+    val visibility by animateFloatAsState(if (selected) 1f else 0f, tween(155), label = "list selection")
+    StudioMark(StudioSymbol.Check, modifier.size(18.dp).graphicsLayer { alpha = visibility },
+        MaterialTheme.colorScheme.onPrimaryContainer)
 }
 
 @Composable
@@ -94,8 +109,12 @@ internal fun TaskCenter(queue: StudioQueue, records: List<StudioTaskRecord>, id:
             StudioListDetail(wide, 304.dp, current?.changeId, "task detail", list = {
                 Column(Modifier.fillMaxSize()) {
                     StudioChoices(listOf("执行中", "等我处理", "已结束"), group) {
-                        tab = it
-                        select("")
+                        // Re-selecting the visible group must not replace a chosen detail with its first row.
+                        // A missing deep link can still be cleared by tapping the current group.
+                        if (it != group || selected == null) {
+                            tab = it
+                            select("")
+                        }
                     }
                     if (id.isNotEmpty() && selected == null && records.isNotEmpty()) {
                         Text("未找到原任务", Modifier.padding(12.dp), color = colors.error)
@@ -111,23 +130,7 @@ internal fun TaskCenter(queue: StudioQueue, records: List<StudioTaskRecord>, id:
                             }
                         } else LazyColumn(state = lists[index], contentPadding = PaddingValues(vertical = 8.dp)) {
                             items(rows, key = { it.changeId }) { item ->
-                                val focused = current?.changeId == item.changeId
-                                val highlight by animateColorAsState(if (focused) colors.primaryContainer else Color.Transparent,
-                                    tween(155), label = "selected task")
-                                Surface(selected = focused, onClick = { select(item.changeId) },
-                                    shape = MaterialTheme.shapes.medium, color = highlight) {
-                                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Text(item.task, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Text(item.phase.title, color = if (item.phase == RunPhase.FAILED) colors.error else colors.primary,
-                                                style = MaterialTheme.typography.labelMedium)
-                                            Text(item.projectLabel.orEmpty(), Modifier.weight(1f), maxLines = 1, color = colors.onSurfaceVariant,
-                                                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
-                                            Text(remember(item.updatedAtMillis) { studioTime(item.updatedAtMillis) },
-                                                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                                        }
-                                    }
-                                }
+                                TaskListRow(item, current?.changeId == item.changeId, wide) { select(item.changeId) }
                             }
                         }
                     }
@@ -144,6 +147,41 @@ internal fun TaskCenter(queue: StudioQueue, records: List<StudioTaskRecord>, id:
         }
     }
     if (budget && LocalStudioActive.current) BudgetDialog { budget = false }
+}
+
+@Composable
+private fun TaskListRow(item: StudioTaskRecord, selected: Boolean, wide: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.medium
+    val interactions = remember { MutableInteractionSource() }
+    val highlight by animateColorAsState(if (selected) colors.primaryContainer else Color.Transparent,
+        tween(155), label = "selected task")
+    val muted = if (selected) colors.onPrimaryContainer.copy(alpha = .86f) else colors.onSurfaceVariant
+    Surface(selected = selected, onClick = onClick, interactionSource = interactions,
+        modifier = Modifier.studioFocusRing(interactions, shape), shape = shape, color = highlight,
+        contentColor = if (selected) colors.onPrimaryContainer else colors.onSurface) {
+        Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(item.task, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleMedium)
+                if (wide) StudioListSelectionMark(selected)
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(item.phase.title, color = when {
+                    item.phase == RunPhase.FAILED -> colors.error
+                    selected -> colors.onPrimaryContainer
+                    else -> colors.primary
+                }, style = MaterialTheme.typography.labelMedium)
+                Text(remember(item.updatedAtMillis) { studioTime(item.updatedAtMillis) },
+                    style = MaterialTheme.typography.bodySmall, color = muted)
+                item.projectLabel?.let { project ->
+                    Text(project, maxLines = 1, color = muted, overflow = TextOverflow.MiddleEllipsis,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -191,11 +229,12 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
         val resume = !missingAttachments && item.phase.group == 1 &&
             item.status == StudioTaskStatus.RUNNING && active?.record?.changeId != id
         if (resume && run?.kind == RunKind.MODEL && run.approval != ApprovalMode.REQUEST) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .toggleable(value = strict, role = Role.Checkbox, onValueChange = { strict = it }),
+            Row(Modifier.studioToggleRow(strict, enabled = true, role = Role.Checkbox) { strict = it }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Checkbox(checked = strict, onCheckedChange = null)
-                Text("后续操作改为请求审批", style = MaterialTheme.typography.bodyMedium)
+                Text("后续操作改为请求审批", style = MaterialTheme.typography.bodyMedium,
+                    color = if (strict) colors.onPrimaryContainer else colors.onSurface)
             }
         }
         val extra = item.phase == RunPhase.BUDGET
@@ -239,8 +278,15 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
                 val limit = if (item.phase.ended) "" else " / ${run.minutes} 分钟"
                 Text("${attempt}用时 $duration$limit", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
             }
-            if (run.kind == RunKind.MODEL) Text("模型请求 ${run.requests} / ${run.limit}   修复 ${run.repairs} / ${run.rounds}" +
-                if (run.tokens > 0) "   ${run.tokens} tokens" else "", style = MaterialTheme.typography.bodyMedium)
+            if (run.kind == RunKind.MODEL) {
+                Text("模型请求 ${run.requests} / ${run.limit}   修复 ${run.repairs} / ${run.rounds}   累计 ${run.tokens.takeIf { it > 0 } ?: "—"} tokens",
+                    style = MaterialTheme.typography.bodyMedium)
+                if (run.requests > 0) {
+                    Text(run.inputCacheSummary(), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    Text(item.scope.contextWindowSummary(run.latestMainInputTokens),
+                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                }
+            }
             if (!item.phase.ended) {
                 val battery = app.getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
                 val thermal = app.getSystemService(PowerManager::class.java).currentThermalStatus

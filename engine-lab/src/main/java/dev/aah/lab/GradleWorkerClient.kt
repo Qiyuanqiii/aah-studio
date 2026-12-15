@@ -19,6 +19,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
+internal data class GradleApkResult(val apk: ProjectApk, val diagnostics: String, val testReport: String?)
+
 internal class GradleWorkerClient(
     private val activity: ComponentActivity,
     private val onRestoredResult: (Uri, ActivityResult, File) -> Unit,
@@ -157,7 +159,7 @@ internal class GradleWorkerClient(
             ?.takeIf { it.getBoolean("found") }
     }
 
-    suspend fun build(tree: AndroidProjectTree, projectName: String, report: (String) -> Unit, capture: (File) -> Unit = {}): Pair<ProjectApk, String> = withContext(Dispatchers.IO) {
+    suspend fun build(tree: AndroidProjectTree, projectName: String, report: (String) -> Unit, capture: (File) -> Unit = {}): GradleApkResult = withContext(Dispatchers.IO) {
         check(installed()) { "请安装与 AAH 签名一致的 Gradle 构建器" }
         val archive = archiveFile("project-${UUID.randomUUID()}.zip")
         archive.parentFile?.mkdirs()
@@ -192,7 +194,7 @@ internal class GradleWorkerClient(
         }
     }
 
-    suspend fun readResult(result: ActivityResult, report: (String) -> Unit): Pair<ProjectApk, String> {
+    suspend fun readResult(result: ActivityResult, report: (String) -> Unit): GradleApkResult {
         check(result.resultCode == Activity.RESULT_OK) { "Gradle 构建已取消或中断" }
         check(installed()) { "请安装与 AAH 签名一致的 Gradle 构建器" }
         val response = checkNotNull(result.data) { "构建器没有返回结果" }
@@ -229,7 +231,8 @@ internal class GradleWorkerClient(
                 }
                 val info = checkNotNull(activity.packageManager.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNING_CERTIFICATES))
                 check(info.signingInfo?.apkContentsSigners?.isNotEmpty() == true) { "Gradle 未返回有效签名 APK" }
-                return ProjectApk(apk, info.packageName) to diagnostics
+                val tests = passedGradleTests { response.getLongExtra(it, -1L) }
+                return GradleApkResult(ProjectApk(apk, info.packageName), diagnostics, tests)
             } catch (failure: Throwable) {
                 apk.delete()
                 throw failure

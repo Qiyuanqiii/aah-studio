@@ -12,7 +12,16 @@ android {
         minSdk = 30
         ndk { abiFilters += labAbi }
     }
+    buildTypes {
+        getByName("debug") {
+            // Explicitly opt in only for a personal, locally run integration test.
+            val localPlan = providers.gradleProperty("aahLocalChatGpt").orNull == "true"
+            buildConfigField("boolean", "LOCAL_CHATGPT", localPlan.toString())
+        }
+        getByName("release") { buildConfigField("boolean", "LOCAL_CHATGPT", "false") }
+    }
     buildFeatures {
+        buildConfig = true
         aidl = true
         compose = true
     }
@@ -64,6 +73,7 @@ androidComponents.onVariants { variant ->
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     implementation(project(":lab-compiler"))
     implementation(project(":apk-pack"))
     implementation("androidx.core:core:1.18.0")

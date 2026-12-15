@@ -6,13 +6,15 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 
 <img alt="AAH Studio 手机对话" src="docs/preview/studio-chat.png" width="22%"> <img alt="平板上的工程构建与任务记录" src="docs/preview/studio-build.png" width="76%">
 
-[双引擎规格与对比](docs/AAH_ENGINE_SPEC.md) · [ARM64 与 DeepSeek 实测](docs/ENGINE_BENCHMARK.md) · [工程首轮复测](docs/AAH_PROJECT_TURN_SPEC.md) · [交互设计与验收](docs/STUDIO_INTERACTION_SPEC.md) · [早期工作台记录](docs/STUDIO_WORKBENCH_SPEC.md) · [实机验证](docs/VERIFICATION.md) · [架构](docs/ARCHITECTURE.md)
+[双引擎规格与对比](docs/AAH_ENGINE_SPEC.md) · [内置技能](docs/BUILTIN_SKILLS.md) · [ARM64 与 DeepSeek 实测](docs/ENGINE_BENCHMARK.md) · [工程首轮复测](docs/AAH_PROJECT_TURN_SPEC.md) · [交互设计与验收](docs/STUDIO_INTERACTION_SPEC.md) · [早期工作台记录](docs/STUDIO_WORKBENCH_SPEC.md) · [实机验证](docs/VERIFICATION.md) · [架构](docs/ARCHITECTURE.md)
 
 ## 快速开始
 
 **AAH Studio v0.1.0 Beta** · [下载 ARM64 APK](https://github.com/Qiyuanqiii/aah-studio/releases/download/v0.1.0-beta.1/AAH-Studio-v0.1.0-beta.1-arm64-v8a.apk) · [更新说明与校验文件](https://github.com/Qiyuanqiii/aah-studio/releases/tag/v0.1.0-beta.1)
 
 支持 Android 11 及以上的 ARM64 手机和平板。安装后打开「AAH 编程助手」，点「连接模型」，输入自己的 API Key 并保存。也可以直接打开 [Compose 计数器](samples/compose-counter)或 [Pocket Snake 示例](samples/pocket-snake)，离线构建并安装调试 APK。
+
+本地调试可单独启用 [ChatGPT 方案连接实验](docs/CHATGPT_LOCAL.md)，与 API Key 分开保存、手动切换。默认关闭，尚未完成真实账户和设备验收。
 
 这是首个提供安装包的公开 Beta，版本号从 0.1.0 开始。此前自行编译或从 Actions 下载的调试包与 Beta 签名不同，无法直接覆盖安装。卸载会清除应用私有数据，请先导出所需工程和文件。
 
@@ -54,6 +56,10 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 
 同一编程会话最多保留最近六轮问答原文。继续提交任务时，较早的问答由当前配置的模型自动整理，本地保存摘要。应用重启后继续该会话会带入摘要和近期问答。摘要请求失败时，本次使用本地已保存的摘录。
 
+### 导入工程技能
+
+打开工程后，点「导入技能」，从系统文件选择器打开本地 SKILL.md 或 ZIP 文件。核对目标工程和原文后确认，助手即可按需读取。每次只导入一份说明文件，支持从「变更审阅」单独撤销。[格式、限制与示例](docs/SKILL_IMPORT.md)
+
 ### 导入数据库与运行工程脚本
 
 **通过 Shizuku 查看 Android/data。** 在设备上单独安装官方 Shizuku，通过无线调试或 ADB 启动。打开 AAH 的「＋ → Shizuku 文件」，点「授权 Shizuku」。输入目标应用包名，选择外部 `files/` 或 `cache/`，可以列目录、读取 UTF-8 文本、新建文本，或在确认后写回刚读过的文件。文本上限为 32 KiB。二进制文件可用「校验 SHA-256」在本机计算摘要。要让模型处理某段文本，读取后点「添加到会话」，再提交任务。模型使用当时的文本快照。权限取决于设备实际授予 shell 的访问能力。[Shizuku 官方使用指南](https://shizuku.rikka.app/zh-hans/guide/setup/)
@@ -61,6 +67,8 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 通过「＋ → 添加 SQLite 数据库」，用系统选择器打开来源应用导出的独立 SQLite 文件（最多 64 MiB）。发送前点附件名称可以离线查看普通表、行数和首页记录。提交给模型的任务可分批查询记录，只有工具返回的结果会随任务发送。导入使用只读临时副本。使用 WAL 的应用需要先导出完整独立快照。
 
 在「完全权限」档位，打开已有 Android 工程或 Kotlin / Java 工作区的会话，点「运行工程脚本」，也可让模型调用同一工具。输入 Bash 脚本，并按需指定一个相对工程路径（文本上限 48 KiB）。例如对一个源文件运行 `wc -l < /workspace/input`。脚本使用独立内存工作区和随包的 just-bash 文本命令，写入仅在本次运行有效。脚本返回退出码、标准输出与标准错误。设备需具备支持 Jetpack JavaScriptSandbox 的 Android WebView。
+
+生成较大的 HTML/SVG 时，可以先建一个带独立标记的骨架，再逐段替换标记。核对时优先搜索元素 ID，再读取命中行附近的片段；不必把整个文件传给脚本，也不必让工作流返回整个文件。
 
 ### 工具审批
 
@@ -70,7 +78,7 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 | --- | --- |
 | 请求审批（默认） | 发起云端任务前先确认模型与服务。读取已选文件、修改源码、编译构建等操作分别询问。 |
 | 自动审批 | 已授权的常规读取、创建工程等自动执行。写文件、运行工程测试、构建 APK 和打开系统设置仍需批准。 |
-| 完全权限 | 在当前任务已提供的工具与系统授权范围内直接执行，风险最高。 |
+| 完全权限 | 在当前任务已提供的工具与系统授权范围内直接执行，风险最高。调用远程 MCP 工具仍需逐次确认。 |
 
 前两档会在落盘前拦截清空已有非空白源码，并拦截已识别的危险界面操作。界面验收审批列出目标包名、点击标签与预期文字。没有点击步骤时只观察。助手拒绝操作或用户点「拒绝」都会终止本次任务。三档均使用同一套工具，Android 文件授权、APK 安装、无障碍授权仍由系统管理。
 
@@ -103,7 +111,7 @@ DeepSeek 官方端点默认使用「高」思考强度和 256,000 个单次输�
 ## 联网与技能
 
 - 「设置 → 联网与 MCP」可以启用 DeepSeek 网页搜索与读取。使用官方 DeepSeek 模型地址及用户的 API Key，Search 与 Fetch 按对应服务的用量计费。 [DeepSeek Search 与 Fetch](https://api-docs.deepseek.com/zh-cn/guides/search/)
-- 同一入口可填写一个 HTTPS MCP 端点及可选 Bearer 令牌。令牌由 Android Keystore 保护。助手读取可用工具，调用前核对参数模式并走应用审批。 [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+- 同一入口点「粘贴 MCP 配置」，导入单个 HTTPS 地址或 JSON，核对目标后点「验证并预览」→「保存并启用 MCP」。验证只发现工具，不执行工具。可选 Bearer 令牌单独填写，由 Android Keystore 保护。[支持的格式、审批和排错](docs/MCP_SETUP.md)
 - 工程技能可放在 `.dsh/skills/<名称>/SKILL.md` 或 `.agents/skills/<名称>/SKILL.md`。助手在授权工程内查找并按需读取。
 
 ### 下载 ARM64 调试包

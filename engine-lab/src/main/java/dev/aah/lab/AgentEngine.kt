@@ -18,6 +18,9 @@ internal class AgentTurn(
     val imageInput: String?,
     val accepts: (String, JsonObject) -> Boolean,
     val dispatch: suspend (String, JsonObject) -> JsonObject,
+    // Studio's device observation at turn start. Never derived from tool output or repository text.
+    val projectPreflight: String? = null,
+    val replayProjectCheckpoints: Boolean = false,
     val allowTransportContinuation: (() -> Boolean)? = null,
     val prepareOutputContinuation: (() -> Boolean)? = null,
     val continueRepair: (() -> String?)? = null,
@@ -26,4 +29,13 @@ internal class AgentTurn(
     val remainingRequests: (() -> Int)? = null,
 )
 
-internal class AahRequestFailure(val status: Int) : IOException("模型请求失败（HTTP $status）")
+internal const val MAX_MODEL_REQUEST_BYTES = 512 * 1024
+
+internal class AahRequestFailure(
+    val status: Int,
+    detail: String = "模型请求失败（HTTP $status）",
+    // Present only for local serialization, before quota reservation or an HTTP call.
+    val localInputLimit: Int? = null,
+    // Required history can itself be too large, with no smaller budget to try.
+    val localInputTooLarge: Boolean = localInputLimit != null,
+) : IOException(detail)

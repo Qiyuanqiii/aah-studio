@@ -13,6 +13,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -25,6 +27,8 @@ internal data class ShizukuTextSelection(val packageName: String, val relativePa
 }
 
 private enum class FileEdit { CREATE, REPLACE }
+
+private val shizukuRoots = listOf("files", "cache")
 
 private enum class VerifiedText(val label: String) {
     READ("已读取"),
@@ -207,6 +211,7 @@ internal fun ShizukuFilesDialog(
         onRequestDismiss = ::back,
     ) {
         val focus = LocalFocusManager.current
+        val keyboard = LocalSoftwareKeyboardController.current
         LaunchedEffect(busy) { if (busy) focus.clearFocus() }
         val rootScroll = rememberScrollState()
         val scroll = if (!subpage) rootScroll else key(edit, hash != null) { rememberScrollState() }
@@ -309,16 +314,23 @@ internal fun ShizukuFilesDialog(
                         leadingIcon = { StudioMark(StudioSymbol.Package, Modifier.size(20.dp)) },
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (root in listOf("files", "cache")) {
-                            FilterChip(
-                                selected = rootDirectory == root, enabled = !busy,
-                                onClick = { if (directory != root) changeDirectory(root) },
-                                label = { Text("$root/") },
-                            )
+                        StudioChoices(shizukuRoots.map { "$it/" }, shizukuRoots.indexOf(rootDirectory),
+                            enabled = !busy, role = Role.RadioButton) { index ->
+                            // Re-selecting the current root from a subdirectory goes back to that root.
+                            val root = shizukuRoots[index]
+                            if (directory != root) changeDirectory(root)
+                            keyboard?.hide()
                         }
                         if ('/' in directory.trimEnd('/')) {
                             StudioToolAction(StudioSymbol.Back, "上一级", canList) {
                                 list(directory.trimEnd('/').substringBeforeLast('/'))
+                            }
+                        }
+                        // Screen readers may not offer a click action on an already selected radio.
+                        if (directory != rootDirectory) {
+                            StudioToolAction(StudioSymbol.Folder, "回到根目录", enabled = !busy) {
+                                changeDirectory(rootDirectory)
+                                keyboard?.hide()
                             }
                         }
                     }

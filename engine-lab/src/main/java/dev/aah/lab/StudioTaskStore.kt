@@ -31,7 +31,13 @@ private const val MAX_GRADLE_JOB_REFS = 8
 private const val MAX_DELIVERY_BYTES = 8 * 1024
 private const val TASK_STORE_VERSION = 1
 
-internal data class StudioTaskScope(val mode: TaskMode, val target: String?, val endpoint: String, val model: String)
+internal data class StudioTaskScope @JvmOverloads constructor(
+    val mode: TaskMode, val target: String?, val endpoint: String, val model: String,
+    val planProfile: String? = null,
+) {
+    fun matches(provider: ProviderSettings) = provider.model == model &&
+        provider.responsesUrl.toString() == endpoint && provider.chatGpt?.profileId == planProfile
+}
 
 internal val TaskMode.conversationMode: TaskMode get() = if (this == TaskMode.DEVICE) TaskMode.CODE else this
 
@@ -46,8 +52,8 @@ internal fun nextStudioTurn(scope: StudioTaskScope, text: String, displayed: Stu
 // Validate the connection before switching the project, which can release the current build.
 internal fun StudioTaskRecord.checkConversationProvider(provider: ProviderSettings?) {
     if (run?.kind != RunKind.MODEL) return
-    check(provider != null && provider.model == scope.model && provider.responsesUrl.toString() == scope.endpoint) {
-        "请先恢复原模型与服务地址"
+    check(provider != null && scope.matches(provider)) {
+        "请先恢复原模型与服务地址，以及原计费账户"
     }
 }
 
@@ -89,11 +95,15 @@ internal data class StudioTaskRecord(
     fun canRestart(currentScope: StudioTaskScope?) = status == StudioTaskStatus.RUNNING &&
         scope == currentScope && !restarted && sideEffect == null && !hasAgentInteraction && !hasTurnAttachments
 
-    fun modelHistory(): List<JsonObject> {
+    fun modelHistory(availableTools: Set<String>? = null): List<JsonObject> {
         val messages = listOfNotNull(memory.context()?.let { conversationMessage("user", it) }) +
             history.filterNot { it.text("role") == "assistant" && it.messageText().isNullOrEmpty() }
         if (!restarted) return messages
         return messages + conversationMessage("user", task) + receipts.flatMapIndexed { index, receipt ->
+            // A worker or wrapper may be unavailable after restart. Project whole saved pairs,
+            // never a dangling output or a newly authorized tool. Keep the original receipt on disk.
+            if (availableTools != null && receipt.text("name") !in availableTools)
+                return@flatMapIndexed emptyList()
             val id = "call_aah_checkpoint_$index"
             listOf(
                 buildJsonObject {
@@ -374,6 +384,23 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
         update { it.copy(delivery = value) }
     }
 
+    /** Keep the archive and job history, but do not present them as evidence for edited sources. */
+    @Synchronized fun invalidateSourceEvidence(confirmed: Boolean = true) = update { task ->
+        val lastJob = task.gradleJobs.lastOrNull { it.changeId == task.changeId }
+        val run = requireNotNull(task.run)
+        // An uncertain write invalidates evidence but cannot authorize a duplicate launch.
+        val retest = if (confirmed) task.gradleJobs.lastOrNull()?.jobId else run.fact("lastJobBeforeConfirmedEdit")
+        task.copy(
+            delivery = task.delivery.takeUnless { task.deliveryChangeId == task.changeId },
+            run = run.withFacts(
+                "version" to null, "apk" to null, "tests" to null, "files" to null,
+                "installed" to null, "installReceipt" to null, "launched" to null,
+                "verified" to null, "visual" to null, "uiReceipt" to null,
+                "lastJobBeforeEdit" to lastJob?.jobId, "lastJobBeforeConfirmedEdit" to retest,
+            ),
+        )
+    }
+
     @Synchronized fun saveConversationSummary(previous: StudioConversationMemory, consumed: Int, summary: String) {
         ensureRunning()
         check(record.memory == previous) { "待整理的会话内容已变更" }
@@ -397,12 +424,14 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
 
 private fun StudioTaskScope.createdProject(next: StudioTaskScope, status: StudioTaskStatus) =
     mode == TaskMode.NEW_PROJECT && next.mode == TaskMode.PROJECT && next.target != null &&
-        endpoint == next.endpoint && model == next.model && status == StudioTaskStatus.COMPLETED
+        endpoint == next.endpoint && model == next.model && planProfile == next.planProfile &&
+        status == StudioTaskStatus.COMPLETED
 
 private fun StudioTaskRecord.toJson() = buildJsonObject {
     put("mode", scope.mode.name)
     scope.target?.let { put("target", it) }
     put("endpoint", scope.endpoint)
+    scope.planProfile?.let { put("planProfile", it) }
     put("model", scope.model)
     put("sessionId", sessionId)
     put("sessionTitle", sessionTitle)
@@ -430,7 +459,8 @@ private fun StudioTaskRecord.toJson() = buildJsonObject {
 }
 
 private fun JsonObject.toRecord(legacyId: String? = null, lastModified: Long = 0L) = StudioTaskRecord(
-    scope = StudioTaskScope(TaskMode.valueOf(requiredText("mode")).conversationMode, text("target"), requiredText("endpoint"), requiredText("model")),
+    scope = StudioTaskScope(TaskMode.valueOf(requiredText("mode")).conversationMode, text("target"),
+        requiredText("endpoint"), requiredText("model"), text("planProfile")),
     task = requiredText("task"),
     status = StudioTaskStatus.valueOf(requiredText("status")),
     endNote = text("endNote"),
@@ -454,7 +484,8 @@ private fun JsonObject.toRecord(legacyId: String? = null, lastModified: Long = 0
 )
 
 internal val recoveryReadTools = setOf("read_source", "read_file", "read_project_lines", "list_files", "list_project_files",
-    "search_project", "git_status", "git_diff", "git_log", "gradle_list_jobs", "gradle_job_status", "gradle_job_log",
+    "search_project", "list_skills", "read_skill", "git_status", "git_diff", "git_log",
+    "gradle_list_jobs", "gradle_job_status", "gradle_job_log",
     STUDIO_READ_TASK_PROGRESS)
 internal val localInteractionTools = setOf("plan_development", STUDIO_UPDATE_TASK_PROGRESS, STUDIO_ASK_USER_QUESTION, STUDIO_REQUEST_PLAN_REVIEW)
 

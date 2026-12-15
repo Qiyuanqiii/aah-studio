@@ -490,6 +490,12 @@ open class CodingActivity : ComponentActivity() {
                     { showGradleJobs = true }
                 } else null
                 val review: () -> Unit = { reviewId = null; reviewingChanges = true }
+                val importSkill = rememberStudioSkillPicker(project, changeJournal,
+                    writable = controlsEnabled && currentProject != null && activeTask?.record?.target != currentProject &&
+                        records.none { it.target == currentProject && it.phase == RunPhase.QUEUED },
+                    onChanged = { fileRevision++ },
+                    onReview = { reviewId = it; reviewingChanges = true },
+                    report = { notice = it })
                 val tools = buildList {
                     if (mode == TaskMode.PROJECT && project.uri != null) {
                         if (!wide) {
@@ -497,6 +503,7 @@ open class CodingActivity : ComponentActivity() {
                             add(StudioProjectAction(StudioSymbol.Build, "构建 APK", run = ::localBuild))
                         }
                         add(StudioProjectAction(StudioSymbol.Git, "变更审阅", run = review))
+                        add(StudioProjectAction(StudioSymbol.Download, "导入技能", run = importSkill))
                         if (visibleRecord?.delivery != null) {
                             add(StudioProjectAction(StudioSymbol.Package, deliveryTitle) { showDelivery = true })
                         }
@@ -541,7 +548,8 @@ open class CodingActivity : ComponentActivity() {
                     StudioSession(
                         mode, project, if (showRecord) title else "",
                         if (showRecord) output else "", if (showRecord) latestReply else "",
-                        running, task, { task = it }, controlsEnabled, settings?.model,
+                        running, task, { task = it }, controlsEnabled,
+                        settings?.let { if (it.chatGpt == null) it.model else "ChatGPT 方案 · ${it.model}" },
                         displayedRecord?.run?.takeIf { running && it.kind == RunKind.MODEL }?.engine ?: defaultEngine,
                         resources = resourceActions, tools = tools, attachments = attachmentChips,
                         onSettings = ::openSettings, onCreate = ::beginProject,
@@ -600,6 +608,7 @@ open class CodingActivity : ComponentActivity() {
                     } else {
                         StudioLibraryPage(queue, displayed.second, close = { libraryPage = null },
                             selectVersion = { if (libraryPage == displayed.second) libraryPage = it },
+                            startWorkEnabled = controlsEnabled,
                             startWork = {
                                 if (controlsEnabled) {
                                     if (project.uri == null) beginProject()
@@ -644,7 +653,7 @@ open class CodingActivity : ComponentActivity() {
                                 DeskTab.SESSION -> session()
                                 DeskTab.FILES -> DeskFiles(project, controlsEnabled, select = { chooseTree.launch(project.uri) },
                                     open = ::openProjectFile, forget = { forgetWorkspace = false },
-                                    createProject = ::beginProject, onReview = review, refreshKey = fileRevision)
+                                    createProject = ::beginProject, onReview = review, importSkill = importSkill, refreshKey = fileRevision)
                                 DeskTab.BUILD -> DeskBuild(project, controlsEnabled, buildScreenshot,
                                     select = { chooseTree.launch(project.uri) }, build = ::localBuild,
                                     install = ::install, export = ::export, verify = ::prepareUiCheck,
@@ -665,7 +674,7 @@ open class CodingActivity : ComponentActivity() {
                             onSettings = ::openSettings,
                         ) { displayedPage ->
                             if (displayedPage == StudioPage.PROJECTS) {
-                                StudioProjects(project = project, enabled = controlsEnabled, onReview = review,
+                                StudioProjects(project = project, enabled = controlsEnabled, onReview = review, importSkill = importSkill,
                                     onGradle = gradleJobs, openProject = { showMode(TaskMode.PROJECT) },
                                     createProject = ::beginProject,
                                     chooseProject = { chooseTree.launch(project.uri) },
@@ -762,6 +771,8 @@ open class CodingActivity : ComponentActivity() {
                             approvalMode = value
                         }
                     }, openExtensions = { showExtensionSettings = true },
+                    plans = if (BuildConfig.LOCAL_CHATGPT) vault.plans else null,
+                    apiKeySettings = vault::loadApiKey, onAccountChange = { settings = vault.load() },
                     submitAfterSettings = submitAfterSettings, openAccessibility = {
                         try { startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)) }
                         catch (_: android.content.ActivityNotFoundException) { notice = "无法打开无障碍设置" }
@@ -838,14 +849,13 @@ open class CodingActivity : ComponentActivity() {
                 check(externalProject.uri == projectUri) { "所选工程已变更" }
                 withContext(Dispatchers.IO) {
                     runInterruptible { AndroidProjectTree(applicationContext, projectUri).checkAccess() }
-                    val (apk, diagnostics) = gradleWorker.readResult(result, ::line)
+                    val (apk, diagnostics, testReport) = gradleWorker.readResult(result, ::line)
                     unpublishedApk = apk
                     val identity = inspectProjectArtifact(applicationContext, apk)
                     val input = if (archive.isFile) SourceInput.read(archive, listOf(
-                        ModelVault(applicationContext).load()?.key.orEmpty(), StudioExtensionVault(applicationContext).load().mcpToken)) else null
+                        ModelVault(applicationContext).loadApiKey()?.key.orEmpty(), StudioExtensionVault(applicationContext).load().mcpToken)) else null
                     check(externalProject.uri == projectUri) { "所选工程已变更" }
-                    queue.library.saveApk(externalProject, null, input, apk, identity,
-                        diagnostics.lineSequence().firstOrNull { it.startsWith("JUnit · ") })
+                    queue.library.saveApk(externalProject, null, input, apk, identity, testReport)
                     if (diagnostics.isNotBlank()) line(diagnostics)
                 }
                 check(externalProject.uri == projectUri) { "所选工程已变更" }
@@ -911,7 +921,7 @@ open class CodingActivity : ComponentActivity() {
             TaskMode.CODE -> null
             else -> return null
         }
-        return StudioTaskScope(mode, target, provider.responsesUrl.toString(), provider.model)
+        return StudioTaskScope(mode, target, provider.responsesUrl.toString(), provider.model, provider.chatGpt?.profileId)
     }
 
     private fun showSavedProjectSession(record: StudioTaskRecord) {
