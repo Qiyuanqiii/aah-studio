@@ -301,6 +301,31 @@ class StudioTaskStoreTest {
         assertTrue(execution.record.receipts.isEmpty())
     }
 
+    @Test fun skillReadsRetainPriorReceiptsAndAllowOneReadOnlyRestartUntilAWrite() {
+        val local = scope.copy(mode = TaskMode.CODE, target = null)
+        val run = StudioRun(RunKind.MODEL, "local", ApprovalMode.REQUEST, phase = RunPhase.ACTIVE, attempt = 1)
+        val execution = StudioTaskExecution(store(), StudioTaskRecord(local, "check guidelines", run = run))
+        execution.start()
+        val reads = listOf("read_file", "list_skills", "read_skill")
+        for (name in reads) {
+            execution.beforeTool(name)
+            assertNull(execution.record.sideEffect)
+            execution.toolResult(name, buildJsonObject {}, buildJsonObject {
+                put("success", true)
+                put("contentItems", JsonArray(listOf(buildJsonObject { put("text", name) })))
+            })
+        }
+        val saved = requireNotNull(store().load())
+        assertEquals(reads.map(::JsonPrimitive), saved.receipts.map { it["name"] })
+        assertEquals(RunPhase.QUEUED, requireNotNull(saved.run).interrupted(saved.canRestart(local)).phase)
+        assertFalse(saved.copy(restarted = true).canRestart(local))
+        execution.beforeTool("write_file")
+        execution.beforeTool("read_skill")
+        assertEquals("write_file", execution.record.sideEffect)
+        assertTrue(execution.record.receipts.isEmpty())
+        assertFalse(execution.record.canRestart(local))
+    }
+
     private fun taskFile() = files.root.resolve("studio-task.json")
 
     private fun store() = StudioTaskStore(taskFile())
