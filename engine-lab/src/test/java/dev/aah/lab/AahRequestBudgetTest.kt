@@ -72,7 +72,8 @@ class AahRequestBudgetTest {
         val measured = AahResponses(turn).request().bytes()
         var prepared = 0
         var sent = 0
-        val result = AahEngine { request ->
+        val errors = mutableListOf<String>()
+        val result = AahEngine(errors::add) { request ->
             prepared++
             if (request.bytes() + 57 > measured) {
                 throw AahRequestFailure(413, "local preflight", localInputLimit = measured - 57)
@@ -84,11 +85,22 @@ class AahRequestBudgetTest {
         assertEquals(RunResult("completed", "done"), result)
         assertEquals(2, prepared)
         assertEquals(1, sent)
+        assertTrue(errors.isEmpty())
 
         var rejected = 0
-        val failure = AahEngine { rejected++; throw AahRequestFailure(413) }.run(turn)
+        val failure = AahEngine(errors::add) { rejected++; throw AahRequestFailure(413) }.run(turn)
         assertEquals("failed", failure.status)
         assertEquals(1, rejected)
+        assertTrue(errors.isEmpty())
+
+        var oversized = 0
+        val terminal = AahEngine(errors::add) {
+            oversized++
+            throw AahRequestFailure(413, "preflight $oversized", localInputLimit = measured - 57)
+        }.run(turn)
+        assertEquals(2, oversized)
+        assertEquals(RunResult("failed", "preflight 2"), terminal)
+        assertEquals(listOf("preflight 2"), errors)
     }
 
     @Test fun excerptsOversizedParallelResultsWithoutChangingCallsReasoningOrFailureStatus() {
@@ -179,10 +191,12 @@ class AahRequestBudgetTest {
 
     @Test fun irreducibleInputStopsBeforeAnyProviderCallOrRetry() = runBlocking {
         val image = "data:image/jpeg;base64," + "A".repeat(MAX_MODEL_REQUEST_BYTES)
-        val result = AahEngine { error("must not reserve or send") }.run(
+        val errors = mutableListOf<String>()
+        val result = AahEngine(errors::add) { error("must not reserve or send") }.run(
             aahTestTurn(mode = TaskMode.PROJECT, image = image, transport = { error("not transport") },
                 output = { error("not an output limit") }))
         assertEquals("failed", result.status)
+        assertEquals(listOf(result.message), errors)
         assertTrue("本地" in result.message && "512 KiB" in result.message && "未发送" in result.message)
         assertFalse("image/jpeg" in result.message)
     }

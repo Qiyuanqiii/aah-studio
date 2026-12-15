@@ -309,6 +309,36 @@ class DualEngineBoundaryDeviceTest {
         }
     }
 
+    @Test fun kotlinLocalOverflowOnContinuationSupersedesThePreviousRelayError() = runBlocking {
+        for (incomplete in listOf(false, true)) {
+            val errors = mutableListOf<String>()
+            val sizes = mutableListOf<Int>()
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                sizes += requireNotNull(chain.request().body).contentLength().toInt()
+                val first = sizes.size == 1
+                val stream = eventStream(chain.request(), answer("fixture"), sizes.size, !first && incomplete)
+                if (first || incomplete) stream else stream.newBuilder().code(503).message("Unavailable").build()
+            }.build()
+            ProjectRecoveryTools.provider(settings, TaskMode.PROJECT, client) { errors.add(it) }.use { connection ->
+                suspend fun run(padding: Int) = EngineSession(app, AgentEngineKind.KOTLIN).run(
+                    provider = connection, tools = noTools, mode = TaskMode.PROJECT, workspace = app.cacheDir,
+                    log = {}, task = "task", model = settings.model, restrictedTools = emptySet(),
+                    imageInput = "data:image/jpeg;base64," + "A".repeat(padding),
+                    authorizeTool = { _, _ -> error("unexpected approval") })
+                // Calibrate the body on the actual transport, leaving room for the first request
+                // but not the required prompt appended after a retry or output-limit response.
+                assertEquals("completed", run(0).status)
+                val result = run(512 * 1024 - sizes.single() - 128)
+                assertEquals("failed", result.status)
+                assertTrue("512 KiB" in result.message && "未发送" in result.message)
+                assertEquals(result.message, errors.last())
+                assertFalse(connection.canContinueAfterTransportFailure())
+                assertEquals(if (incomplete) 2 else 4, sizes.size)
+                assertEquals(sizes.size, connection.requestCount)
+            }
+        }
+    }
+
     @Test fun kotlinCancellationReleasesInFlightModelConnection() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val cancelled = CompletableDeferred<Boolean>()

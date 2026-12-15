@@ -244,7 +244,7 @@ class EngineSession @JvmOverloads constructor(
                 workspace.canonicalFile != app.dataDir.canonicalFile
             ) { "工作区须位于应用私有目录" }
             val engine: AgentEngine = when (kind) {
-                AgentEngineKind.KOTLIN -> AahEngine(requireNotNull(provider) { "AAH 需要应用内模型连接" }::respond)
+                AgentEngineKind.KOTLIN -> requireNotNull(provider) { "AAH 需要应用内模型连接" }.aahEngine()
                 AgentEngineKind.CODEX -> AgentEngine { turn ->
                     // Raw relay coordinates are retained for the existing app-server protocol probes.
                     provider?.start()

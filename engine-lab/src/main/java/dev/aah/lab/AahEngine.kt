@@ -7,7 +7,12 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
-internal class AahEngine(private val request: suspend (JsonObject) -> JsonArray) : AgentEngine {
+internal class AahEngine(
+    private val reportLocalLimit: (String) -> Unit,
+    private val request: suspend (JsonObject) -> JsonArray,
+) : AgentEngine {
+    constructor(request: suspend (JsonObject) -> JsonArray) : this({}, request)
+
     override suspend fun run(turn: AgentTurn): RunResult {
         val context = currentCoroutineContext()
         context.ensureActive()
@@ -21,6 +26,12 @@ internal class AahEngine(private val request: suspend (JsonObject) -> JsonArray)
                 send(responses)
             } catch (failure: AahRequestFailure) {
                 context.ensureActive()
+                // Only a terminal preflight failure reaches here. A successful local repack
+                // must not replace provider state or produce a spurious error notification.
+                if (failure.localInputTooLarge) {
+                    reportLocalLimit(failure.message.orEmpty())
+                    return RunResult("failed", failure.message.orEmpty())
+                }
                 if (number == turn.mode.modelRequests) return RunResult("failed", failure.message.orEmpty())
                 val temporary = turn.mode.androidProject && failure.status in 502..504 &&
                     turn.allowTransportContinuation?.invoke() != false

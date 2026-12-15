@@ -189,6 +189,12 @@ class CodexProvider @JvmOverloads internal constructor(
         }
     }
 
+    // An unsent failure must supersede the previous attempt before Studio classifies the run.
+    internal fun aahEngine() = AahEngine(
+        reportLocalLimit = { detail -> recordFailure(RelayFailure(RelayFailureKind.LOCAL_REQUEST, 413, detail)) },
+        request = ::respond,
+    )
+
     /** The Kotlin engine stays in process. Only the Rust client needs a loopback server. */
     internal suspend fun respond(request: JsonObject): JsonArray {
         val inputBytes = request.toString().toByteArray(Charsets.UTF_8).size

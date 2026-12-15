@@ -90,7 +90,8 @@ internal class AahRequestHistory(restored: List<JsonObject>) {
                 room = available()
             }
             if (room < 0) throw AahRequestFailure(413,
-                "本地模型请求保留必要输入后仍超过 512 KiB，未发送。请缩短任务或减小附件。")
+                "本地模型请求保留必要输入后仍超过 512 KiB，未发送。请缩短任务或减小附件。",
+                localInputTooLarge = true)
 
             // Discard oldest complete exchanges first. Never splice arguments, reasoning or
             // parallel calls. If even the newest batch is too large, try its receipts as excerpts.
