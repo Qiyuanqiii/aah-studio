@@ -42,6 +42,7 @@ internal fun StudioSettings(
     var page by rememberSaveable { mutableStateOf(SettingsPage.ROOT) }
     var showLicense by rememberSaveable { mutableStateOf(false) }
     var showSigning by rememberSaveable { mutableStateOf(false) }
+    var showGitCredentials by rememberSaveable { mutableStateOf(false) }
     val rootScroll = rememberScrollState()
     val api = remember(current, plans) {
         current?.takeIf { it.chatGpt == null } ?: try { apiKeySettings() } catch (_: java.io.IOException) { null }
@@ -183,6 +184,7 @@ internal fun StudioSettings(
                             ToolRow("工具审批", StudioSymbol.Shield, { page = SettingsPage.APPROVALS }, approvalMode.studioTitle)
                             ToolRow("联网与 MCP", StudioSymbol.Link, openExtensions)
                             ToolRow("签名密钥", StudioSymbol.Key, { showSigning = true }, "导入自有 keystore，用于 release 构建")
+                            ToolRow("推送凭证", StudioSymbol.Git, { showGitCredentials = true }, "保存 Git 推送用户名与访问令牌")
                             ToolRow(SettingsPage.THEME.title, StudioSymbol.Palette,
                                 { page = SettingsPage.THEME }, LocalStudioVisuals.current.mode.label)
                             ToolRow("无障碍设置", StudioSymbol.Device, openAccessibility)
@@ -195,6 +197,7 @@ internal fun StudioSettings(
     }
     if (showLicense) StudioFontLicense(onDismiss = { showLicense = false })
     if (showSigning) ReleaseSigningDialog(onDismiss = { showSigning = false })
+    if (showGitCredentials) GitCredentialsDialog(onDismiss = { showGitCredentials = false })
 }
 
 private val ModelReasoningEffort.studioLabel: String get() = when (this) {

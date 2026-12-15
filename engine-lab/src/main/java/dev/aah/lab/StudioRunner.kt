@@ -574,6 +574,7 @@ internal class StudioRunner(
             "git_status" -> "读取 Git 工作区状态"
             "git_diff" -> "读取 Git 差异"
             "git_log" -> "读取 Git 历史"
+            "git_commit" -> "创建 Git 提交"
             "apply_project_patch" -> "应用多文件补丁"
             "gradle_start_job" -> "启动 Gradle 作业"
             "gradle_list_jobs", "gradle_job_status" -> "读取 Gradle 作业状态"
@@ -670,6 +671,7 @@ internal class StudioRunner(
                 "read_database_rows", "count_database_rows" -> addDetail("数据表", args.approvalString("table"))
                 "find_document_text", "search_project" -> addDetail("搜索", args.approvalString("query"))
                 "git_diff" -> addDetail("路径", args.approvalString("path"))
+                "git_commit" -> addAll(gitCommitApprovalDetails(args, ::approvalDetail))
                 "apply_project_patch" -> (args["edits"] as? JsonArray).orEmpty().take(20).forEach { item ->
                     addDetail("路径", (item as? JsonObject)?.approvalString("path"))
                 }
@@ -790,6 +792,24 @@ internal fun uiStepApprovalText(step: JsonObject): String {
     val head = listOfNotNull(kind, shown("tap_label"), shown("input_text")?.let { "「$it」" }).joinToString(" ")
     return head + shown("expected_text")?.let { " → $it" }.orEmpty()
 }
+
+/**
+ * 批准人决定的是这次提交本身，所以弹窗给出作者姓名、邮箱与提交信息；提交信息按预览长度截断并标出总字数。
+ * show 由调用方提供，身份与信息与其它审批条目走同一套脱敏。
+ */
+internal fun gitCommitApprovalDetails(args: JsonObject, show: (String) -> String): List<String> = buildList {
+    fun addField(label: String, value: String?) {
+        value?.let(show)?.takeIf { it.isNotBlank() }?.let { add("$label  $it") }
+    }
+    addField("作者", args.approvalString("author_name"))
+    addField("邮箱", args.approvalString("author_email"))
+    val message = args.approvalString("message") ?: return@buildList
+    add("提交信息（${message.length} 字符）  " +
+        if (message.isBlank()) "空白" else show(message.take(COMMIT_MESSAGE_PREVIEW_CHARS)) +
+            if (message.length > COMMIT_MESSAGE_PREVIEW_CHARS) "…" else "")
+}
+
+private const val COMMIT_MESSAGE_PREVIEW_CHARS = 500
 
 /** Durable operation checks shared by model, child and workflow tool calls. */
 internal class StudioToolLedger(
