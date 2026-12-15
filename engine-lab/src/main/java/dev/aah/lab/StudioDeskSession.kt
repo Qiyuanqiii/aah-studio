@@ -116,10 +116,7 @@ internal fun StudioSession(
                             } else onSource(path)
                         }
                     }
-                    // Keep the input and send controls reachable in very short windows.
-                    if (short) StudioUsageStrip(record)
                 }
-                if (!short) StudioUsageStrip(record)
                 StudioComposer(task, changeTask, mode, controlsEnabled, running, resources, tools, attachments,
                     onRun, onCancel, model, engine, onSettings, short, inputFocus,
                     Modifier.padding(top = if (short) 0.dp else 6.dp,

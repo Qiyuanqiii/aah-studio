@@ -60,9 +60,6 @@ internal data class StudioRun(
     val child: String = "",
     val evidence: JsonObject = JsonObject(emptyMap()),
     val engine: AgentEngineKind = AgentEngineKind.CODEX,
-    val inputCache: InputCache? = null,
-    val latestMainInputTokens: Long? = null,
-    val latestMainTokensPerSecond: Double? = null,
 ) {
 
     val remaining get() = minutes * 60000L - elapsed
@@ -91,9 +88,6 @@ internal data class StudioRun(
         put("elapsed", elapsed)
         put("requests", requests)
         put("tokens", tokens)
-        inputCache?.let { put("inputCache", it.json()) }
-        latestMainInputTokens?.let { put("latestMainInputTokens", it) }
-        latestMainTokensPerSecond?.let { put("latestMainTokensPerSecond", it) }
         put("repairs", repairs)
         put("reason", reason)
         put("step", step)
@@ -120,10 +114,6 @@ internal data class StudioRun(
             elapsed = value.getValue("elapsed").jsonPrimitive.long,
             requests = value.getValue("requests").jsonPrimitive.int,
             tokens = value.getValue("tokens").jsonPrimitive.long,
-            inputCache = value.readInputCache(),
-            latestMainInputTokens = value.reportedTokenCount("latestMainInputTokens"),
-            latestMainTokensPerSecond = (value["latestMainTokensPerSecond"] as? JsonPrimitive)
-                ?.takeUnless { it.isString }?.doubleOrNull?.takeIf { it.isFinite() && it > 0 },
             repairs = value.getValue("repairs").jsonPrimitive.int,
             reason = value.getValue("reason").jsonPrimitive.content,
             step = value.getValue("step").jsonPrimitive.content,

@@ -5,6 +5,7 @@ import com.google.re2j.PatternSyntaxException
 import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
+import java.io.PushbackReader
 import java.nio.charset.CharacterCodingException
 import java.util.Base64
 import java.util.concurrent.CancellationException
@@ -67,22 +68,13 @@ internal class ProjectTextFormatException : IOException()
 
 /** Streams UTF-8 text while retaining the line and UTF-16 column of the next character. */
 internal class ProjectTextReader(input: InputStream) : AutoCloseable {
-    private val reader = InputStreamReader(input, Charsets.UTF_8.newDecoder())
-    private val buffer = CharArray(DEFAULT_BUFFER_SIZE)
-    private var offset = 0
-    private var limit = 0
+    private val reader = PushbackReader(InputStreamReader(input, Charsets.UTF_8.newDecoder()).buffered(), 1)
     private var line = 1
     private var column = 1
     val position get() = ProjectTextPosition(line, column)
 
-    // Look ahead in the decoded block instead of pushing every UTF-16 unit back into the reader.
-    fun hasMore(): Boolean {
-        if (offset == limit) {
-            limit = reader.read(buffer).coerceAtLeast(0)
-            offset = 0
-        }
-        return offset < limit
-    }
+    private fun peek(): Int = reader.read().also { if (it != -1) reader.unread(it) }
+    fun hasMore(): Boolean = peek() != -1
 
     fun seek(position: ProjectTextPosition) {
         require(position.line >= 1 && position.column >= 1) { "行号和列号从 1 开始" }
@@ -92,12 +84,10 @@ internal class ProjectTextReader(input: InputStream) : AutoCloseable {
         }
     }
 
-    fun readChunk(limit: Int): String = buildString { appendChunk(limit) }
-
-    private fun StringBuilder.appendChunk(maxLength: Int) {
+    fun readChunk(limit: Int): String = buildString {
         checkCancellation()
         val startLine = line
-        while (line == startLine && length < maxLength && hasMore()) readUnit(this)
+        while (line == startLine && length < limit && hasMore()) readUnit(this)
     }
 
     fun readPage(first: ProjectTextPosition, maxChars: Int, maxLines: Int): ProjectTextPage {
@@ -106,39 +96,36 @@ internal class ProjectTextReader(input: InputStream) : AutoCloseable {
         val startLine = line
         val text = buildString {
             while (length < maxChars && line - startLine < maxLines && hasMore()) {
-                appendChunk(maxChars)
+                append(readChunk(maxChars - length))
             }
         }
         return ProjectTextPage(text, position.takeIf { hasMore() })
     }
 
     private fun readUnit(output: StringBuilder? = null) {
-        val char = buffer[offset++]
+        val char = reader.read().toChar()
         if (char.isISOControl() && char !in "\t\r\n\u000C") throw ProjectTextFormatException()
         output?.append(char)
         when {
             char == '\n' || char == '\r' -> {
-                if (char == '\r' && hasMore() && buffer[offset] == '\n') {
-                    offset++
+                if (char == '\r' && peek() == '\n'.code) {
+                    reader.read()
                     output?.append('\n')
                 }
                 line++
                 column = 1
             }
             char.isHighSurrogate() -> {
-                if (!hasMore() || !buffer[offset].isLowSurrogate()) throw ProjectTextFormatException()
-                output?.append(buffer[offset])
-                offset++
+                val low = reader.read().toChar()
+                if (!low.isLowSurrogate()) throw ProjectTextFormatException()
+                output?.append(low)
                 column += 2
             }
             else -> column++
         }
     }
 
-    override fun close() {
-        offset = limit
-        reader.close()
-    }
+    override fun close() = reader.close()
 
     private fun checkCancellation() {
         if (Thread.currentThread().isInterrupted) throw CancellationException("项目操作已取消")

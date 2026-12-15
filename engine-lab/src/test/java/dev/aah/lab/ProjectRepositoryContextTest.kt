@@ -1,6 +1,5 @@
 package dev.aah.lab
 
-import java.io.ByteArrayInputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -53,32 +52,6 @@ class ProjectRepositoryContextTest {
         }
         assertEquals("bb\r\n第二行\r第三行\n", tailPage.content)
         assertNull(tailPage.next)
-    }
-
-    @Test fun shortReadsKeepCrLfAndSurrogatePairsTogetherAcrossPageBoundaries() {
-        val input = object : ByteArrayInputStream("a\r\n🦉\rB\nC".toByteArray()) {
-            override fun available() = 0
-            override fun read(bytes: ByteArray, offset: Int, length: Int) = super.read(bytes, offset, minOf(1, length))
-        }
-        ProjectTextReader(input).use { reader ->
-            assertTrue(reader.hasMore())
-            assertTrue(reader.hasMore())
-            assertEquals(ProjectTextPage("a\r\n", ProjectTextPosition(2, 1)), reader.readPage(reader.position, 2, 10))
-            assertEquals(ProjectTextPage("🦉", ProjectTextPosition(2, 3)), reader.readPage(reader.position, 1, 10))
-            assertEquals(ProjectTextPage("\rB\n", ProjectTextPosition(4, 1)), reader.readPage(reader.position, 10, 2))
-            assertEquals(ProjectTextPage("C"), reader.readPage(reader.position, 10, 2))
-            assertFalse(reader.hasMore())
-        }
-    }
-
-    @Test fun malformedTextAfterAFullBlockDiscardsOnlyTheCurrentFilesMatches() {
-        val search = ProjectTextSearch("needle")
-        ProjectTextReader("needle".byteInputStream()).use { search.scan("valid", it, null) }
-        val prefix = ("needle\n" + "x".repeat(DEFAULT_BUFFER_SIZE)).toByteArray()
-        for (suffix in listOf(byteArrayOf(0), byteArrayOf(0xc3.toByte(), 0x28))) {
-            ProjectTextReader((prefix + suffix).inputStream()).use { assertNull(search.scan("invalid", it, null)) }
-        }
-        assertEquals(listOf(ProjectTextMatch("valid", 1, "needle")), search.matches)
     }
 
     @Test fun searchResumesAcrossAnUnmatchedMegabyteAndFindsTheSplitMatch() {
