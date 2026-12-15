@@ -97,10 +97,11 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
         val firstUse = args.getString("studioUiEmpty") == "true"
         if (firstUse) {
             click("输入任务")
-            find(draft) { it.isFocused }
-            if (current().none { it.matches("作品") }) back()
+            // Focus is reported before the keyboard moves the draft and hides the phone tabs.
+            settledBounds(draft) { it.isFocused }
+            if (current().none { it.matches("作品") && it.refresh() && it.isVisibleToUser }) back()
         }
-        click("作品")
+        tap("作品")
         if (firstUse) {
             find("暂无作品")
             find("新建工程")

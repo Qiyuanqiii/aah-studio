@@ -20,11 +20,9 @@ class StudioThemeDeviceTest : StudioUiFixture() {
     }
 
     private fun selected(label: String): Boolean {
-        val node = scrollTo(label)
-        val radio = generateSequence(node) { it.parent }.firstOrNull { it.isCheckable }
-            ?: error("Missing radio semantics: $label")
-        assertTrue("$label must be available", radio.isEnabled)
-        return radio.chosen()
+        val control = radio(label)
+        assertTrue("$label must be available", control.isEnabled)
+        return control.chosen()
     }
 
     @Test fun switchingThemesIsImmediateExclusiveAndSurvivesRelaunch() {
@@ -41,11 +39,8 @@ class StudioThemeDeviceTest : StudioUiFixture() {
                     "原生" to "native", "速写本" to "sketchbook",
                 )
                 for ((label, wire) in choices) {
-                    scrollTo(label)
-                    click(label)
+                    selectRadio(label)
                     assertEquals(wire, preferences.getString("mode", null))
-                    // The preference write can precede the updated Compose accessibility tree.
-                    find(label) { it.control()?.chosen() == true }
                     for (candidate in choices.keys) assertEquals(candidate, candidate == label, selected(candidate))
                 }
                 click("返回")
