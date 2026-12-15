@@ -109,7 +109,7 @@ internal suspend fun runStudioWorkflow(
                     failure.message.orEmpty()
                 }
                 lastSuccessfulWrite = call.takeIf { success && name == "write_file" }
-                val text = output.prefixWithinJsonBytes(MAX_PROJECT_RESULT_BYTES)
+                val text = output.workflowResultText()
                 buildJsonObject {
                     put("name", name)
                     put("success", success)
@@ -147,9 +147,7 @@ private fun readWorkflowCalls(step: JsonObject, projectToolNames: Set<String>): 
 }
 
 private fun parseWorkflowStep(text: String): JsonObject {
-    require(text.fitsUtf8(STUDIO_WORKFLOW_STAGE_BYTES)) {
-        "Workflow stage output exceeds $STUDIO_WORKFLOW_STAGE_BYTES UTF-8 bytes."
-    }
+    require(text.fitsUtf8(STUDIO_WORKFLOW_STAGE_BYTES)) { WORKFLOW_STAGE_TOO_LARGE }
     // Bound nesting before the JSON parser sees output from an arbitrary script.
     var depth = 0
     var quoted = false
@@ -223,6 +221,8 @@ private fun JsonElement?.requiredString(name: String): String =
 
 private fun String.fitsUtf8(maxBytes: Int) = length <= maxBytes && toByteArray(Charsets.UTF_8).size <= maxBytes
 
+internal fun String.workflowResultText() = prefixWithinJsonBytes(MAX_PROJECT_RESULT_BYTES)
+
 private fun String.prefixWithinJsonBytes(maxBytes: Int): String {
     var offset = 0
     var bytes = 0
@@ -244,10 +244,14 @@ private fun String.prefixWithinJsonBytes(maxBytes: Int): String {
 }
 
 internal const val STUDIO_WORKFLOW_STAGE_BYTES = 16 * 1024
+internal const val WORKFLOW_STAGE_TOO_LARGE =
+    "Workflow stage output exceeds $STUDIO_WORKFLOW_STAGE_BYTES UTF-8 bytes. No calls from this stage ran. " +
+        "Do not repeat earlier successful writes. Use smaller batches, keep only cursors or counts in state, " +
+        "and return short matches in done. For large files use search_project and read_project_lines directly."
 private const val MAX_WORKFLOW_SCRIPT_BYTES = 8 * 1024
 private const val MAX_WORKFLOW_CALLS = 12
 private const val MAX_CALLS_PER_BATCH = 4
-private const val MAX_WORKFLOW_JSON_DEPTH = 32
+internal const val MAX_WORKFLOW_JSON_DEPTH = 32
 private const val MAX_PROJECT_RESULT_BYTES = 12 * 1024
 private const val WORKFLOW_TIMEOUT_MS = 660_000L
 private const val MAX_RESEARCH_TASKS = 2

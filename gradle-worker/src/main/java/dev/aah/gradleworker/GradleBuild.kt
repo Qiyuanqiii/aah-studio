@@ -23,6 +23,17 @@ import java.util.concurrent.locks.ReentrantLock
 import org.xmlpull.v1.XmlPullParser
 
 internal data class JUnitSummary(val tests: Long, val failures: Long, val errors: Long, val skipped: Long) {
+    fun addSuite(attribute: (String) -> String?): JUnitSummary {
+        fun count(name: String) = requireNotNull(attribute(name)?.toLongOrNull()?.takeIf { it >= 0 })
+        val total = count("tests")
+        val failed = count("failures")
+        val broken = count("errors")
+        val ignored = count("skipped")
+        require(failed <= total && broken <= total - failed && ignored <= total - failed - broken)
+        return JUnitSummary(Math.addExact(tests, total), Math.addExact(failures, failed),
+            Math.addExact(errors, broken), Math.addExact(skipped, ignored))
+    }
+
     override fun toString() = "JUnit · $tests 项测试 · $failures 失败 · $errors 错误 · $skipped 跳过"
 }
 
@@ -217,10 +228,7 @@ internal class GradleBuild(private val app: Context) {
         }
             .filter { it.name.startsWith("TEST-") && it.extension == "xml" && Files.isRegularFile(it.toPath(), NOFOLLOW_LINKS) }
         if (reports.isEmpty()) return null
-        var tests = 0L
-        var failures = 0L
-        var errors = 0L
-        var skipped = 0L
+        var summary = JUnitSummary(0, 0, 0, 0)
         for (report in reports) {
             if (report.length() > 2L * 1024 * 1024) return TestReport(null, "JUnit 报告超过读取上限")
             try {
@@ -228,21 +236,21 @@ internal class GradleBuild(private val app: Context) {
                     val parser = Xml.newPullParser()
                     parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
                     parser.setInput(input, null)
+                    // Gradle writes one suite per TEST-*.xml. Neither a missing counter
+                    // nor an interrupted file is evidence of zero failures.
+                    require(parser.nextTag() == XmlPullParser.START_TAG && parser.name == "testsuite")
+                    summary = summary.addSuite { parser.getAttributeValue(null, it) }
+                    var closed = false
                     while (parser.next() != XmlPullParser.END_DOCUMENT) {
-                        if (parser.eventType != XmlPullParser.START_TAG || parser.name != "testsuite") continue
-                        fun count(name: String) = parser.getAttributeValue(null, name)?.toLongOrNull() ?: 0
-                        tests += count("tests")
-                        failures += count("failures")
-                        errors += count("errors")
-                        skipped += count("skipped")
-                        break
+                        if (parser.eventType == XmlPullParser.START_TAG) require(!closed && parser.name != "testsuite")
+                        if (parser.eventType == XmlPullParser.END_TAG && parser.depth == 1) closed = parser.name == "testsuite"
                     }
+                    require(closed)
                 }
             } catch (_: Exception) {
                 return TestReport(null, "无法读取 JUnit 报告 ${report.name}")
             }
         }
-        val summary = JUnitSummary(tests, failures, errors, skipped)
         return TestReport(summary, summary.toString())
     }
 
@@ -279,10 +287,10 @@ internal class GradleBuild(private val app: Context) {
         })
     }
 
-    private companion object {
+    companion object {
         private val buildLock = ReentrantLock()
         private val wrapperDistribution = Regex("gradle-([0-9][A-Za-z0-9.-]*)-(?:bin|all)\\.zip")
-        private const val VERSION = "8.11.1"
+        const val VERSION = "8.11.1"
         private const val MAX_OUTPUT = 36_000
     }
 }

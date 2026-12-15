@@ -79,8 +79,13 @@ internal class StudioQueue private constructor(val app: Context) {
         publish(item)
     }
 
+    @Synchronized
     fun submit(item: StudioTaskRecord, attachments: StudioTurnAttachments = StudioTurnAttachments()): StudioTaskRecord {
-        val saved = store.start(item)
+        attachments.projectAttachment?.let { file ->
+            require(item.run?.kind == RunKind.MODEL) { "工程附件仅用于当前模型任务" }
+            file.checkSubmission(item.scope, project.uri?.toString(), files.values.mapNotNull { it.projectAttachment })
+        }
+        val saved = store.start(if (attachments.isEmpty) item else item.copy(hasTurnAttachments = true))
         if (!attachments.isEmpty) files[saved.changeId] = attachments
         register(saved)
         start()
@@ -156,7 +161,7 @@ internal class StudioQueue private constructor(val app: Context) {
             screen.get()?.gradleWorker?.discardPendingBuild()
         }
         jobs.remove(id)
-        files.remove(id)
+        files.remove(id)?.projectAttachment?.release()
         scope.launch {
             record.gradleJobs.filter { it.changeId == id }.forEach { ref ->
                 try { host().gradleWorker.cancelJob(ref.jobId) }
@@ -168,7 +173,10 @@ internal class StudioQueue private constructor(val app: Context) {
     suspend fun drain(show: (StudioTaskRecord) -> Unit) {
         while (true) {
             val task = next() ?: return
-            if (!task.claim()) { jobs.remove(task.record.changeId, task); continue }
+            if (!task.claim()) {
+                if (jobs.remove(task.record.changeId, task)) files.remove(task.record.changeId)?.projectAttachment?.release()
+                continue
+            }
             active.value = task
             val record = task.record
             val run = requireNotNull(record.run)
@@ -227,7 +235,7 @@ internal class StudioQueue private constructor(val app: Context) {
                 active.value = null
                 if (task.record.phase.ended) {
                     jobs.remove(record.changeId)
-                    files.remove(record.changeId)
+                    files.remove(record.changeId)?.projectAttachment?.release()
                 }
             }
         }

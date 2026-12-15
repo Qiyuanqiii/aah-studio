@@ -6,7 +6,7 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 
 <img alt="AAH Studio 手机对话" src="docs/preview/studio-chat.png" width="22%"> <img alt="平板上的工程构建与任务记录" src="docs/preview/studio-build.png" width="76%">
 
-[双引擎规格与对比](docs/AAH_ENGINE_SPEC.md) · [ARM64 与 DeepSeek 实测](docs/ENGINE_BENCHMARK.md) · [工程首轮复测](docs/AAH_PROJECT_TURN_SPEC.md) · [交互设计与验收](docs/STUDIO_INTERACTION_SPEC.md) · [早期工作台记录](docs/STUDIO_WORKBENCH_SPEC.md) · [实机验证](docs/VERIFICATION.md) · [架构](docs/ARCHITECTURE.md)
+[双引擎规格与对比](docs/AAH_ENGINE_SPEC.md) · [内置技能](docs/BUILTIN_SKILLS.md) · [ARM64 与 DeepSeek 实测](docs/ENGINE_BENCHMARK.md) · [工程首轮复测](docs/AAH_PROJECT_TURN_SPEC.md) · [交互设计与验收](docs/STUDIO_INTERACTION_SPEC.md) · [早期工作台记录](docs/STUDIO_WORKBENCH_SPEC.md) · [实机验证](docs/VERIFICATION.md) · [架构](docs/ARCHITECTURE.md)
 
 ## 快速开始
 
@@ -20,9 +20,11 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 
 在「设置 → 新任务引擎」选择 **AAH** 或 **Codex**。选择立即保存，切换引擎无需重新填写 API Key。默认使用 Codex。已排队、暂停和重试的任务沿用提交时的引擎，可以在任务详情中核对。两个引擎使用同一套模型设置、工具审批和端侧编译器。
 
-界面使用 **OPPO Sans 4.0**，原始授权可在[随包许可](docs/ui-demo/fonts/OPPO%20Sans%204.0%20License%20Notice.txt)及应用设置中查看。
+**主题（当前源码）**　在「设置 → 主题」中选择 **原生、浅色、深色、雾透、速写本**。点选后立即生效并自动保存在本机，无需保存模型。原生保留原来的紫色并跟随系统明暗；其他四款固定显示所选外观。雾透使用应用内渐变与半透明控件，速写本使用白底、墨线与手绘阴影。详见[主题与验收](docs/STUDIO_THEMES.md)。
 
-**手机**打开后直接进入「对话」。左上角切换工作区，创建 Android 应用可点「新建工程」并授权存放目录。已有项目可点「打开工程」。在私有工作区可编辑 Kotlin 或 Java、编译测试。「＋」只添加本轮要用的文件、SQLite 数据库或 Shizuku 文件，「工具」随工程类型变化。底栏切换「对话」「工程」「任务」「作品」，保留未发送的输入。无障碍授权入口在「设置」。
+正文使用 **OPPO Sans 4.0**，原始授权可在[随包许可](docs/ui-demo/fonts/OPPO%20Sans%204.0%20License%20Notice.txt)及应用设置中查看。
+
+**手机**打开后直接进入「对话」。左上角切换工作区，创建 Android 应用可点「新建工程」并授权存放目录。已有项目可点「打开工程」。在私有工作区可编辑 Kotlin 或 Java、编译测试。「＋」添加本轮要用的文件、工程附件、SQLite 数据库或 Shizuku 文件，「工具」随工程类型变化。底栏切换「对话」「工程」「任务」「作品」，保留未发送的输入。无障碍授权入口在「设置」。
 
 **平板**侧栏提供最近对话、任务、作品和设置。空间较窄时从左上角打开导航。工程内用「对话」「文件」「构建」切换工作面。「构建」可以查看最近的构建、打开对应任务、安装或导出 APK。对话中的 SVG 可在右侧预览。点击「变更审阅」核对改动。选择的运行截图供本地预览，切换构建后清除选择。
 
@@ -35,6 +37,7 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 - **Kotlin / Java 工程**支持查看、编辑和创建私有工作区中的 Kotlin、Java 源码和 JUnit 4 测试。点「工具 → 编译测试」可离线运行，也可输入任务让当前引擎调用同一工具。
 - **设备操作**支持设置一次性系统闹钟、在可见的 Android 浏览器搜索、创建本地日历日程，以及停用闹钟和取消日程。取消操作按回执定位 AAH 创建的条目。日程首次使用时需要授予日历权限。
 - **应用操作**可以按应用名称或包名打开已安装应用。启用「AAH 界面验收」服务后，能够读取指定窗口可供无障碍服务读取的文字、点击唯一匹配的控件，并核对点击后出现的文字。用户指定在系统默认浏览器搜索时，也可用同一服务读取实际可见的搜索结果。
+- **工程附件**：已打开工程时，用「＋ → 添加文本或 ZIP」导入长文本、HTML、SVG 源码或 ZIP。模型先得到临时引用，需要时才按页读取。参见[使用方式与边界](docs/PROJECT_ATTACHMENTS.md)。
 - **本地文件**通过「＋ → 添加文件」选择一个 UTF-8 文本。可在同一条任务里搜索其中的关键词并检查当前工程。工具在设备上读指定页、读末尾或搜索关键词，将相关片段发给模型。发送前可以移除附件，下一轮需要时可以再次添加。
 - 最近一次任务日志及工作区保存在应用私有目录。联网运行时会把任务和所调用工具的回执发送至所配置的模型服务。
 
@@ -56,6 +59,10 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 
 同一编程会话最多保留最近六轮问答原文。继续提交任务时，较早的问答由当前配置的模型自动整理，本地保存摘要。应用重启后继续该会话会带入摘要和近期问答。摘要请求失败时，本次使用本地已保存的摘录。
 
+### 导入工程技能
+
+打开工程后，点「导入技能」，从系统文件选择器打开本地 SKILL.md 或 ZIP 文件。核对目标工程和原文后确认，助手即可按需读取。每次只导入一份说明文件，支持从「变更审阅」单独撤销。[格式、限制与示例](docs/SKILL_IMPORT.md)
+
 ### 导入数据库与运行工程脚本
 
 **通过 Shizuku 查看 Android/data。** 在设备上单独安装官方 Shizuku，通过无线调试或 ADB 启动。打开 AAH 的「＋ → Shizuku 文件」，点「授权 Shizuku」。输入目标应用包名，选择外部 `files/` 或 `cache/`，可以列目录、读取 UTF-8 文本、新建文本，或在确认后写回刚读过的文件。文本上限为 32 KiB。二进制文件可用「校验 SHA-256」在本机计算摘要。要让模型处理某段文本，读取后点「添加到会话」，再提交任务。模型使用当时的文本快照。权限取决于设备实际授予 shell 的访问能力。[Shizuku 官方使用指南](https://shizuku.rikka.app/zh-hans/guide/setup/)
@@ -64,6 +71,8 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 
 在「完全权限」档位，打开已有 Android 工程或 Kotlin / Java 工作区的会话，点「运行工程脚本」，也可让模型调用同一工具。输入 Bash 脚本，并按需指定一个相对工程路径（文本上限 48 KiB）。例如对一个源文件运行 `wc -l < /workspace/input`。脚本使用独立内存工作区和随包的 just-bash 文本命令，写入仅在本次运行有效。脚本返回退出码、标准输出与标准错误。设备需具备支持 Jetpack JavaScriptSandbox 的 Android WebView。
 
+生成较大的 HTML/SVG 时，可以先建一个带独立标记的骨架，再逐段替换标记。核对时优先搜索元素 ID，再读取命中行附近的片段；不必把整个文件传给脚本，也不必让工作流返回整个文件。
+
 ### 工具审批
 
 在「设置 → 工具审批」选择档位。设置保存在设备上，任务开始时锁定本次使用的档位。
@@ -71,12 +80,14 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 | 档位 | 模型执行任务时的行为 |
 | --- | --- |
 | 请求审批（默认） | 发起云端任务前先确认模型与服务。读取已选文件、修改源码、编译构建等操作分别询问。 |
-| 自动审批 | 已授权的常规读取、创建工程等自动执行。写文件、运行工程测试、构建 APK 和打开系统设置仍需批准。 |
-| 完全权限 | 在当前任务已提供的工具与系统授权范围内直接执行，风险最高。 |
+| 自动审批 | 已授权的常规读取、创建工程等自动执行。列出工程附件、读取其正文，以及写文件、运行工程测试、构建 APK 和打开系统设置仍需批准。 |
+| 完全权限 | 在当前任务已提供的工具与系统授权范围内直接执行，风险最高。调用远程 MCP 工具仍需逐次确认。 |
 
 前两档会在落盘前拦截清空已有非空白源码，并拦截已识别的危险界面操作。界面验收审批列出目标包名、点击标签与预期文字。没有点击步骤时只观察。助手拒绝操作或用户点「拒绝」都会终止本次任务。三档均使用同一套工具，Android 文件授权、APK 安装、无障碍授权仍由系统管理。
 
 ## 构建
+
+**先检查，再运行。** 当前源码提供[配套安装与构建预检](docs/BUILD_PREFLIGHT.md)。打开已有工程，在「工具 → 构建预检」核对构建器、签名、Wrapper 版本与离线依赖。要求构建或测试时，已确认的阻塞项会在调用模型前提示。只读代码或修改源码仍可继续。公开 Beta 下载链接仍指向旧版本。
 
 **运行工程自己的 Gradle 配置。** 按[构建器备包说明](tools/gradle-worker/README.md)构建独立 Gradle 构建器，并使用与主应用相同的证书签名后安装到设备。首次打开构建器，导入该工程的离线 Maven 依赖 ZIP。返回 AAH，选中已授权的工程并点「构建 APK」。有 `gradle/wrapper/gradle-wrapper.properties` 的工程会进入构建器确认页，可以填写单个测试类，也可以运行默认测试任务。确认后 Gradle 在单独应用的 UID 下运行，返回诊断和构建产物。项目脚本具备联网能力，Gradle 的依赖解析使用离线缓存。
 
@@ -88,7 +99,7 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 
 平板上的 **Android 工程** 模式支持系统授权的 Compose 应用工程和它直接或间接依赖的顶层 Java 库模块。开发已有工程时，选包含 `settings.gradle.kts` 和 `app/` 的目录。要从头制作应用，点「新建工程」，第一次通过系统选择器授权一个工作区，例如 Documents/AAH-Projects。描述要做的应用后，助手会为它创建一个新的子目录，写源码和测试，再在设备上构建。之后可在同一工作区创建其他应用。输入修改指令后，Codex 可以列目录、搜索和修改工程文件并构建。也可以手动点「构建 APK」在本机编译、测试和签名，再点「安装 APK」交给系统确认，或点「导出 APK」保存文件。
 
-可用 [Compose 计数器工程](samples/compose-counter) 复测。当前构建器识别样例所示的 Gradle Kotlin 声明，使用内置 API 36、Kotlin/Compose 2.3.21、Activity Compose 1.13.0、Compose BOM 2026.03.00 及 JUnit 4.13.2。资源、清单、用户源码和项目测试均在设备上处理。[多模块工程](samples/modular-counter) 增加了 Java 库、固定版本的 Maven Central JAR 和挂在 preBuild 的 Copy 任务。AAH 在授权工程的私有快照上执行声明。首次下载外部依赖需要网络，缓存后可以复用。默认使用 Maven Central；多模块示例在 settings.gradle.kts 中显式选择了阿里云 Central 镜像。支持的任务形式是 `tasks.register<Copy>` 的单个字面量 `from` 和 `into`，路径位于模块的 `src/main/` 下。库模块接收 `implementation` 依赖和 Java 主源码。带 Wrapper 的工程也可以选用独立的 Gradle 构建器。
+可用 [Compose 计数器工程](samples/compose-counter) 复测。当前构建器识别样例所示的 Gradle Kotlin 声明，使用内置 API 36、Kotlin/Compose 2.3.21、Activity Compose 1.13.0、Compose BOM 2026.03.00 及 JUnit 4.13.2。资源、清单、用户源码和项目测试均在设备上处理。[多模块工程](samples/modular-counter) 增加了 Java 库、固定版本的 Maven Central JAR 和挂在 preBuild 的 Copy 任务。AAH 在授权工程的私有快照上执行声明。首次下载外部依赖需要网络，缓存后可以复用。默认使用 Maven Central；多模块示例在 settings.gradle.kts 中显式选择了阿里云 Central 镜像。支持的任务形式是 `tasks.register<Copy>` 的单个字面量 `from` 和 `into`，路径位于模块的 `src/main/` 下。库模块接收 `implementation` 依赖和 Java 主源码。带 Wrapper 的已有工程走独立 Gradle 构建器，不会自动改用内置编译器。
 
 [Pocket Snake 贪吃蛇](samples/pocket-snake) 是由平板助手在授权工作区内新建并实现的游戏，包含方向控制、计分、暂停、重新开始以及 10 项 JUnit 测试。
 
@@ -105,10 +116,12 @@ DeepSeek 官方端点默认使用「高」思考强度和 256,000 个单次输�
 ## 联网与技能
 
 - 「设置 → 联网与 MCP」可以启用 DeepSeek 网页搜索与读取。使用官方 DeepSeek 模型地址及用户的 API Key，Search 与 Fetch 按对应服务的用量计费。 [DeepSeek Search 与 Fetch](https://api-docs.deepseek.com/zh-cn/guides/search/)
-- 同一入口可填写一个 HTTPS MCP 端点及可选 Bearer 令牌。令牌由 Android Keystore 保护。助手读取可用工具，调用前核对参数模式并走应用审批。 [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+- 同一入口点「粘贴 MCP 配置」，导入单个 HTTPS 地址或 JSON，核对目标后点「验证并预览」→「保存并启用 MCP」。验证只发现工具，不执行工具。可选 Bearer 令牌单独填写，由 Android Keystore 保护。[支持的格式、审批和排错](docs/MCP_SETUP.md)
 - 工程技能可放在 `.dsh/skills/<名称>/SKILL.md` 或 `.agents/skills/<名称>/SKILL.md`。助手在授权工程内查找并按需读取。
 
 ### 下载 ARM64 调试包
+
+下面的常规 CI 产物只提供主应用。要同时运行工程的 Gradle Wrapper，请使用[同批配套包](docs/BUILD_PREFLIGHT.md)，避免与另一次 CI 的调试签名混用。
 
 每次推送都会触发 [Android CI](https://github.com/Qiyuanqiii/aah-studio/actions/workflows/android.yml)。在成功运行的 **Artifacts** 中下载 `AAH-Studio-arm64-v8a-debug`，解压可得 APK 和 SHA-256 校验文件。产物保留 7 天。每台临时构建机生成独立的调试签名，签名不同的 APK 无法覆盖安装。需要保留设备数据时，请用原签名构建。
 

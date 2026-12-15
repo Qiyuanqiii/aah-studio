@@ -1,13 +1,11 @@
 package dev.aah
 
-import android.accessibilityservice.AccessibilityService
-import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Rect
 import android.os.Bundle
-import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -18,74 +16,70 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.nio.file.Files
 
 /** Opt in on an idle, isolated emulator. No settings are saved and no provider calls are made. */
 @RunWith(AndroidJUnit4::class)
-class StudioNavigationDeviceTest {
-    private val args = InstrumentationRegistry.getArguments()
-    private val instrumentation = InstrumentationRegistry.getInstrumentation()
-    private val app = instrumentation.targetContext
-    private val ui by lazy { instrumentation.uiAutomation }
-
-    private fun withStudio(phone: Boolean = false, block: () -> Unit) {
-        assumeTrue(args.getString("studioUi") == "true")
-        if (phone) assumeTrue(app.resources.configuration.screenWidthDp < 600)
-        val activity = instrumentation.startActivitySync(
-            Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-        try {
-            find("任务指令")
-            block()
-        } finally {
-            instrumentation.runOnMainSync { activity.finish() }
-        }
-    }
-
-    private fun nodes(root: AccessibilityNodeInfo?): List<AccessibilityNodeInfo> = buildList {
-        if (root == null) return@buildList
-        if (root.isVisibleToUser) add(root)
-        for (i in 0 until root.childCount) addAll(nodes(root.getChild(i)))
-    }
-
-    private fun current() = nodes(ui.rootInActiveWindow).filter { it.packageName == app.packageName }
-    private fun AccessibilityNodeInfo.matches(label: String) = text?.toString() == label || contentDescription?.toString() == label
-
-    private fun find(label: String, ready: (AccessibilityNodeInfo) -> Boolean = { true }): AccessibilityNodeInfo {
-        val timeout = SystemClock.uptimeMillis() + 12_000
-        while (SystemClock.uptimeMillis() < timeout) {
-            current().lastOrNull { it.matches(label) && ready(it) }?.let { return it }
-            SystemClock.sleep(80)
-        }
-        error("Timed out waiting for $label")
-    }
-
-    private fun click(label: String) {
-        fun target(node: AccessibilityNodeInfo) = generateSequence(node) { it.parent }
-            .firstOrNull { it.isClickable && it.isEnabled }
-        val node = find(label) { target(it) != null }
-        assertTrue("Could not click $label", target(node)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
-        ui.waitForIdle(180, 5000)
-    }
-
-    private fun back() {
-        assertTrue(ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
-        ui.waitForIdle(180, 5000)
-    }
-
-    private fun capturePrompt(name: String) {
-        if (args.getString("studioUiShots") != "true") return
-        ui.waitForIdle(300, 5000)
-        val image = requireNotNull(ui.takeScreenshot())
-        try {
-            app.cacheDir.resolve("studio-ui-$name.png").outputStream().use {
-                check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+class StudioNavigationDeviceTest : StudioUiFixture() {
+    // A light high-contrast selection has a visible outline but the same fill as the track.
+    // Measure both side edges at icon and label height, away from the glyphs.
+    private fun Bitmap.edgeBands(rect: Rect): List<Int> {
+        val width = rect.width() / 8
+        val radius = rect.height() / 20
+        return listOf(0.28f, 0.76f).flatMap { fraction ->
+            val center = rect.top + (rect.height() * fraction).toInt()
+            listOf(rect.left, rect.right - width).map { start ->
+                val spans = IntArray(2 * radius + 1) { row ->
+                    var low = 255
+                    var high = 0
+                    for (x in start until start + width) {
+                        val color = getPixel(x, center - radius + row)
+                        val shade = (Color.red(color) + 2 * Color.green(color) + Color.blue(color)) / 4
+                        low = minOf(low, shade)
+                        high = maxOf(high, shade)
+                    }
+                    high - low
+                }
+                spans.sort()
+                spans[radius]
             }
-        } finally {
-            image.recycle()
+        }
+    }
+
+    @Test fun phoneTabHighlightMovesWithBothIconAndLabel() = withStudio(phone = true) {
+        val tabs = listOf("对话", "工程", "任务", "作品")
+        ui.waitForIdle(500, 5_000)
+        val bounds = tabs.associateWith { target(it) }
+        fun sample(active: String): Map<String, List<Int>> {
+            target(active, selected = true)
+            ui.waitForIdle(500, 5_000)
+            for (tab in tabs) {
+                assertEquals("Hit area moved: $tab", bounds.getValue(tab), target(tab))
+                assertEquals(tab, tab == active, current().any { it.matches(tab) && it.control()?.isSelected == true })
+            }
+            val shot = requireNotNull(ui.takeScreenshot())
+            val screen = if (shot.config == Bitmap.Config.HARDWARE) {
+                try {
+                    requireNotNull(shot.copy(Bitmap.Config.ARGB_8888, false))
+                } finally {
+                    shot.recycle()
+                }
+            } else shot
+            return try {
+                bounds.mapValues { (_, rect) -> screen.edgeBands(rect) }
+            } finally {
+                screen.recycle()
+            }
+        }
+        var before = sample(tabs.first())
+        for (tab in tabs.drop(1) + tabs.first()) {
+            tap(tab)
+            val after = sample(tab)
+            val edges = after.getValue(tab).zip(before.getValue(tab)) { on, off -> on - off }
+            assertTrue("$tab: selection must cover icon and label ($edges)", edges.all { it >= 4 })
+            before = after
         }
     }
 
@@ -103,10 +97,11 @@ class StudioNavigationDeviceTest {
         val firstUse = args.getString("studioUiEmpty") == "true"
         if (firstUse) {
             click("输入任务")
-            find(draft) { it.isFocused }
-            if (current().none { it.matches("作品") }) back()
+            // Focus is reported before the keyboard moves the draft and hides the phone tabs.
+            settledBounds(draft) { it.isFocused }
+            if (current().none { it.matches("作品") && it.refresh() && it.isVisibleToUser }) back()
         }
-        click("作品")
+        tap("作品")
         if (firstUse) {
             find("暂无作品")
             find("新建工程")
@@ -182,7 +177,7 @@ class StudioNavigationDeviceTest {
                         """).jsonObject)
                     }
                     click("从零开始")
-                    capturePrompt("question")
+                    capture("question")
                     click("提交回答")
                     val reply = Json.parseToJsonElement(question.await()).jsonObject
                     assertEquals("从零开始", reply.getValue("answer").jsonObject.getValue("text").jsonPrimitive.content)
@@ -193,7 +188,7 @@ class StudioNavigationDeviceTest {
                         """).jsonObject)
                     }
                     find("审批计划")
-                    capturePrompt("plan")
+                    capture("plan")
                     click("批准并继续")
                     assertEquals("approved", Json.parseToJsonElement(plan.await()).jsonObject.getValue("status").jsonPrimitive.content)
                 }

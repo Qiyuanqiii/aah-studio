@@ -1,10 +1,7 @@
 package dev.aah.lab
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +9,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -34,20 +32,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -59,22 +55,22 @@ internal fun StudioToolRow(content: @Composable () -> Unit) {
 
 @Composable
 internal fun StudioToolAction(
-    symbol: StudioSymbol, label: String, enabled: Boolean = true, action: () -> Unit,
+    symbol: StudioSymbol, label: String, enabled: Boolean = true, modifier: Modifier = Modifier, action: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) .98f else 1f, spring(stiffness = 750f), label = "tool press")
+    val shape = MaterialTheme.shapes.small
     TextButton(
         onClick = action, enabled = enabled, interactionSource = source,
-        modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale },
-        shape = MaterialTheme.shapes.small,
+        modifier = modifier.heightIn(min = 48.dp).studioFocusRing(source, shape, enabled),
+        shape = shape,
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
         colors = ButtonDefaults.textButtonColors(
             contentColor = colors.primary,
         ),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.studioPressScale(source, enabled),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             StudioMark(symbol, Modifier.size(17.dp))
             Text(label, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
@@ -90,6 +86,15 @@ internal data class StudioProjectAction(
     val run: () -> Unit,
 )
 
+internal fun Modifier.studioMenuState(expanded: Boolean) = semantics {
+    stateDescription = if (expanded) "已展开" else "已收起"
+}
+
+// A sheet can take several frames to close. Never dispatch a removed, disabled, or ambiguous choice.
+internal fun List<StudioProjectAction>.currentMenuAction(choice: StudioProjectAction): (() -> Unit)? =
+    singleOrNull { it.symbol == choice.symbol && it.label == choice.label }
+        ?.takeIf { it.enabled && choice.enabled }?.run
+
 /** An anchored menu on the desk, a reachable action sheet on the phone. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -97,21 +102,26 @@ internal fun StudioActionMenu(
     actions: List<StudioProjectAction>,
     enabled: Boolean,
     modifier: Modifier = Modifier,
-    anchor: @Composable (open: () -> Unit) -> Unit,
+    anchor: @Composable (state: Modifier, open: () -> Unit) -> Unit,
 ) {
-    var visible by remember { mutableStateOf(false) }
+    // A menu belongs to its active page. Re-enabling the anchor must not reopen an old choice.
+    val available = enabled && LocalStudioActive.current && actions.isNotEmpty()
+    val currentActions by rememberUpdatedState(if (available) actions else emptyList())
+    var visible by remember(available) { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val colors = MaterialTheme.colorScheme
     Box(modifier) {
-        anchor {
-            focus.clearFocus()
-            keyboard?.hide()
-            visible = true
+        anchor(Modifier.studioMenuState(visible && available)) {
+            if (available && !visible) {
+                focus.clearFocus()
+                keyboard?.hide()
+                visible = true
+            }
         }
         val screen = LocalConfiguration.current
         if (screen.screenWidthDp < 600 || screen.screenHeightDp < 440) {
-            if (visible && enabled) {
+            if (visible && available) {
                 val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 val scope = rememberCoroutineScope()
                 var closing by remember { mutableStateOf(false) }
@@ -120,13 +130,15 @@ internal fun StudioActionMenu(
                     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
                         .padding(start = 12.dp, end = 12.dp, bottom = 16.dp)) {
                         StudioMenuItems(actions) { action ->
-                            if (!closing) {
+                            if (visible && !closing && action.enabled) {
                                 closing = true
                                 scope.launch {
                                     try {
                                         sheet.hide()
-                                        visible = false
-                                        action.run()
+                                        if (visible && !sheet.isVisible) {
+                                            visible = false
+                                            currentActions.currentMenuAction(action)?.invoke()
+                                        }
                                     } finally { closing = false }
                                 }
                             }
@@ -135,21 +147,23 @@ internal fun StudioActionMenu(
                 }
             }
         } else DropdownMenu(
-            expanded = visible && enabled, onDismissRequest = { visible = false },
+            expanded = visible && available, onDismissRequest = { visible = false },
             modifier = Modifier.widthIn(min = 212.dp, max = 328.dp),
             shape = MaterialTheme.shapes.large, containerColor = colors.surface,
             border = BorderStroke(1.dp, colors.outlineVariant),
         ) {
             StudioMenuItems(actions) { action ->
-                visible = false
-                action.run()
+                if (available && visible && action.enabled) {
+                    visible = false
+                    currentActions.currentMenuAction(action)?.invoke()
+                }
             }
         }
     }
 }
 
 @Composable
-private fun StudioMenuItems(actions: List<StudioProjectAction>, choose: (StudioProjectAction) -> Unit) {
+internal fun StudioMenuItems(actions: List<StudioProjectAction>, choose: (StudioProjectAction) -> Unit) {
     val colors = MaterialTheme.colorScheme
     actions.forEachIndexed { index, action ->
         if (index > 0 && action.startsGroup) HorizontalDivider(Modifier.padding(vertical = 5.dp), color = colors.outlineVariant)
@@ -171,17 +185,18 @@ internal fun StudioTarget(
     name: String, actions: List<StudioProjectAction>, enabled: Boolean, modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    StudioActionMenu(actions, enabled, modifier) { open ->
-        Row(Modifier.heightIn(min = 48.dp).clip(MaterialTheme.shapes.medium)
-            .clickable(enabled = enabled, role = Role.Button, onClick = open)
+    val inactive = colors.onSurface.copy(alpha = .38f)
+    StudioActionMenu(actions, enabled, modifier) { state, open ->
+        Row(state.heightIn(min = 48.dp)
+            .studioControl(MaterialTheme.shapes.medium, enabled = enabled, onClick = open)
             .semantics { contentDescription = "切换工作区，当前为$name" }
             .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            StudioMark(StudioSymbol.Folder, Modifier.size(20.dp), colors.primary)
+            StudioMark(StudioSymbol.Folder, Modifier.size(20.dp), if (enabled) colors.primary else inactive)
             Text(name, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium,
-                color = colors.onSurface, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-            StudioMark(StudioSymbol.Down, Modifier.size(14.dp), colors.onSurfaceVariant)
+                color = if (enabled) colors.onSurface else inactive, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            StudioMark(StudioSymbol.Down, Modifier.size(14.dp), if (enabled) colors.onSurfaceVariant else inactive)
         }
     }
 }
@@ -199,11 +214,11 @@ internal fun StudioAttachmentChip(
             StudioMark(symbol, Modifier.size(16.dp))
             if (open == null) {
                 Text(name, Modifier.weight(1f, fill = false).padding(start = 8.dp),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                    maxLines = 1, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.labelMedium)
             } else {
                 TextButton(onClick = open, enabled = enabled, modifier = Modifier.weight(1f, fill = false),
                     contentPadding = PaddingValues(horizontal = 8.dp)) {
-                    Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                    Text(name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.labelMedium)
                 }
             }
             IconButton(onClick = remove, enabled = enabled) {

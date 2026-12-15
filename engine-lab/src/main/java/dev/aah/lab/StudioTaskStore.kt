@@ -380,6 +380,23 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
         update { it.copy(delivery = value) }
     }
 
+    /** Keep the archive and job history, but do not present them as evidence for edited sources. */
+    @Synchronized fun invalidateSourceEvidence(confirmed: Boolean = true) = update { task ->
+        val lastJob = task.gradleJobs.lastOrNull { it.changeId == task.changeId }
+        val run = requireNotNull(task.run)
+        // An uncertain write invalidates evidence but cannot authorize a duplicate launch.
+        val retest = if (confirmed) task.gradleJobs.lastOrNull()?.jobId else run.fact("lastJobBeforeConfirmedEdit")
+        task.copy(
+            delivery = task.delivery.takeUnless { task.deliveryChangeId == task.changeId },
+            run = run.withFacts(
+                "version" to null, "apk" to null, "tests" to null, "files" to null,
+                "installed" to null, "installReceipt" to null, "launched" to null,
+                "verified" to null, "visual" to null, "uiReceipt" to null,
+                "lastJobBeforeEdit" to lastJob?.jobId, "lastJobBeforeConfirmedEdit" to retest,
+            ),
+        )
+    }
+
     @Synchronized fun saveConversationSummary(previous: StudioConversationMemory, consumed: Int, summary: String) {
         ensureRunning()
         check(record.memory == previous) { "待整理的会话内容已变更" }
@@ -463,9 +480,12 @@ private fun JsonObject.toRecord(legacyId: String? = null, lastModified: Long = 0
 )
 
 internal val recoveryReadTools = setOf("read_source", "read_file", "read_project_lines", "list_files", "list_project_files",
-    "search_project", "git_status", "git_diff", "git_log", "gradle_list_jobs", "gradle_job_status", "gradle_job_log",
+    "search_project", "list_skills", "read_skill", "git_status", "git_diff", "git_log",
+    "gradle_list_jobs", "gradle_job_status", "gradle_job_log",
     STUDIO_READ_TASK_PROGRESS)
-internal val localInteractionTools = setOf("plan_development", STUDIO_UPDATE_TASK_PROGRESS, STUDIO_ASK_USER_QUESTION, STUDIO_REQUEST_PLAN_REVIEW)
+// Temporary attachment reads neither mutate the project nor persist content in recovery receipts.
+internal val localInteractionTools = setOf("plan_development", STUDIO_UPDATE_TASK_PROGRESS, STUDIO_ASK_USER_QUESTION,
+    STUDIO_REQUEST_PLAN_REVIEW, LIST_ATTACHMENT_ENTRIES, READ_ATTACHMENT_TEXT)
 
 private val credentialText = Regex("(?i)Bearer [^\\s]+|sk-[A-Za-z0-9_-]+")
 internal fun redactTaskText(text: String, exactKey: String = ""): String {

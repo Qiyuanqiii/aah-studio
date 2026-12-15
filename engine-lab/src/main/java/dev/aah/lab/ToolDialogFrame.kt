@@ -1,19 +1,21 @@
 package dev.aah.lab
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -31,7 +33,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
 
 @Composable
 internal fun ToolDialogFrame(
@@ -59,25 +60,18 @@ internal fun ToolDialogFrame(
             val colors = MaterialTheme.colorScheme
             val view = LocalView.current
             val window = (view.parent as? DialogWindowProvider)?.window
-            val darkSystemIcons = !floating && !isSystemInDarkTheme()
-            SideEffect {
-                if (window != null) {
-                    WindowCompat.getInsetsController(window, view).apply {
-                        isAppearanceLightStatusBars = darkSystemIcons
-                        isAppearanceLightNavigationBars = darkSystemIcons
-                    }
-                }
-            }
+            StudioSystemBars(window, floating)
             Box(
                 Modifier.fillMaxSize().then(if (floating) Modifier else Modifier.background(colors.surface))
                     .safeDrawingPadding().then(if (floating) Modifier.padding(
                         horizontal = 24.dp, vertical = if (short) 6.dp else 24.dp) else Modifier),
                 contentAlignment = Alignment.Center,
             ) {
+                val dialogShape = if (floating) MaterialTheme.shapes.extraLarge else RectangleShape
                 Surface(
                     Modifier.then(if (floating) Modifier.sizeIn(maxWidth = 840.dp, maxHeight = 820.dp) else Modifier)
-                        .fillMaxSize(),
-                    shape = if (floating) MaterialTheme.shapes.extraLarge else RectangleShape,
+                        .fillMaxSize().then(if (floating) Modifier.studioInkFrame(dialogShape) else Modifier),
+                    shape = dialogShape,
                     color = colors.surface,
                     border = if (floating) BorderStroke(1.dp, colors.outlineVariant) else null,
                 ) {
@@ -132,29 +126,42 @@ internal fun ToolRow(
     selected: Boolean? = null,
 ) {
     val colors = MaterialTheme.colorScheme
+    val shape = if (selected == null) MaterialTheme.shapes.medium else studioSelectionShape()
+    val visual = LocalStudioVisuals.current
+    val interactions = remember { MutableInteractionSource() }
     val background = if (selected == null) Color.Transparent else {
         animateColorAsState(
-            if (selected) colors.primaryContainer else Color.Transparent,
+            if (selected) visual.selection else Color.Transparent,
+            tween(155),
             label = "tool row selection",
         ).value
     }
+    val muted = when {
+        !enabled -> colors.onSurface.copy(alpha = .68f)
+        selected == true -> visual.onSelection.copy(alpha = .86f)
+        else -> colors.onSurfaceVariant
+    }
     val action = when {
         onClick == null -> Modifier
-        selected == null -> Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-        else -> Modifier.selectable(selected = selected, enabled = enabled, role = Role.Button, onClick = onClick)
+        selected == null -> Modifier.clickable(enabled = enabled, role = Role.Button,
+            interactionSource = interactions, indication = ripple(), onClick = onClick)
+        else -> Modifier.selectable(selected = selected, enabled = enabled, role = Role.Button,
+            interactionSource = interactions, indication = ripple(), onClick = onClick)
     }
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
+        shape = shape,
         color = background,
         contentColor = when {
-            !enabled -> colors.onSurface.copy(alpha = .38f)
-            selected == true -> colors.onPrimaryContainer
+            !enabled -> muted
+            selected == true -> visual.onSelection
             else -> colors.onSurface
         },
     ) {
         Row(
-            action.heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+            Modifier.studioSelectionEdge(selected == true, shape)
+                .studioFocusRing(interactions, shape, enabled && onClick != null)
+                .then(action).heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -162,12 +169,19 @@ internal fun ToolRow(
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(label, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (supporting != null) {
-                    Text(supporting, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    Text(supporting, style = MaterialTheme.typography.bodySmall, color = muted)
                 }
             }
             if (onClick != null) {
-                StudioMark(if (selected == true) StudioSymbol.Check else StudioSymbol.Chevron, Modifier.size(14.dp),
-                    if (enabled) colors.onSurfaceVariant else colors.onSurface.copy(alpha = .38f))
+                val mark = Modifier.size(18.dp).studioPressScale(interactions, enabled, pressedScale = .88f)
+                if (selected == null) {
+                    StudioMark(StudioSymbol.Chevron, mark, if (enabled) muted else colors.onSurface.copy(alpha = .38f))
+                } else {
+                    Crossfade(selected, mark, animationSpec = tween(155), label = "tool row mark") { checked ->
+                        StudioMark(if (checked) StudioSymbol.Check else StudioSymbol.Chevron, Modifier.fillMaxSize(),
+                            if (checked && enabled) visual.onSelection else muted)
+                    }
+                }
             }
         }
     }

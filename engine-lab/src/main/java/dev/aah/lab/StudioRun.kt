@@ -21,8 +21,8 @@ internal const val STUDIO_RETRY_NOTE = "手动重试 · 保留上次执行回执
 
 internal class TaskHold(val phase: RunPhase, reason: String) : CancellationException(reason)
 
-internal fun studioDigest(value: String) = MessageDigest.getInstance("SHA-256")
-    .digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+internal fun studioDigest(value: String) = value.toByteArray().studioDigest()
+internal fun ByteArray.studioDigest() = MessageDigest.getInstance("SHA-256").digest(this).toHexString()
 
 /** Monotonic time within a single ownership period. Never charge time spent awaiting a person. */
 internal class RunClock(private val base: Long, start: Long) {
@@ -60,6 +60,9 @@ internal data class StudioRun(
     val child: String = "",
     val evidence: JsonObject = JsonObject(emptyMap()),
     val engine: AgentEngineKind = AgentEngineKind.CODEX,
+    val inputCache: InputCache? = null,
+    val latestMainInputTokens: Long? = null,
+    val latestMainTokensPerSecond: Double? = null,
 ) {
 
     val remaining get() = minutes * 60000L - elapsed
@@ -88,6 +91,9 @@ internal data class StudioRun(
         put("elapsed", elapsed)
         put("requests", requests)
         put("tokens", tokens)
+        inputCache?.let { put("inputCache", it.json()) }
+        latestMainInputTokens?.let { put("latestMainInputTokens", it) }
+        latestMainTokensPerSecond?.let { put("latestMainTokensPerSecond", it) }
         put("repairs", repairs)
         put("reason", reason)
         put("step", step)
@@ -114,6 +120,10 @@ internal data class StudioRun(
             elapsed = value.getValue("elapsed").jsonPrimitive.long,
             requests = value.getValue("requests").jsonPrimitive.int,
             tokens = value.getValue("tokens").jsonPrimitive.long,
+            inputCache = value.readInputCache(),
+            latestMainInputTokens = value.reportedTokenCount("latestMainInputTokens"),
+            latestMainTokensPerSecond = (value["latestMainTokensPerSecond"] as? JsonPrimitive)
+                ?.takeUnless { it.isString }?.doubleOrNull?.takeIf { it.isFinite() && it > 0 },
             repairs = value.getValue("repairs").jsonPrimitive.int,
             reason = value.getValue("reason").jsonPrimitive.content,
             step = value.getValue("step").jsonPrimitive.content,
@@ -154,7 +164,10 @@ internal fun StudioTaskRecord.retryRecord(): StudioTaskRecord {
     check(former.pending.isEmpty()) { "仍有未核对的操作" }
     val retry = StudioRun(former.kind, former.project, ApprovalMode.REQUEST,
         former.limit, former.minutes, former.rounds, attempt = former.attempt, child = former.child,
-        executed = former.executed, log = former.log.takeLast(1800), engine = former.engine).withFacts("retryOf" to changeId)
+        executed = former.executed, log = former.log.takeLast(1800), engine = former.engine,
+        // Carry only duplicate guards, never a previous task's test or delivery evidence.
+        evidence = JsonObject(former.evidence.filterKeys { it == "lastJobBeforeConfirmedEdit" || it.startsWith("gradleLaunch:") }),
+    ).withFacts("retryOf" to changeId)
         .note(STUDIO_RETRY_NOTE)
     return StudioTaskRecord(scope, task, run = retry, sessionId = sessionId, previousChangeId = changeId,
         sessionTitle = sessionTitle, history = history, memory = memory, gradleJobs = gradleJobs)

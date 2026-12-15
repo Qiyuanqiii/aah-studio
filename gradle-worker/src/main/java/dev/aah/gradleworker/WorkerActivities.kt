@@ -25,13 +25,33 @@ class SetupActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var importButton: Button
     private var importing: Thread? = null
+    private var checking: Thread? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val content = workerLayout("AAH Gradle 构建")
-        content.label(if (BuildArchives.hasToolchain(this)) "Gradle 8.11.1 · Android SDK 35" else "当前安装包未包含 Gradle 工具链")
-        status = content.label(if (BuildArchives.dependencyArchive(this).isFile) "已导入离线依赖" else "尚未导入离线依赖")
-        content.label("从已信任的来源导入 Gradle 离线依赖 ZIP。构建请求由 AAH 发起。")
+        val toolchain = content.label("正在检查构建器")
+        status = content.label("正在检查离线依赖包")
+        checking = thread(name = "gradle-readiness") {
+            val tools = WorkerReadiness.toolchain(applicationContext)
+            val cache = WorkerReadiness.dependencies(BuildArchives.dependencyArchive(applicationContext)).state
+            runOnUiThread {
+                if (!isDestroyed) {
+                    toolchain.text = when (tools) {
+                        WorkerInput.PRESENT -> "Gradle " + GradleBuild.VERSION + " · Android SDK 35"
+                        WorkerInput.MISSING, WorkerInput.INVALID -> "Gradle 工具链缺失或无效，请安装配套构建器"
+                        WorkerInput.UNKNOWN -> "暂时无法检查 Gradle 工具链"
+                    }
+                    if (importing == null) status.text = when (cache) {
+                        WorkerInput.PRESENT -> "已导入离线依赖包"
+                        WorkerInput.MISSING -> "尚未导入离线依赖包"
+                        WorkerInput.INVALID -> "离线依赖包无效，请重新导入"
+                        WorkerInput.UNKNOWN -> "暂时无法检查离线依赖包"
+                    }
+                }
+            }
+        }
+        content.label("请从可信来源导入离线依赖 ZIP。是否覆盖当前工程所需依赖，需实际构建确认。构建请求由 AAH 发起。")
         importButton = content.button("导入离线依赖 ZIP") {
             val picker = Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
@@ -66,6 +86,7 @@ class SetupActivity : Activity() {
     }
 
     override fun onDestroy() {
+        checking?.interrupt()
         importing?.interrupt()
         super.onDestroy()
     }
@@ -263,6 +284,10 @@ class BuildActivity : Activity() {
 
     private fun finishBuild(result: BuildResult) {
         val reply = Intent().putExtra("exitCode", result.exitCode).putExtra("diagnostics", result.diagnostics)
+        result.tests?.let {
+            reply.putExtra("tests", it.tests).putExtra("failures", it.failures)
+                .putExtra("errors", it.errors).putExtra("skipped", it.skipped)
+        }
         result.apk?.let {
             reply.data = FileProvider.getUriForFile(this, "dev.aah.gradleworker.artifacts", it)
             reply.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

@@ -28,6 +28,37 @@ adb -s $serial shell am instrument --user $buildUser -w -r -e class $nav -e stud
 
 **中途失败和修复**　低高度横屏弹出键盘后，旧输入区只剩 51 px，打开附件会立刻收回。调整条件后，430 dpi 下输入、加号和发送的可点击区域均高 129 px（48 dp）。UX11 编译时因 `maxHeight` 隐式接收者报错，已改用明确作用域。新模拟器缺少工作区授权导致 6 项失败，系统授权后 19 项通过。另一次漏传测试开关，20 项均为 `-4` 跳过，未计为通过。打开旧构建后，最新任务仍是另一条取消记录，重启回到工程起始页，导航夹具因此有 1 项等不到「已完成」。重新实际构建后 4 项通过。初始失败与复测日志均保留。
 
+## 选择、按压与任务列表：补充复跑（待设备验收）
+
+上面的 `$nav` 只选中导航测试。以下是另 **7 项**，不计入上面的历史实测结果。按前述方法安装同一构建、同一架构的主包和测试包，切到专用模拟器的全新测试用户，解锁并保持前台。不要配置模型或使用个人数据；作品和任务记录均须为空，队列空闲。`studioUi` 启用界面测试，`studioUiEmpty` 声明空状态，**不会清空数据**；这里不传 `studioUiBuiltProject`。
+
+**手机全组**（应用窗口宽 < 600 dp、高 ≥ 520 dp，建议先用普通字号竖屏）。在 PowerShell 中执行：
+
+```powershell
+$serial = Read-Host "专用模拟器序列号"
+$emptyUser = Read-Host "当前空白测试用户的数字 ID"
+$runner = "dev.aah.test/androidx.test.runner.AndroidJUnitRunner"
+$cases = "dev.aah.StudioInteractionPolishDeviceTest,dev.aah.StudioSelectorsDeviceTest,dev.aah.StudioTaskListDeviceTest"
+adb -s $serial shell am instrument --user $emptyUser -w -r -e class $cases -e studioUi true -e studioUiEmpty true $runner
+```
+
+按类核对每个方法的最终 `INSTRUMENTATION_STATUS_CODE: 0`：交互 3 项、单选与焦点 3 项、任务列表 1 项。`-3`（忽略）、`-4`（前提不满足）均为跳过。不要仅看进程退出码或测试包编译结果。
+
+**另测两种窗口**。沿用上面的变量，每次调整并确认窗口后只执行对应的一条命令。宽屏会走双栏选择分支；矮屏会跳过完整组里的部分用例，因此单独测长草稿。这两次复跑各预期 1 项通过，不增加独立用例数。
+
+```powershell
+# 宽屏：宽 ≥ 1080 dp、高 ≥ 520 dp
+adb -s $serial shell am instrument --user $emptyUser -w -r -e class dev.aah.StudioTaskListDeviceTest -e studioUi true -e studioUiEmpty true $runner
+# 矮屏：例如 720 × 240 dp，启用屏幕键盘
+adb -s $serial shell am instrument --user $emptyUser -w -r -e class "dev.aah.StudioInteractionPolishDeviceTest#longDraftSurvivesBothMenusAndTheSendActionFollowsInput" -e studioUi true -e studioUiEmpty true $runner
+```
+
+**真机手动验收**（插桩结束后单独记录机型、系统、窗口、字号和结果，不提交任务）：
+
+- 触摸：在矮屏调出软键盘，输入长草稿，依次轻点「工具」「添加附件」并返回。菜单应稳定打开，草稿保留，按钮不重叠。用大字号再试；按下时控件边缘仍可点，触控区至少 48 × 48 dp。
+- 外接键盘：用 Tab / Shift+Tab 移动焦点，再用 Enter 或空格选择。打开任务面板和切换页面时，焦点框应清晰，按键不能触发被遮挡的上一页控件。
+- TalkBack：逐项滑过模型推理强度和任务分组，核对名称、单选或标签角色及选中状态；同组只读出一个已选项，隐藏页面不应进入遍历。单独记录通过、失败或未测。
+
 ## Kotlin 工程首轮复测 · 2026-12-14
 
 [规格](AAH_PROJECT_TURN_SPEC.md) · [对照与计量](ENGINE_BENCHMARK.md) · [交互报告](../output/AAH-FirstPass-20261214/REPORT.html) · [逐项报告](../output/AAH-FirstPass-20261214/REPORT.md) · [最终 ARM64 调试包](../output/AAH-FirstPass-20261214/ui/AAH-Studio-first-pass-arm64-v8a-debug.apk)

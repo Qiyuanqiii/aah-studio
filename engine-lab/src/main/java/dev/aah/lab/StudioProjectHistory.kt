@@ -68,7 +68,11 @@ internal fun StudioProjectHistoryDialog(
                     StudioTaskStatus.FAILED -> "失败"
                     StudioTaskStatus.CANCELLED -> "已取消"
                 }
-                Surface(shape = MaterialTheme.shapes.medium, color = if (chosen) colors.primaryContainer else colors.surface) {
+                val visual = LocalStudioVisuals.current
+                val shape = studioSelectionShape()
+                Surface(modifier = Modifier.studioSelectionEdge(chosen, shape), shape = shape,
+                    color = if (chosen) visual.selection else colors.surface,
+                    contentColor = if (chosen) visual.onSelection else colors.onSurface) {
                     Row(Modifier.fillMaxWidth().selectable(selected = chosen, enabled = !opening, role = Role.Button, onClick = {
                         opening = true
                         error = ""

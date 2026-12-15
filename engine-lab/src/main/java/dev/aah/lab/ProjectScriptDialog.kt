@@ -74,7 +74,7 @@ internal fun ProjectScriptDialog(run: suspend (String, String) -> String, close:
                 ToolButtonLabel(StudioSymbol.Stop, "停止并关闭")
             }
         } else {
-            Button(enabled = script.isNotBlank(), onClick = { focus.clearFocus(); execute() }, shape = MaterialTheme.shapes.medium,
+            StudioButton(enabled = script.isNotBlank(), onClick = { focus.clearFocus(); execute() }, shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.padding(vertical = 8.dp)) {
                 ToolButtonLabel(StudioSymbol.Play, "运行")
             }

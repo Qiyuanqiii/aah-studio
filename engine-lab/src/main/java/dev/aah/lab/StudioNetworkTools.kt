@@ -30,16 +30,17 @@ internal class StudioExtensionTools(
     settings: StudioExtensionSettings,
     provider: ProviderSettings,
     private val projectTree: AndroidProjectTree?,
+    mcpHttp: OkHttpClient = studioToolHttp,
 ) {
     private val web = if (settings.webEnabled && provider.supportsStudioWebTools()) {
         StudioWebTools(provider.key, studioToolHttp)
     } else null
-    private val mcp = settings.mcpUrl?.let { StudioMcpClient(it, settings.mcpToken, studioToolHttp) }
+    private val mcp = settings.mcpUrl?.let { StudioMcpClient(it, settings.mcpToken, mcpHttp) }
 
     fun tools(): List<AgentExtensionTool> = buildList {
         web?.let { addAll(it.tools()) }
         mcp?.let { addAll(it.tools()) }
-        projectTree?.let { addAll(studioSkillTools(it)) }
+        addAll(studioSkillTools(projectTree))
     }
 
     suspend fun close() {
@@ -47,7 +48,7 @@ internal class StudioExtensionTools(
     }
 }
 
-private val studioToolHttp = OkHttpClient.Builder()
+internal val studioToolHttp = OkHttpClient.Builder()
     .followRedirects(false)
     .followSslRedirects(false)
     .retryOnConnectionFailure(false)

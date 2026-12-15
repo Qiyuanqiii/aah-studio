@@ -1,0 +1,168 @@
+package dev.aah
+
+import android.accessibilityservice.AccessibilityService
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import kotlin.math.roundToInt
+
+/** Shared opt-in controls for an isolated emulator. Never navigate outside the application. */
+abstract class StudioUiFixture {
+    protected val args = InstrumentationRegistry.getArguments()
+    protected val instrumentation = InstrumentationRegistry.getInstrumentation()
+    protected val app = instrumentation.targetContext
+    protected val ui by lazy { instrumentation.uiAutomation }
+
+    protected fun withStudio(phone: Boolean = false, block: () -> Unit) {
+        assumeTrue(args.getString("studioUi") == "true")
+        if (phone) assumeTrue(app.resources.configuration.screenWidthDp < 600)
+        val activity = instrumentation.startActivitySync(
+            Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        try {
+            find("任务指令")
+            block()
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+        }
+    }
+
+    private fun nodes(root: AccessibilityNodeInfo?): List<AccessibilityNodeInfo> = buildList {
+        if (root == null) return@buildList
+        if (root.isVisibleToUser) add(root)
+        for (i in 0 until root.childCount) addAll(nodes(root.getChild(i)))
+    }
+
+    protected fun current() = nodes(ui.rootInActiveWindow).filter { it.packageName == app.packageName }
+    protected fun AccessibilityNodeInfo.matches(label: String) = text?.toString() == label || contentDescription?.toString() == label
+
+    @Suppress("DEPRECATION")
+    protected fun AccessibilityNodeInfo.chosen() = isChecked || isSelected
+
+    protected fun find(label: String, ready: (AccessibilityNodeInfo) -> Boolean = { true }): AccessibilityNodeInfo {
+        val timeout = SystemClock.uptimeMillis() + 12_000
+        while (SystemClock.uptimeMillis() < timeout) {
+            current().lastOrNull { it.matches(label) && ready(it) }?.let { return it }
+            SystemClock.sleep(80)
+        }
+        error("Timed out waiting for $label")
+    }
+
+    protected fun AccessibilityNodeInfo.control() =
+        generateSequence(this) { it.parent }.firstOrNull { it.isClickable || it.isSelected || it.isCheckable }
+
+    // Compose can expose the radio icon as a sibling of the label. The row owns the checked state.
+    protected fun AccessibilityNodeInfo.radioControl() =
+        generateSequence(this) { it.parent }.firstOrNull { it.isCheckable }
+
+    protected fun radio(label: String) = scrollTo(label).radioControl()
+        ?: error("Missing radio semantics: $label")
+
+    protected fun selectRadio(label: String) {
+        scrollTo(label)
+        click(label)
+        // A click can finish before Compose publishes the new selection to accessibility.
+        find(label) { it.radioControl()?.chosen() == true }
+    }
+
+    protected fun AccessibilityNodeInfo.bounds() = Rect().also { getBoundsInScreen(it) }
+
+    // Keyboard and page animations can move controls without emitting accessibility events.
+    protected fun settledBounds(label: String, ready: (AccessibilityNodeInfo) -> Boolean): Rect {
+        var last: Rect? = null
+        var stableSince = 0L
+        find(label) { node ->
+            val control = node.control() ?: return@find false
+            if (!control.refresh() || !ready(control)) {
+                last = null
+                return@find false
+            }
+            val bounds = control.bounds()
+            val now = SystemClock.uptimeMillis()
+            if (last != bounds) {
+                last = bounds
+                stableSince = now
+            }
+            !bounds.isEmpty && now - stableSince >= 300
+        }
+        return requireNotNull(last)
+    }
+
+    protected fun target(label: String, selected: Boolean = false): Rect {
+        val minimum = (48 * app.resources.displayMetrics.density).roundToInt()
+        val node = find(label) {
+            val control = it.control() ?: return@find false
+            val rect = control.bounds()
+            (!selected || control.isSelected) && rect.width() >= minimum && rect.height() >= minimum
+        }
+        val visible = current().filter { it.matches(label) }.mapNotNull { it.control() }.distinct()
+        assertEquals("Expected a single reachable control: $label", 1, visible.size)
+        return requireNotNull(node.control()).bounds()
+    }
+
+    // ACTION_CLICK bypasses pointer hit testing. A transparent toolbar must not intercept either anchor.
+    protected fun tap(label: String) {
+        val hit = settledBounds(label) { it.isEnabled }
+        assertEquals("Hit area changed for $label", hit, target(label))
+        val downTime = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action,
+                hit.exactCenterX(), hit.exactCenterY(), 0)
+            try {
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                instrumentation.sendPointerSync(event)
+            } finally {
+                event.recycle()
+            }
+        }
+    }
+
+    protected fun click(label: String) {
+        fun target(node: AccessibilityNodeInfo) = generateSequence(node) { it.parent }
+            .firstOrNull { it.isClickable && it.isEnabled }
+        val node = find(label) { target(it) != null }
+        assertTrue("Could not click $label", target(node)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
+        ui.waitForIdle(180, 5000)
+    }
+
+    protected fun back() {
+        assertTrue(ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
+        ui.waitForIdle(180, 5000)
+    }
+
+    protected fun capture(name: String) {
+        if (args.getString("studioUiShots") != "true") return
+        ui.waitForIdle(300, 5000)
+        val image = requireNotNull(ui.takeScreenshot())
+        try {
+            app.cacheDir.resolve("studio-ui-$name.png").outputStream().use {
+                check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        } finally {
+            image.recycle()
+        }
+    }
+
+    /** Search both ways: a settings form may restore its earlier scroll offset. */
+    protected fun scrollTo(label: String): AccessibilityNodeInfo {
+        for (direction in listOf(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN,
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP)) {
+            for (page in 0 until 8) {
+                val nodes = current()
+                nodes.lastOrNull { it.matches(label) }?.let { return it }
+                val form = nodes.firstOrNull { it.isScrollable && direction in it.actionList } ?: break
+                if (!form.performAction(direction.id)) break
+                ui.waitForIdle(180, 5000)
+            }
+        }
+        return find(label)
+    }
+}

@@ -241,6 +241,17 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         readText(requireDocument(path), path)
     }
 
+    fun readScriptInput(path: String): String = access {
+        requireFilePath(path)
+        val file = requireDocument(path)
+        // Bound the actual stream, not potentially stale SAF metadata. Never run on a prefix.
+        try {
+            readText(file, path, PROJECT_SCRIPT_INPUT_BYTES.toLong())
+        } catch (oversized: ProjectFileLimitException) {
+            throw IllegalArgumentException(PROJECT_SCRIPT_INPUT_TOO_LARGE, oversized)
+        }
+    }
+
     fun listRepositoryFiles(directory: String, after: String, glob: String = ""): ProjectFilePage =
         listRepositoryPage(directory, after, limit = 192, recursive = true, glob = glob)
 
@@ -313,6 +324,35 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         val file = child(requireRootDirectory().id, path, bounded = false) ?: return@access null
         if (file.directory) throw ProjectAccessException("$path 应为 UTF-8 文本文件")
         readRepositoryPage(file, path, ProjectTextPosition(), 4096, 160)
+    }
+
+    fun checkSkillImport(skill: StudioSkillImport) = access(write = true, refreshModules = false) {
+        requireRootDirectory()
+        // Undo preserves shared skill directories, but initialization requires a completely empty root.
+        val emptyRoot = scanChildren(rootId) { !it.moveToNext() }
+        if (emptyRoot) throw ProjectAccessException("当前目录为空，请先初始化工程再导入技能")
+        require(validStudioSkillName(skill.name) && isValidPath(skill.path) && ProjectRepositoryContext.allowsFile(skill.path))
+        for (root in projectSkillRoots) {
+            val folder = "$root/skills/" + skill.name
+            if (resolve(folder) != null) throw ProjectAccessException("已存在 $folder，本次不会覆盖。请先检查工程中的同名技能。")
+        }
+    }
+
+    /** UI-only, create-only operation. General file tools keep their existing scope. */
+    fun importStudioSkill(skill: StudioSkillImport) = access(write = true, refreshModules = false) {
+        checkNotNull(changes) { "导入技能需要工程更改记录" }
+        checkSkillImport(skill) // Repeat under the write lock; the preview is not a reservation.
+        createDocuments { creation ->
+            // Roll back shared parents on failure, but never own them on undo: other skills can use them.
+            val agents = child(rootId, ".agents") ?: creation.addDirectory(rootId, ".agents")
+            val skills = child(agents.id, "skills") ?: creation.addDirectory(agents.id, "skills")
+            val folder = creation.addDirectory(skills.id, skill.name, this, skill.path.substringBeforeLast('/'))
+            creation.addFile(this, folder.id, skill.path, skill.content, textBytes(skill.content, skill.path),
+                onlyNewSiblings = true)
+            check(readStudioSkill(skill.name, ProjectTextPosition()).first == skill.path) {
+                "工程中的同名技能已变化，已中止导入"
+            }
+        }
     }
 
     fun listStudioSkills(after: String?): StudioSkillCatalog = access(refreshModules = false) {
@@ -498,8 +538,7 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         require(oldText.isNotEmpty()) { "请提供要替换的原文" }
         val file = requireDocument(path)
         val before = readText(file, path)
-        val offset = before.indexOf(oldText)
-        require(offset >= 0 && offset == before.lastIndexOf(oldText)) { "原文必须在 $path 中唯一匹配" }
+        val offset = uniqueProjectMatch(path, before, oldText)
         val after = before.replaceRange(offset, offset + oldText.length, newText)
         if (protectFileClearing) checkFileClearing(path, before, after)
         save(path, file, before, after, textBytes(after, path))
@@ -822,8 +861,8 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         }
     }
 
-    private fun readText(file: Entry, path: String): String {
-        val bytes = readBytes(file, path)
+    private fun readText(file: Entry, path: String, limit: Long = MAX_TEXT_BYTES): String {
+        val bytes = readBytes(file, path, limit = limit)
         val text = try {
             Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
         } catch (error: CharacterCodingException) {
@@ -833,9 +872,9 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         return text
     }
 
-    private fun readBytes(file: Entry, path: String, cancellable: Boolean = true): ByteArray {
+    private fun readBytes(file: Entry, path: String, cancellable: Boolean = true, limit: Long = MAX_TEXT_BYTES): ByteArray {
         val output = ByteArrayOutputStream()
-        copyFile(file, path, MAX_TEXT_BYTES, output, cancellable)
+        copyFile(file, path, limit, output, cancellable)
         return output.toByteArray()
     }
 

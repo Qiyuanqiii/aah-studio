@@ -41,21 +41,123 @@ private val codeToken = Regex(
 
 private val markupToken = Regex("""<!--[\s\S]*?-->|"(?:[^"]*)"|'[^']*'|</?[\w:-]+""")
 
+private const val HIGHLIGHT_LIMIT = 65_536
+
 internal fun highlightedCode(content: String, keyword: Color, string: Color, comment: Color, markup: Boolean = false): AnnotatedString {
-    val result = AnnotatedString.Builder(content)
     // Keep large, minified documents editable without creating thousands of spans per keystroke.
-    if (content.length <= 65_536) {
-        val pattern = if (markup) markupToken else codeToken
-        for (token in pattern.findAll(content)) {
-            val color = if (token.value.startsWith("<!--")) comment else when (token.value.first()) {
-                '/' -> comment
-                '"', '\'' -> string
-                else -> keyword
+    if (content.length > HIGHLIGHT_LIMIT) return AnnotatedString(content)
+    val matcher = (if (markup) markupToken else codeToken).toPattern().matcher(content)
+    if (!matcher.find()) return AnnotatedString(content)
+    val keywordStyle = SpanStyle(color = keyword)
+    val stringStyle = SpanStyle(color = string)
+    val commentStyle = SpanStyle(color = comment)
+    val spans = ArrayList<AnnotatedString.Range<SpanStyle>>()
+    do {
+        val start = matcher.start()
+        val style = when (content[start]) {
+            '/' -> commentStyle
+            '"', '\'' -> stringStyle
+            '<' -> if (content.startsWith("<!--", start)) commentStyle else keywordStyle
+            else -> keywordStyle
+        }
+        spans += AnnotatedString.Range(style, start, matcher.end())
+    } while (matcher.find())
+    return AnnotatedString(content, spanStyles = spans)
+}
+
+internal fun studioCodeTransformation(keyword: Color, string: Color, comment: Color, markup: Boolean): VisualTransformation {
+    // BasicTextField may transform again for a selection change. Reuse only its current text.
+    var last: TransformedText? = null
+    return VisualTransformation { value ->
+        val cached = last
+        if (cached != null && cached.text.text === value.text) cached
+        else TransformedText(highlightedCode(value.text, keyword, string, comment, markup), OffsetMapping.Identity)
+            .also { last = it.takeIf { value.length <= HIGHLIGHT_LIMIT } }
+    }
+}
+
+internal data class StudioCodePosition(val lineBreaks: Int, val column: Int)
+
+/** Two integers per 512 UTF-16 units, rather than one entry per line or wrapped row. */
+internal class StudioCodeLines(val text: String) {
+    private val firstBreak = text.indexOf('\n')
+    private val checkpoints = if (firstBreak < 0 || text.length < STRIDE) EMPTY else IntArray(text.length / STRIDE * 2)
+
+    val lineBreaks = if (firstBreak < 0) 0 else if (checkpoints.isEmpty()) text.count { it == '\n' } else {
+        var count = 0
+        var lineStart = 0
+        var offset = 0
+        var nextBreak = firstBreak
+        for (slot in 0..checkpoints.size step 2) {
+            val end = offset + minOf(STRIDE, text.length - offset)
+            if (nextBreak >= 0 && nextBreak < end) {
+                // Jump to the first break in this block, then count densely without storing each one.
+                for (i in nextBreak until end) {
+                    if (text[i] == '\n') count++
+                }
+                lineStart = text.lastIndexOf('\n', end - 1) + 1
+                nextBreak = text.indexOf('\n', end)
             }
-            result.addStyle(SpanStyle(color = color), token.range.first, token.range.last + 1)
+            if (slot < checkpoints.size) {
+                checkpoints[slot] = count
+                checkpoints[slot + 1] = lineStart
+            }
+            offset = end
+        }
+        count
+    }
+
+    fun cursorAt(offset: Int): StudioCodePosition {
+        if (lineBreaks == 0) return StudioCodePosition(0, offset + 1)
+        val block = offset / STRIDE
+        val slot = (block - 1) * 2
+        var count = if (block == 0) 0 else checkpoints[slot]
+        var lineStart = if (block == 0) 0 else checkpoints[slot + 1]
+        for (i in block * STRIDE until offset) {
+            if (text[i] == '\n') {
+                count++
+                lineStart = i + 1
+            }
+        }
+        return StudioCodePosition(count, offset - lineStart + 1)
+    }
+
+    private companion object {
+        const val STRIDE = 512
+        val EMPTY = IntArray(0)
+    }
+}
+
+private data class StudioCodeLayout(val result: TextLayoutResult, val index: StudioCodeLines)
+
+internal inline fun forEachStudioGutterLabel(
+    index: StudioCodeLines, visualLines: Int, firstLine: Int, top: Float, bottom: Float,
+    baselineAt: (Int) -> Float, startAt: (Int) -> Int, draw: (Int, Float) -> Unit,
+) {
+    if (visualLines == 0) return
+    var start = 0
+    if (visualLines > 64 && baselineAt(0) < top) {
+        start = 1
+        var end = visualLines
+        while (start < end) {
+            val mid = start + (end - start) / 2
+            if (baselineAt(mid) < top) start = mid + 1 else end = mid
         }
     }
-    return result.toAnnotatedString()
+    var logical = firstLine
+    var numbered = start == 0
+    for (i in start until visualLines) {
+        val y = baselineAt(i)
+        if (y > bottom) break
+        val offset = startAt(i)
+        if (offset > 0 && index.text[offset - 1] != '\n') continue
+        if (!numbered) {
+            logical += index.cursorAt(offset).lineBreaks
+            numbered = true
+        }
+        if (y >= top) draw(logical, y)
+        logical++
+    }
 }
 
 internal fun indentCode(value: TextFieldValue, remove: Boolean): TextFieldValue {
@@ -66,18 +168,21 @@ internal fun indentCode(value: TextFieldValue, remove: Boolean): TextFieldValue 
     val lines = text.substring(first, end).split('\n')
     var delta = 0
     var firstDelta = 0
+    var lastLineStart = first
     val result = lines.mapIndexed { index, line ->
         val next = when {
             !remove -> "    $line"
             line.startsWith('\t') -> line.drop(1)
             else -> line.drop(line.take(4).takeWhile { it == ' ' }.length)
         }
+        if (index == lines.lastIndex) lastLineStart = end - line.length + delta
         delta += next.length - line.length
         if (index == 0) firstDelta = delta
         next
     }.joinToString("\n")
     val from = maxOf(first, value.selection.min + firstDelta)
-    val to = maxOf(from, value.selection.max + delta)
+    // An end inside removed indentation stays at the start of that line.
+    val to = maxOf(from, lastLineStart, value.selection.max + delta)
     return TextFieldValue(text.replaceRange(first, end, result),
         if (value.selection.reversed) TextRange(to, from) else TextRange(from, to))
 }
@@ -93,15 +198,12 @@ internal fun StudioCodeField(
     enabled: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
-    val dark = colors.surface.red < .5f
-    val transform = remember(colors, path) {
+    val dark = LocalStudioVisuals.current.isDark
+    val transform = remember(colors, path, dark) {
         val extension = path.substringAfterLast('.').lowercase()
         if (extension in setOf("kt", "kts", "java", "xml", "svg", "json", "gradle")) {
-            VisualTransformation { value ->
-                TransformedText(highlightedCode(value.text, colors.primary,
-                    Color(if (dark) 0xFFFFBF9B else 0xFF994220), colors.onSurfaceVariant,
-                    markup = extension == "xml" || extension == "svg"), OffsetMapping.Identity)
-            }
+            studioCodeTransformation(colors.primary, Color(if (dark) 0xFFFFBF9B else 0xFF994220),
+                colors.onSurfaceVariant, markup = extension == "xml" || extension == "svg")
         } else VisualTransformation.None
     }
     var value by remember(path, firstLine) { mutableStateOf(TextFieldValue(content)) }
@@ -112,7 +214,8 @@ internal fun StudioCodeField(
     }
     val scroll = rememberScrollState()
     val density = LocalDensity.current
-    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val index = remember(content) { StudioCodeLines(content) }
+    var layout by remember { mutableStateOf<StudioCodeLayout?>(null) }
     val linePaint = remember(colors, density) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = with(density) { 11.sp.toPx() }
@@ -120,8 +223,9 @@ internal fun StudioCodeField(
             color = colors.onSurfaceVariant.toArgb()
         }
     }
-    val gutter = with(density) {
-        (linePaint.measureText((firstLine + content.count { it == '\n' }).toString()).toDp() + 22.dp).coerceAtLeast(38.dp)
+    val lastLine = firstLine + index.lineBreaks
+    val gutter = remember(lastLine, linePaint, density) {
+        with(density) { (linePaint.measureText(lastLine.toString()).toDp() + 22.dp).coerceAtLeast(38.dp) }
     }
     Column(modifier.clip(MaterialTheme.shapes.medium).background(colors.surfaceContainerLow)) {
         Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(vertical = 12.dp)) {
@@ -131,23 +235,20 @@ internal fun StudioCodeField(
                     .semantics { contentDescription = "文件内容" },
                 cursorBrush = SolidColor(colors.primary), keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, color = colors.onSurface),
-                visualTransformation = transform, onTextLayout = { layout = it },
+                visualTransformation = transform, onTextLayout = { result ->
+                    val text = result.layoutInput.text.text
+                    layout = StudioCodeLayout(result, if (text == content) index else StudioCodeLines(text))
+                },
             )
             // Draw in the same scroll container as the field, skipping wrapped continuations.
             Canvas(Modifier.matchParentSize()) {
-                val lines = layout ?: return@Canvas
-                val text = lines.layoutInput.text.text
-                val bottom = scroll.value + scroll.viewportSize
-                var logical = firstLine
-                for (i in 0 until lines.lineCount) {
-                    val y = lines.getLineBaseline(i)
-                    if (y > bottom) break
-                    val offset = lines.getLineStart(i)
-                    if (offset > 0 && text[offset - 1] != '\n') continue
-                    if (y >= scroll.value - 14.sp.toPx()) {
-                        drawContext.canvas.nativeCanvas.drawText(logical.toString(), gutter.toPx() - 12.dp.toPx(), y, linePaint)
-                    }
-                    logical++
+                val drawn = layout ?: return@Canvas
+                val lines = drawn.result
+                val x = gutter.toPx() - 12.dp.toPx()
+                forEachStudioGutterLabel(drawn.index, lines.lineCount, firstLine,
+                    scroll.value - 14.sp.toPx(), (scroll.value + scroll.viewportSize).toFloat(),
+                    lines::getLineBaseline, lines::getLineStart) { logical, y ->
+                    drawContext.canvas.nativeCanvas.drawText(logical.toString(), x, y, linePaint)
                 }
             }
         }
@@ -158,10 +259,8 @@ internal fun StudioCodeField(
         ) {
             TextButton(enabled = enabled, onClick = { update(indentCode(field, false)) }) { Text("缩进") }
             TextButton(enabled = enabled, onClick = { update(indentCode(field, true)) }) { Text("减少缩进") }
-            val cursor = field.selection.start
-            val line = firstLine + content.take(cursor).count { it == '\n' }
-            val column = cursor - content.lastIndexOf('\n', cursor - 1)
-            Text("第 $line 行，第 $column 列",
+            val cursor = index.cursorAt(field.selection.start)
+            Text("第 ${firstLine + cursor.lineBreaks} 行，第 ${cursor.column} 列",
                 Modifier.padding(end = 8.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
     }

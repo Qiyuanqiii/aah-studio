@@ -2,14 +2,15 @@ package dev.aah.lab
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -21,8 +22,11 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -33,6 +37,7 @@ internal fun StudioStart(
     onCreate: () -> Unit, onOpen: () -> Unit, onFiles: () -> Unit, onBuild: () -> Unit, onWorkspace: () -> Unit,
 ) {
     val inProject = mode == TaskMode.PROJECT && project.uri != null
+    val visual = LocalStudioVisuals.current
     val creating = mode == TaskMode.NEW_PROJECT
     val title = when {
         inProject -> project.name.ifBlank { "当前工程" }
@@ -41,10 +46,12 @@ internal fun StudioStart(
     }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         if (!compact) {
-            StudioIllustration()
+            if (visual.mode == StudioThemeMode.SKETCHBOOK && !visual.highContrast) StudioSketchCover()
+            else StudioIllustration()
             Spacer(Modifier.height(12.dp))
         }
-        Text(title, Modifier.padding(horizontal = 12.dp).semantics { heading() },
+        Text(title, Modifier.padding(horizontal = 12.dp)
+            .then(if (inProject || creating) Modifier else Modifier.studioInkTitle()).semantics { heading() },
             style = if (wide) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.MiddleEllipsis,
             textAlign = TextAlign.Center)
@@ -54,14 +61,13 @@ internal fun StudioStart(
                 enabled, onWorkspace, Modifier.widthIn(max = 300.dp), accented = false)
         } else {
             val size = LocalDensity.current.fontScale.coerceIn(1f, 1.45f)
-            Row(Modifier.widthIn(max = 306.dp * size).fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ProjectActionPair(Modifier.widthIn(max = 306.dp * size), iconAndPadding = 20.dp + 20.dp + 8.dp) { button ->
                 if (inProject) {
-                    StartAction(StudioSymbol.Files, "工程文件", enabled, onFiles, Modifier.weight(1f), true)
-                    StartAction(StudioSymbol.Build, "构建 APK", enabled, onBuild, Modifier.weight(1f), false)
+                    StartAction(StudioSymbol.Files, "工程文件", enabled, onFiles, button, true)
+                    StartAction(StudioSymbol.Build, "构建 APK", enabled, onBuild, button, false)
                 } else {
-                    StartAction(StudioSymbol.Plus, "新建工程", enabled, onCreate, Modifier.weight(1f), true)
-                    StartAction(StudioSymbol.FolderOpen, "打开工程", enabled, onOpen, Modifier.weight(1f), false)
+                    StartAction(StudioSymbol.Plus, "新建工程", enabled, onCreate, button, true)
+                    StartAction(StudioSymbol.FolderOpen, "打开工程", enabled, onOpen, button, false)
                 }
             }
         }
@@ -73,23 +79,46 @@ private fun StartAction(
     icon: StudioSymbol, title: String, enabled: Boolean, onClick: () -> Unit, modifier: Modifier, accented: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
+    val visual = LocalStudioVisuals.current
+    val primaryAction = accented && enabled && visual.mode != StudioThemeMode.NATIVE
+    val shape = MaterialTheme.shapes.medium
+    val interactions = remember { MutableInteractionSource() }
     Surface(
-        onClick = onClick, enabled = enabled, modifier = modifier, shape = MaterialTheme.shapes.medium,
-        color = if (accented) colors.primaryContainer else colors.surface,
-        contentColor = if (accented) colors.onPrimaryContainer else colors.onSurface,
-        border = if (accented) null else BorderStroke(1.dp, colors.outlineVariant),
+        onClick = onClick, enabled = enabled, interactionSource = interactions,
+        modifier = modifier.then(if (enabled) Modifier.studioInkFrame(shape) else Modifier)
+            .studioFocusRing(interactions, shape, enabled, if (primaryAction) visual.onAction else colors.primary)
+            .semantics { role = Role.Button },
+        shape = shape,
+        color = when {
+            primaryAction -> visual.action
+            accented && enabled -> colors.primaryContainer
+            else -> visual.panel
+        },
+        contentColor = when {
+            !enabled -> colors.onSurface.copy(alpha = .38f)
+            primaryAction -> visual.onAction
+            accented -> colors.onPrimaryContainer
+            visual.mode == StudioThemeMode.LIGHT -> colors.onSurfaceVariant
+            else -> colors.onSurface
+        },
+        border = when {
+            primaryAction -> BorderStroke(1.dp, visual.actionBorder)
+            accented -> null
+            else -> BorderStroke(1.dp, colors.outlineVariant)
+        },
     ) {
-        Row(Modifier.heightIn(min = 50.dp).padding(horizontal = 10.dp, vertical = 9.dp),
+        Row(Modifier.heightIn(min = 50.dp).studioPressScale(interactions, enabled).padding(horizontal = 10.dp, vertical = 9.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically) {
             StudioMark(icon, Modifier.size(20.dp))
-            Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (primaryAction) FontWeight.SemiBold else null, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
 @Composable
-internal fun StudioEmptyState(symbol: StudioSymbol, title: String, action: String, onAction: () -> Unit) {
+internal fun StudioEmptyState(symbol: StudioSymbol, title: String, action: String, onAction: () -> Unit, enabled: Boolean = true) {
     val colors = MaterialTheme.colorScheme
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val illustrated = maxHeight >= 208.dp
@@ -120,7 +149,7 @@ internal fun StudioEmptyState(symbol: StudioSymbol, title: String, action: Strin
             Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium,
                 color = colors.onSurface, textAlign = TextAlign.Center)
             Spacer(Modifier.height(18.dp))
-            Button(onClick = onAction, shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = 48.dp)) {
+            StudioButton(onClick = onAction, enabled = enabled, shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(action)
             }
         }

@@ -11,8 +11,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -215,8 +218,8 @@ internal fun ProjectChangesDialog(
             },
             dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } },
             confirmButton = {
-                Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError),
+                StudioButton(
+                    destructive = true,
                     onClick = {
                         confirming = false
                         undoing = true
@@ -284,19 +287,27 @@ private class LineDiff(old: String, new: String) {
 
 @Composable
 private fun DiffLine(source: RawText, index: Int, added: Boolean) {
-    val colors = MaterialTheme.colorScheme
+    val visual = LocalStudioVisuals.current
+    val marker = if (added) visual.onDiffAdded else visual.onDiffRemoved
     val line = remember(source, index) {
         source.getString(index).replace("\r", "␍") + if (index == source.size() - 1 && source.isMissingNewlineAtEnd) " ⟨无行尾换行⟩" else ""
     }
+    val label = remember(index, line, marker, added) {
+        buildAnnotatedString {
+            append((index + 1).toString().padStart(4))
+            withStyle(SpanStyle(color = marker)) { append(if (added) "  + " else "  − ") }
+            append(line)
+        }
+    }
     SelectionContainer(
-        Modifier.fillMaxWidth().background(if (added) colors.primaryContainer else colors.errorContainer)
+        Modifier.fillMaxWidth().background(if (added) visual.diffAdded else visual.diffRemoved)
             .padding(horizontal = 12.dp, vertical = 2.dp),
     ) {
         Text(
-            (index + 1).toString().padStart(4) + (if (added) "  + " else "  − ") + line,
+            label,
             fontFamily = FontFamily.Monospace,
             style = MaterialTheme.typography.bodySmall,
-            color = if (added) colors.onPrimaryContainer else colors.onErrorContainer,
+            color = if (visual.mode == StudioThemeMode.NATIVE) marker else visual.colors.onSurface,
         )
     }
 }

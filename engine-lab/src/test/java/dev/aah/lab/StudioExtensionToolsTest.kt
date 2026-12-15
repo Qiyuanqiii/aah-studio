@@ -26,10 +26,11 @@ class StudioExtensionToolsTest {
     @Test fun webToolsRequireOptInAndDirectDeepSeek() {
         val native = ProviderSettings("https://api.deepseek.com/v1", "deepseek-flash", "fixture-key")
         val proxied = ProviderSettings("https://api.deepseek.com.example.test", "deepseek-flash", "fixture-key")
-        assertTrue(StudioExtensionTools(StudioExtensionSettings(), native, null).tools().isEmpty())
-        assertTrue(StudioExtensionTools(StudioExtensionSettings(webEnabled = true), proxied, null).tools().isEmpty())
-        assertEquals(listOf("web_search", "web_fetch"), StudioExtensionTools(StudioExtensionSettings(webEnabled = true), native, null)
-            .tools().map(AgentExtensionTool::name))
+        val offline = listOf("list_skills", "read_skill")
+        val web = StudioExtensionSettings(webEnabled = true)
+        assertEquals(offline, StudioExtensionTools(StudioExtensionSettings(), native, null).tools().map { it.name })
+        assertEquals(offline, StudioExtensionTools(web, proxied, null).tools().map { it.name })
+        assertEquals(listOf("web_search", "web_fetch") + offline, StudioExtensionTools(web, native, null).tools().map { it.name })
         assertThrows(IllegalArgumentException::class.java) { StudioExtensionSettings(mcpEndpoint = "http://mcp.example.test") }
         assertThrows(IllegalArgumentException::class.java) { StudioExtensionSettings(mcpEndpoint = "https://alice:password@example.test/mcp") }
     }
