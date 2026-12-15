@@ -30,6 +30,7 @@ internal class ProjectRecoveryFixture private constructor(
     val reports = CopyOnWriteArrayList<String>()
     val editCalls = AtomicInteger()
     val buildCalls = AtomicInteger()
+    val testCalls = AtomicInteger()
     val artifact = AtomicReference<File?>()
     private val artifacts = CopyOnWriteArrayList<File>()
     private val project = ProjectRecoveryTools.open(app, uri, { reports.add(it) }, { output ->
@@ -45,6 +46,11 @@ internal class ProjectRecoveryFixture private constructor(
         override suspend fun buildApk(): String {
             buildCalls.incrementAndGet()
             return project.buildApk()
+        }
+
+        override suspend fun testProject(): String {
+            testCalls.incrementAndGet()
+            return project.testProject()
         }
     }
 

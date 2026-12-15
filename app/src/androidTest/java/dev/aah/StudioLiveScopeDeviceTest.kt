@@ -105,6 +105,7 @@ class StudioLiveScopeDeviceTest {
                     assertEquals(1, project.editCalls.get())
                     assertTrue(RECOVERY_AFTER in project.tools.readFile(RECOVERY_COUNTER_PATH))
                     assertEquals(1, testCalls.get())
+                    assertEquals(1, project.testCalls.get())
                     assertEquals(0, project.buildCalls.get())
                     assertEquals(0, blockedInstaller.get())
                     assertNull(project.artifact.get())
