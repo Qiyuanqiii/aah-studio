@@ -1,0 +1,14 @@
+Universal Code workbench theme adaptation for AAH Studio
+
+Upstream: CWNU-Open-Source-Community / Universal-Code
+https://github.com/CWNU-Open-Source-Community/Universal-Code/tree/95b9e31bbc003a183c135bc708d63c10219ed205
+License: Apache License, Version 2.0 (see universal-code-LICENSE.txt).
+
+Adapted in December 2026: the upstream workbench color roles, glass depth
+formulas and static backdrop, and sketchbook surface rules in
+web/src/styles.css, web/src/lib/appearance.ts, web/src/v2/styles.css,
+web/src/v2/mist.css, web/src/v2/sketchbook.css and
+web/src/v2/components/sketchbook-surfaces.css have been translated to
+Kotlin and native Jetpack Compose drawing, Android layout and accessibility
+behavior. The original AAH Studio theme remains available as Native.
+No web runtime, upstream brand marks, or upstream fonts are included.

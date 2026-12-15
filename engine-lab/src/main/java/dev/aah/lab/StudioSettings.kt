@@ -26,7 +26,7 @@ import androidx.compose.ui.unit.dp
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private enum class SettingsPage(val title: String) {
-    ROOT("设置"), MODEL("模型与连接"), APPROVALS("工具审批"),
+    ROOT("设置"), MODEL("模型与连接"), APPROVALS("工具审批"), THEME("主题"),
 }
 
 @Composable
@@ -77,6 +77,10 @@ internal fun StudioSettings(
                         .verticalScroll(if (root) rootScroll else rememberScrollState()).padding(vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) form@{
+                    if (shown == SettingsPage.THEME) {
+                        StudioThemePicker()
+                        return@form
+                    }
                     if (shown == SettingsPage.APPROVALS) {
                         StudioApprovalSettings(approvalMode, editable,
                             onSave = { saveApproval(it); goBack() }, onClose = goBack)
@@ -127,12 +131,12 @@ internal fun StudioSettings(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done))
                     }
                     if (error.isNotBlank()) ToolNotice(error, error = true)
-                    if (editable) Button(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = fieldShape, onClick = {
+                    if (editable) StudioButton(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = fieldShape, onClick = {
                         val secret = key.trim().ifBlank { saved?.key.orEmpty() }
                         if (secret.isEmpty()) {
                             missingKey = true
                             keyFocus.requestFocus()
-                            return@Button
+                            return@StudioButton
                         }
                         try {
                             val tokens = outputTokens.trim().takeIf(String::isNotEmpty)?.let {
@@ -156,6 +160,8 @@ internal fun StudioSettings(
                         Column {
                             ToolRow("工具审批", StudioSymbol.Shield, { page = SettingsPage.APPROVALS }, approvalMode.studioTitle)
                             ToolRow("联网与 MCP", StudioSymbol.Link, openExtensions)
+                            ToolRow(SettingsPage.THEME.title, StudioSymbol.Palette,
+                                { page = SettingsPage.THEME }, LocalStudioVisuals.current.mode.label)
                             ToolRow("无障碍设置", StudioSymbol.Device, openAccessibility)
                             ToolRow("字体许可", StudioSymbol.Palette, { showLicense = true }, "OPPO Sans 4.0")
                         }

@@ -130,6 +130,7 @@ open class CodingActivity : ComponentActivity() {
         val hasInterruptedTask = savedTask?.status == StudioTaskStatus.RUNNING
         setContent {
             StudioTheme {
+                StudioSystemBars(window)
                 val wide = LocalConfiguration.current.screenWidthDp >= 600
                 var deskTab by rememberSaveable { mutableStateOf(DeskTab.SESSION) }
                 val page = if (deskTab == DeskTab.SESSION) StudioPage.SESSION else StudioPage.PROJECTS

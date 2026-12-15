@@ -11,12 +11,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
@@ -27,84 +26,6 @@ import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-
-private val LightAccent = Color(0xFF604CE3)
-
-private val StudioLight = lightColorScheme(
-    primary = LightAccent,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFEFECFF),
-    onPrimaryContainer = Color(0xFF4935B3),
-    secondary = Color(0xFF526070),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFF1F1F7),
-    onSecondaryContainer = Color(0xFF29313C),
-    tertiary = Color(0xFF666673),
-    onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFE5E8EC),
-    onTertiaryContainer = Color(0xFF29313C),
-    error = Color(0xFFAB303A),
-    onError = Color.White,
-    errorContainer = Color(0xFFFDE6E8),
-    onErrorContainer = Color(0xFF781E28),
-    background = Color(0xFFFAFAFC),
-    onBackground = Color(0xFF202027),
-    surface = Color.White,
-    onSurface = Color(0xFF202027),
-    surfaceVariant = Color(0xFFE7EAEE),
-    onSurfaceVariant = Color(0xFF666673),
-    surfaceTint = Color.Transparent,
-    surfaceDim = Color(0xFFE4E7E9),
-    surfaceBright = Color.White,
-    surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFF8F8FB),
-    surfaceContainer = Color(0xFFF1F1F7),
-    surfaceContainerHigh = Color(0xFFE5E8EC),
-    surfaceContainerHighest = Color(0xFFDDE1E6),
-    outline = Color(0xFF71717F),
-    outlineVariant = Color(0xFFEAEAF0),
-    inverseSurface = Color(0xFF292E36),
-    inverseOnSurface = Color(0xFFF8F8FB),
-    inversePrimary = Color(0xFFD2C9FF),
-)
-
-private val StudioDark = darkColorScheme(
-    primary = Color(0xFFCAC0FF),
-    onPrimary = Color(0xFF2C216F),
-    primaryContainer = Color(0xFF433591),
-    onPrimaryContainer = Color(0xFFEEE8FF),
-    secondary = Color(0xFFBEC8D7),
-    onSecondary = Color(0xFF29313C),
-    secondaryContainer = Color(0xFF2D3239),
-    onSecondaryContainer = Color(0xFFE3E8EE),
-    tertiary = Color(0xFFBFC5CE),
-    onTertiary = Color(0xFF29313C),
-    tertiaryContainer = Color(0xFF2E3238),
-    onTertiaryContainer = Color(0xFFE3E8EE),
-    error = Color(0xFFFFB1B6),
-    onError = Color(0xFF5B1120),
-    errorContainer = Color(0xFF7B2330),
-    onErrorContainer = Color(0xFFFFE3E5),
-    background = Color(0xFF17191B),
-    onBackground = Color(0xFFEDEFF2),
-    surface = Color(0xFF1D1F22),
-    onSurface = Color(0xFFEDEFF2),
-    surfaceVariant = Color(0xFF2F3339),
-    onSurfaceVariant = Color(0xFFBFC5CE),
-    surfaceTint = Color.Transparent,
-    surfaceDim = Color(0xFF17191B),
-    surfaceBright = Color(0xFF393D43),
-    surfaceContainerLowest = Color(0xFF131517),
-    surfaceContainerLow = Color(0xFF222428),
-    surfaceContainer = Color(0xFF282B30),
-    surfaceContainerHigh = Color(0xFF2E3238),
-    surfaceContainerHighest = Color(0xFF363B43),
-    outline = Color(0xFF9099A6),
-    outlineVariant = Color(0xFF3A3F47),
-    inverseSurface = Color(0xFFE5E8EC),
-    inverseOnSurface = Color(0xFF292E36),
-    inversePrimary = LightAccent,
-)
 
 @OptIn(ExperimentalTextApi::class)
 private val StudioFont = FontFamily(
@@ -157,14 +78,56 @@ private val StudioShapes = Shapes(
     extraLarge = RoundedCornerShape(26.dp),
 )
 
+// Adapted from web/src/v2/sketchbook.css: retain the reading and editing font;
+// only the headings and brand use the available serif fallback.
+private val SketchTypography = StudioTypography.copy(
+    headlineLarge = StudioTypography.headlineLarge.copy(fontFamily = FontFamily.Serif),
+    headlineMedium = StudioTypography.headlineMedium.copy(fontFamily = FontFamily.Serif),
+    headlineSmall = StudioTypography.headlineSmall.copy(fontFamily = FontFamily.Serif),
+    titleLarge = StudioTypography.titleLarge.copy(fontFamily = FontFamily.Serif),
+    titleMedium = StudioTypography.titleMedium.copy(fontFamily = FontFamily.Serif),
+)
+
+private val WorkbenchShapes = Shapes(
+    extraSmall = RoundedCornerShape(6.dp),
+    small = RoundedCornerShape(8.dp),
+    medium = RoundedCornerShape(10.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(20.dp),
+)
+
+private val SketchShapes = WorkbenchShapes.copy(
+    medium = RoundedCornerShape(8.dp),
+    large = RoundedCornerShape(8.dp, 10.dp, 7.dp, 11.dp),
+    extraLarge = RoundedCornerShape(8.dp),
+)
+
+internal val LocalStudioVisuals = staticCompositionLocalOf { studioVisuals(StudioThemeMode.NATIVE, false) }
+internal val LocalStudioThemeSelect = staticCompositionLocalOf<(StudioThemeMode) -> Unit> {
+    error("Theme selection requires StudioTheme")
+}
+
 @Composable
 internal fun StudioTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = if (isSystemInDarkTheme()) StudioDark else StudioLight,
-        typography = StudioTypography,
-        shapes = StudioShapes,
-        content = content,
-    )
+    val context = LocalContext.current.applicationContext
+    val mode = rememberStudioThemeMode(context)
+    val systemDark = isSystemInDarkTheme()
+    val highContrast = studioHighContrast(context)
+    val visual = remember(mode, systemDark, highContrast) { studioVisuals(mode, systemDark, highContrast) }
+    val select = remember(context) { { chosen: StudioThemeMode -> saveStudioTheme(context, chosen) } }
+    val sketch = mode == StudioThemeMode.SKETCHBOOK && !highContrast
+    CompositionLocalProvider(LocalStudioVisuals provides visual, LocalStudioThemeSelect provides select) {
+        MaterialTheme(
+            colorScheme = visual.colors,
+            typography = if (sketch) SketchTypography else StudioTypography,
+            shapes = when {
+                mode == StudioThemeMode.NATIVE -> StudioShapes
+                sketch -> SketchShapes
+                else -> WorkbenchShapes
+            },
+            content = content,
+        )
+    }
 }
 
 @Composable

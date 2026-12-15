@@ -219,7 +219,7 @@ internal fun DeskBuild(
             )
         }
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, alignment)) {
-            Button(
+            StudioButton(
                 onClick = build, enabled = enabled, shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.widthIn(min = if (empty) 172.dp else 128.dp).heightIn(min = 48.dp),
             ) {

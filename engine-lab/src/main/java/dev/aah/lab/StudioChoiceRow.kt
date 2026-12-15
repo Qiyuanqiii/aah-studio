@@ -23,24 +23,26 @@ private fun Modifier.studioChoiceSurface(
     selected: Boolean, enabled: Boolean, warning: Boolean = false, compact: Boolean = false,
 ): Modifier {
     val colors = MaterialTheme.colorScheme
-    val shape = MaterialTheme.shapes.medium
+    val visual = LocalStudioVisuals.current
+    val shape = studioSelectionShape()
     val background by animateColorAsState(
         when {
             !selected -> Color.Transparent
             warning -> colors.errorContainer
             !enabled -> colors.onSurface.copy(alpha = .10f)
-            else -> colors.primaryContainer
+            else -> visual.selection
         },
         label = "Choice background",
     )
     return then(if (compact) Modifier else Modifier.fillMaxWidth())
         .sizeIn(minWidth = 48.dp, minHeight = 48.dp).background(background, shape)
+        .studioSelectionEdge(selected && enabled && !warning, shape)
 }
 
 @Composable
 internal fun Modifier.studioToggleRow(value: Boolean, enabled: Boolean, role: Role, onValueChange: (Boolean) -> Unit): Modifier {
     val interactions = remember { MutableInteractionSource() }
-    val shape = MaterialTheme.shapes.medium
+    val shape = studioSelectionShape()
     return studioChoiceSurface(value, enabled).clip(shape).studioFocusRing(interactions, shape, enabled)
         .toggleable(value, interactionSource = interactions, indication = ripple(),
             enabled = enabled, role = role, onValueChange = onValueChange)
@@ -62,13 +64,13 @@ internal fun StudioChoiceRow(
     val ink by animateColorAsState(when {
         warning -> colors.error
         !enabled -> colors.onSurfaceVariant
-        selected -> colors.onPrimaryContainer
+        selected -> LocalStudioVisuals.current.onSelection
         compact -> colors.onSurfaceVariant
         else -> colors.onSurface
     }, label = "Choice text")
     Row(
         Modifier.studioChoiceSurface(selected, enabled, warning, compact)
-            .studioControl(MaterialTheme.shapes.medium, selected, enabled, Role.RadioButton,
+            .studioControl(studioSelectionShape(), selected, enabled, Role.RadioButton,
                 pressedScale = if (compact) .96f else .985f, focusColor = accent, onClick = onSelect)
             .padding(horizontal = if (compact) 9.dp else 12.dp, vertical = if (compact) 6.dp else 10.dp),
         horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 12.dp),

@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
@@ -70,7 +71,8 @@ internal fun StudioDestinations(
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    Surface(color = MaterialTheme.colorScheme.background) {
+    Surface(modifier = Modifier.studioWindowBackground(), color = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground) {
         Column(Modifier.fillMaxSize().safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.fillMaxWidth().weight(1f)) { content() }
             if (showNavigation && !keyboardVisible) {
@@ -154,6 +156,7 @@ internal fun StudioShell(
 @Composable
 private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val visual = LocalStudioVisuals.current
     val shape = RoundedCornerShape(22.dp)
     val position by animateFloatAsState(page.ordinal.toFloat(),
         spring(dampingRatio = 1f, stiffness = 540f), label = "navigation indicator")
@@ -161,7 +164,7 @@ private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
         modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth()
             .padding(start = 14.dp, end = 14.dp, top = 3.dp, bottom = 7.dp),
         shape = shape,
-        color = Color.Transparent,
+        color = visual.track,
     ) {
         Row(
             Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 5.dp, vertical = 4.dp)
@@ -170,8 +173,13 @@ private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
                     val center = slot * (position + .5f)
                     val x = if (layoutDirection == LayoutDirection.Rtl) size.width - center else center
                     val pill = minOf(52.dp.toPx(), slot)
-                    drawRoundRect(colors.primaryContainer, Offset(x - pill / 2, 4.dp.toPx()),
-                        Size(pill, 27.dp.toPx()), CornerRadius(14.dp.toPx()))
+                    val topLeft = Offset(x - pill / 2, 4.dp.toPx())
+                    val indicator = Size(pill, 27.dp.toPx())
+                    val radius = CornerRadius(14.dp.toPx())
+                    drawRoundRect(visual.segment, topLeft, indicator, radius)
+                    if (visual.segmentBorder.alpha > 0f) {
+                        drawRoundRect(visual.segmentBorder, topLeft, indicator, radius, style = Stroke(1.dp.toPx()))
+                    }
                 },
             verticalAlignment = Alignment.Top,
         ) {
@@ -180,7 +188,7 @@ private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
                 val iconScale by animateFloatAsState(if (active) 1.06f else 1f,
                     spring(dampingRatio = .88f, stiffness = 850f), label = "selected destination")
                 val tint by animateColorAsState(
-                    if (active) colors.onPrimaryContainer else colors.onSurfaceVariant,
+                    if (active) visual.onSegment else colors.onSurfaceVariant,
                     tween(160), label = "destination ink",
                 )
                 Column(
@@ -202,7 +210,13 @@ private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
                         }, tint)
                     }
                     Spacer(Modifier.height(1.dp))
-                    Text(destination.title, style = MaterialTheme.typography.labelMedium, color = tint,
+                    // The label is below the pill. A pale mist indicator needs dark ink only inside it.
+                    Text(destination.title, style = MaterialTheme.typography.labelMedium,
+                        color = when {
+                            visual.mode != StudioThemeMode.MIST -> tint
+                            active -> visual.onSelection
+                            else -> colors.onSurfaceVariant
+                        },
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         textAlign = TextAlign.Center)
                 }
@@ -219,12 +233,13 @@ internal fun PhoneProjectCard(
     enabled: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(23.dp)
+    val visual = LocalStudioVisuals.current
+    val shape = if (visual.mode == StudioThemeMode.NATIVE) RoundedCornerShape(23.dp) else MaterialTheme.shapes.large
     Box(
         Modifier.widthIn(max = 476.dp).fillMaxWidth()
             .studioControl(shape, enabled = enabled, pressedScale = .982f, onClick = onClick)
             .alpha(if (enabled) 1f else .62f)
-            .background(colors.surface, shape).border(1.dp, colors.outlineVariant, shape),
+            .background(visual.panel, shape).border(1.dp, colors.outlineVariant, shape),
     ) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 92.dp).padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
@@ -308,19 +323,37 @@ internal fun StudioIconButton(
     onClick: () -> Unit,
     enabled: Boolean = true,
     modifier: Modifier = Modifier,
+    rim: Color = Color.Transparent,
 ) {
     val colors = MaterialTheme.colorScheme
-    val ink by animateColorAsState(if (enabled) tint else colors.onSurface.copy(alpha = .38f),
-        tween(145), label = "icon tint")
-    val surface by animateColorAsState(if (enabled || fill == Color.Transparent) fill else colors.onSurface.copy(alpha = .12f),
-        tween(155), label = "icon surface")
+    val visual = LocalStudioVisuals.current
+    // Adapt UC v2/styles.css .v2-send-button:disabled and the sketchbook ink override.
+    // Keep native / high-contrast behavior and disabled input semantics unchanged.
+    val mutedSend = !enabled && symbol == StudioSymbol.Send &&
+        visual.mode != StudioThemeMode.NATIVE && !visual.highContrast
+    val ink by animateColorAsState(when {
+        enabled -> tint
+        mutedSend -> visual.composerMuted
+        else -> colors.onSurface.copy(alpha = .38f)
+    }, tween(145), label = "icon tint")
+    val surface by animateColorAsState(when {
+        mutedSend -> visual.disabledSendBackground
+        enabled || fill == Color.Transparent -> fill
+        else -> colors.onSurface.copy(alpha = .12f)
+    }, tween(155), label = "icon surface")
+    val edge = when {
+        mutedSend && visual.mode == StudioThemeMode.SKETCHBOOK ->
+            Modifier.border(1.5.dp, visual.composerMuted, CircleShape)
+        enabled && rim.alpha > 0f -> Modifier.border(1.dp, rim, CircleShape)
+        else -> Modifier
+    }
     Box(
         modifier.size(48.dp).semantics { contentDescription = label }
             .studioControl(CircleShape, enabled = enabled, pressedScale = .91f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            Modifier.size(40.dp).background(surface, CircleShape),
+            Modifier.size(40.dp).background(surface, CircleShape).then(edge),
             contentAlignment = Alignment.Center,
         ) {
             AnimatedContent(symbol, transitionSpec = {

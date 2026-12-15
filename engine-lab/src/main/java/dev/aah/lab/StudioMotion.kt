@@ -25,6 +25,7 @@ import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -32,7 +33,10 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.key
@@ -56,6 +60,29 @@ import kotlin.math.roundToInt
 
 internal val StudioEase = CubicBezierEasing(.2f, 0f, 0f, 1f)
 internal val LocalStudioActive = compositionLocalOf { true }
+
+@Composable
+internal fun studioSelectionShape(): Shape {
+    val visual = LocalStudioVisuals.current
+    return if (visual.mode == StudioThemeMode.SKETCHBOOK && !visual.highContrast)
+        RoundedCornerShape(2.dp, 9.dp, 7.dp, 3.dp)
+    else MaterialTheme.shapes.medium
+}
+
+/** UC v2 uses an inset edge, never a layout-changing border. Mirror the ink rail in RTL. */
+@Composable
+internal fun Modifier.studioSelectionEdge(selected: Boolean, shape: Shape): Modifier {
+    val visual = LocalStudioVisuals.current
+    if (!selected || visual.mode == StudioThemeMode.NATIVE) return this
+    if (visual.mode != StudioThemeMode.SKETCHBOOK || visual.highContrast)
+        return border(1.dp, visual.selectionBorder, shape)
+    return clip(shape).drawWithContent {
+        drawContent()
+        val width = 3.dp.toPx()
+        val x = if (layoutDirection == LayoutDirection.Rtl) size.width - width else 0f
+        drawRect(visual.selectionBorder, Offset(x, 0f), Size(width, size.height))
+    }
+}
 
 @Composable
 internal fun Modifier.studioFocusRing(
@@ -213,17 +240,40 @@ internal fun StudioChoices(
         return
     }
     val colors = MaterialTheme.colorScheme
-    val fill = if (enabled) colors.primaryContainer else colors.onSurface.copy(alpha = .12f)
-    val shape = RoundedCornerShape(15.dp)
-    StudioSelectionStrip(labels.size, selected, modifier, spacing = 4.dp, indicator = { rect ->
+    val visual = LocalStudioVisuals.current
+    val native = visual.mode == StudioThemeMode.NATIVE
+    val fill = if (enabled) visual.segment else colors.onSurface.copy(alpha = .12f)
+    val shape = when (visual.mode) {
+        StudioThemeMode.NATIVE -> RoundedCornerShape(15.dp)
+        StudioThemeMode.SKETCHBOOK -> if (visual.highContrast) RoundedCornerShape(8.dp)
+            else RoundedCornerShape(7.dp, 5.dp, 8.dp, 5.dp)
+        else -> RoundedCornerShape(8.dp)
+    }
+    val track = if (native) modifier else modifier.drawBehind {
+        val y = 2.dp.toPx()
+        drawRoundRect(visual.track, Offset(0f, y), Size(size.width, (size.height - 2 * y).coerceAtLeast(0f)),
+            CornerRadius(10.dp.toPx()))
+    }
+    StudioSelectionStrip(labels.size, selected, track, spacing = 4.dp, indicator = { rect ->
         val inset = 5.dp.toPx()
-        drawRoundRect(fill, Offset(rect.left, rect.top + inset),
-            Size(rect.width, (rect.height - 2 * inset).coerceAtLeast(0f)), CornerRadius(15.dp.toPx()))
+        if (native) {
+            drawRoundRect(fill, Offset(rect.left, rect.top + inset),
+                Size(rect.width, (rect.height - 2 * inset).coerceAtLeast(0f)), CornerRadius(15.dp.toPx()))
+            return@StudioSelectionStrip
+        }
+        val line = if (enabled) 1.dp.toPx() else 0f
+        val size = Size((rect.width - line).coerceAtLeast(0f), (rect.height - 2 * inset - line).coerceAtLeast(0f))
+        val outline = shape.createOutline(size, layoutDirection, this)
+        translate(rect.left + line / 2, rect.top + inset + line / 2) {
+            drawOutline(outline, fill)
+            if (line > 0f) drawOutline(outline, visual.segmentBorder, style = Stroke(line))
+        }
     }) { i, placement ->
         val active = selected == i
         val ink by animateColorAsState(when {
             !enabled -> colors.onSurface.copy(alpha = .38f)
-            active -> colors.onPrimaryContainer
+            active -> visual.onSegment
+            visual.mode == StudioThemeMode.MIST -> colors.onSurface
             else -> colors.onSurfaceVariant
         }, tween(150), label = "option ink")
         Box(placement.studioControl(shape, active, enabled, role) { choose(i) }
@@ -242,7 +292,9 @@ internal fun <T : Any> StudioListDetail(wide: Boolean, listWidth: Dp, selected: 
         StudioSwitch(selected, label, Modifier.weight(1f).fillMaxHeight(), layered = !wide,
             keyOf = { it?.let(keyOf) }, order = { if (it == null) 0 else 1 }) { entry ->
             if (entry != null) {
-                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) { detail(entry) }
+                val visual = LocalStudioVisuals.current
+                val fill = if (wide && visual.mode == StudioThemeMode.MIST) visual.readingPanel else visual.colors.surface
+                Box(Modifier.fillMaxSize().background(fill)) { detail(entry) }
             } else if (!wide) list()
         }
     }

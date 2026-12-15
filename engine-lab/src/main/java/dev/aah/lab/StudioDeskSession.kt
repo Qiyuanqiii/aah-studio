@@ -4,6 +4,7 @@ import android.text.format.Formatter
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -24,6 +25,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -81,12 +83,20 @@ internal fun StudioSession(
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val compact = maxHeight < 400.dp
         val short = maxHeight < 208.dp
+        val visual = LocalStudioVisuals.current
+        // A narrow desk tab clips at the edge of its content. Reserve just the outer ink
+        // strokes; the phone already has gutters and the compact toolbar keeps its width.
+        val gutter = when {
+            !wide -> if (short) 8.dp else 16.dp
+            !short && visual.mode == StudioThemeMode.SKETCHBOOK && !visual.highContrast -> 6.dp
+            else -> 0.dp
+        }
         val split = wide && maxWidth >= 750.dp && maxHeight >= 310.dp
         val preview = if (split && !closed && !running) {
             selected?.takeIf { it in files.paths } ?: files.featured
         } else null
         Row(Modifier.widthIn(max = if (preview != null) 1340.dp else if (wide) 740.dp else 536.dp)
-            .fillMaxSize().padding(horizontal = if (wide) 0.dp else if (short) 8.dp else 16.dp),
+            .fillMaxSize().padding(horizontal = gutter),
             horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 Column(
@@ -121,7 +131,7 @@ internal fun StudioSession(
                 }
                 if (!short) StudioUsageStrip(record)
                 StudioComposer(task, changeTask, mode, controlsEnabled, running, resources, tools, attachments,
-                    onRun, onCancel, model, engine, onSettings, short, inputFocus,
+                    onRun, onCancel, model, engine, onSettings, short, blank, inputFocus,
                     Modifier.padding(top = if (short) 0.dp else 6.dp,
                         bottom = if (short) 2.dp else if (wide) 16.dp else 6.dp))
             }
@@ -168,7 +178,8 @@ private fun StudioTaskResult(title: String, output: String, reply: String, runni
             StudioTaskStatus.CANCELLED -> "任务已取消"
             StudioTaskStatus.FAILED -> "任务失败"
             else -> "任务已中断"
-        }, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+        }, Modifier.background(LocalStudioVisuals.current.readingPanel, MaterialTheme.shapes.small),
+            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
     }
     if (trace.isNotBlank() || running) {
         key(title, record?.changeId) { StudioExecutionRecord(trace, running, record) }
@@ -254,7 +265,9 @@ private fun StudioExecutionRecord(trace: String, running: Boolean, record: Studi
     val action = if (trace.isBlank()) Modifier else Modifier.studioControl(
         MaterialTheme.shapes.medium, pressedScale = .985f, onClickLabel = "查看执行日志",
     ) { reading = true }
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(action).padding(horizontal = 6.dp, vertical = 8.dp),
+    val backing = if (failed) LocalStudioVisuals.current.readingPanel else Color.Transparent
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).background(backing, MaterialTheme.shapes.medium)
+        .then(action).padding(horizontal = 6.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         StudioMark(if (failed) StudioSymbol.Warning else if (phase == RunPhase.DONE) StudioSymbol.Check
             else StudioSymbol.Terminal, Modifier.size(18.dp), if (failed) colors.error else colors.primary)
@@ -295,15 +308,17 @@ private fun StudioComposer(
     engine: AgentEngineKind,
     onSettings: () -> Unit,
     short: Boolean,
+    blank: Boolean,
     inputFocus: FocusRequester,
     modifier: Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val visual = LocalStudioVisuals.current
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val canSend = controlsEnabled && !running && task.isNotBlank()
     var focused by remember { mutableStateOf(false) }
-    val stroke by animateColorAsState(if (focused) colors.primary else colors.outlineVariant,
+    val stroke by animateColorAsState(if (focused) visual.composerFocus else visual.composerBorder,
         tween(150), label = "composer outline")
     val send = {
         if (canSend) {
@@ -321,17 +336,28 @@ private fun StudioComposer(
         }
         StudioIconButton(
             if (running) StudioSymbol.Stop else StudioSymbol.Send, action,
-            when { running -> colors.error; canSend -> colors.onPrimary; else -> colors.onSurfaceVariant },
-            when { running -> colors.errorContainer; canSend -> colors.primary; else -> colors.surfaceContainer },
+            when { running -> colors.error; canSend -> visual.onAction; else -> visual.composerMuted },
+            when { running -> colors.errorContainer; canSend -> visual.action; else -> colors.surfaceContainer },
             onClick = if (running) onCancel else send, enabled = running || canSend,
+            rim = if (canSend) visual.actionBorder else Color.Transparent,
         )
     }
+    val shape = when (visual.mode) {
+        StudioThemeMode.MIST -> RoundedCornerShape(18.dp)
+        StudioThemeMode.SKETCHBOOK -> MaterialTheme.shapes.large
+        else -> RoundedCornerShape(24.dp)
+    }
     Surface(
-        modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        color = colors.surface,
-        border = BorderStroke(1.dp, stroke),
-        shadowElevation = if (focused) 3.dp else 1.dp,
+        modifier.fillMaxWidth().studioInkFrame(shape, hatched = blank && !short),
+        shape = shape,
+        color = visual.composer,
+        contentColor = colors.onSurface,
+        border = BorderStroke(if (focused && visual.mode == StudioThemeMode.SKETCHBOOK) 2.dp else 1.dp, stroke),
+        shadowElevation = when {
+            visual.mode == StudioThemeMode.SKETCHBOOK || visual.mode == StudioThemeMode.MIST -> 0.dp
+            focused -> 3.dp
+            else -> 1.dp
+        },
     ) {
         BoxWithConstraints(Modifier.padding(horizontal = 6.dp, vertical = if (short) 2.dp else 5.dp)) {
             val inline = if (short) compactAttachmentWidth(maxWidth, maxHeight, tools.isNotEmpty()) else null
@@ -362,7 +388,7 @@ private fun StudioComposer(
                                             TaskMode.NEW_PROJECT -> "描述你想做的 Android 应用"
                                             TaskMode.PROJECT -> "描述要修改的功能"
                                             else -> "输入开发需求"
-                                        }, style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant,
+                                        }, style = MaterialTheme.typography.bodyLarge, color = visual.composerMuted,
                                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     input()
@@ -377,7 +403,8 @@ private fun StudioComposer(
                     val anchor = if (short) Alignment.Center else Alignment.BottomCenter
                     Row(Modifier.fillMaxWidth().align(anchor), verticalAlignment = Alignment.CenterVertically) {
                         StudioActionMenu(resources, controlsEnabled) { state, open ->
-                            StudioIconButton(StudioSymbol.Plus, "添加附件", onClick = open, enabled = controlsEnabled, modifier = state)
+                            StudioIconButton(StudioSymbol.Plus, "添加附件", tint = visual.composerMuted,
+                                onClick = open, enabled = controlsEnabled, modifier = state)
                         }
                         if (short) Spacer(Modifier.weight(1f)) else Box(Modifier.weight(1f)) {
                             val label = when {
@@ -398,7 +425,7 @@ private fun StudioComposer(
                                 val tint = when {
                                     !controlsEnabled -> colors.onSurface.copy(alpha = .38f)
                                     model == null -> colors.primary
-                                    else -> colors.onSurfaceVariant
+                                    else -> visual.composerMuted
                                 }
                                 if (model == null) StudioMark(StudioSymbol.Key, Modifier.size(17.dp), tint)
                                 Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, color = tint,
@@ -410,12 +437,13 @@ private fun StudioComposer(
                                 Row(state.heightIn(min = 48.dp)
                                     .studioControl(MaterialTheme.shapes.medium, enabled = controlsEnabled, onClick = open)
                                     .padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    val tint = if (controlsEnabled) colors.onSurfaceVariant else colors.onSurface.copy(alpha = .38f)
+                                    val tint = if (controlsEnabled) visual.composerMuted else colors.onSurface.copy(alpha = .38f)
                                     StudioMark(StudioSymbol.Terminal, Modifier.size(18.dp), tint)
                                     Spacer(Modifier.width(6.dp))
                                     Text("工具", color = tint, style = MaterialTheme.typography.labelLarge)
                                 }
-                            } else StudioIconButton(StudioSymbol.Terminal, "工具", enabled = controlsEnabled, onClick = open, modifier = state)
+                            } else StudioIconButton(StudioSymbol.Terminal, "工具", tint = visual.composerMuted,
+                                enabled = controlsEnabled, onClick = open, modifier = state)
                         }
                         sendButton()
                     }
@@ -435,7 +463,8 @@ internal fun StudioArtifactCard(project: ProjectSession, onClick: () -> Unit, cu
         onClick = onClick, enabled = enabled, interactionSource = interactions,
         modifier = Modifier.fillMaxWidth().studioFocusRing(interactions, shape, enabled).alpha(if (enabled) 1f else .62f)
             .semantics { contentDescription = "查看构建产物"; role = Role.Button },
-        color = colors.surface,
+        color = LocalStudioVisuals.current.panel,
+        contentColor = colors.onSurface,
         shape = shape,
         border = BorderStroke(1.dp, colors.outlineVariant),
     ) {

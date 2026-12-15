@@ -10,13 +10,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,7 +33,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
 
 @Composable
 internal fun ToolDialogFrame(
@@ -63,25 +60,18 @@ internal fun ToolDialogFrame(
             val colors = MaterialTheme.colorScheme
             val view = LocalView.current
             val window = (view.parent as? DialogWindowProvider)?.window
-            val darkSystemIcons = !floating && !isSystemInDarkTheme()
-            SideEffect {
-                if (window != null) {
-                    WindowCompat.getInsetsController(window, view).apply {
-                        isAppearanceLightStatusBars = darkSystemIcons
-                        isAppearanceLightNavigationBars = darkSystemIcons
-                    }
-                }
-            }
+            StudioSystemBars(window, floating)
             Box(
                 Modifier.fillMaxSize().then(if (floating) Modifier else Modifier.background(colors.surface))
                     .safeDrawingPadding().then(if (floating) Modifier.padding(
                         horizontal = 24.dp, vertical = if (short) 6.dp else 24.dp) else Modifier),
                 contentAlignment = Alignment.Center,
             ) {
+                val dialogShape = if (floating) MaterialTheme.shapes.extraLarge else RectangleShape
                 Surface(
                     Modifier.then(if (floating) Modifier.sizeIn(maxWidth = 840.dp, maxHeight = 820.dp) else Modifier)
-                        .fillMaxSize(),
-                    shape = if (floating) MaterialTheme.shapes.extraLarge else RectangleShape,
+                        .fillMaxSize().then(if (floating) Modifier.studioInkFrame(dialogShape) else Modifier),
+                    shape = dialogShape,
                     color = colors.surface,
                     border = if (floating) BorderStroke(1.dp, colors.outlineVariant) else null,
                 ) {
@@ -136,18 +126,19 @@ internal fun ToolRow(
     selected: Boolean? = null,
 ) {
     val colors = MaterialTheme.colorScheme
-    val shape = MaterialTheme.shapes.medium
+    val shape = if (selected == null) MaterialTheme.shapes.medium else studioSelectionShape()
+    val visual = LocalStudioVisuals.current
     val interactions = remember { MutableInteractionSource() }
     val background = if (selected == null) Color.Transparent else {
         animateColorAsState(
-            if (selected) colors.primaryContainer else Color.Transparent,
+            if (selected) visual.selection else Color.Transparent,
             tween(155),
             label = "tool row selection",
         ).value
     }
     val muted = when {
         !enabled -> colors.onSurface.copy(alpha = .68f)
-        selected == true -> colors.onPrimaryContainer.copy(alpha = .86f)
+        selected == true -> visual.onSelection.copy(alpha = .86f)
         else -> colors.onSurfaceVariant
     }
     val action = when {
@@ -163,12 +154,13 @@ internal fun ToolRow(
         color = background,
         contentColor = when {
             !enabled -> muted
-            selected == true -> colors.onPrimaryContainer
+            selected == true -> visual.onSelection
             else -> colors.onSurface
         },
     ) {
         Row(
-            Modifier.studioFocusRing(interactions, shape, enabled && onClick != null)
+            Modifier.studioSelectionEdge(selected == true, shape)
+                .studioFocusRing(interactions, shape, enabled && onClick != null)
                 .then(action).heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -187,7 +179,7 @@ internal fun ToolRow(
                 } else {
                     Crossfade(selected, mark, animationSpec = tween(155), label = "tool row mark") { checked ->
                         StudioMark(if (checked) StudioSymbol.Check else StudioSymbol.Chevron, Modifier.fillMaxSize(),
-                            if (checked && enabled) colors.onPrimaryContainer else muted)
+                            if (checked && enabled) visual.onSelection else muted)
                     }
                 }
             }

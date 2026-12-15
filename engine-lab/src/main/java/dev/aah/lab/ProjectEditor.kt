@@ -293,10 +293,10 @@ private fun ProjectEditor(
                 }
                 if (canEdit && !showingSvg) {
                     val saved = !creating && code == savedCode
-                    Button(
+                    StudioButton(
                         enabled = !busy && !saved && (!creating || path.isNotBlank() && !path.endsWith('/')),
                         onClick = ::save, shape = MaterialTheme.shapes.medium,
-                        colors = ButtonDefaults.buttonColors(disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant),
+                        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     ) {
                         Text(when {

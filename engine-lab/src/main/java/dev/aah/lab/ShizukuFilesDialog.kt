@@ -232,7 +232,7 @@ internal fun ShizukuFilesDialog(
                         ShizukuFilesStatus.READY -> ""
                     })
                     if (status == ShizukuFilesStatus.PERMISSION_REQUIRED || status == ShizukuFilesStatus.PERMISSION_DENIED) {
-                        Button(enabled = !busy, onClick = {
+                        StudioButton(enabled = !busy, onClick = {
                             error = ""
                             try {
                                 client.requestPermission()
@@ -265,11 +265,11 @@ internal fun ShizukuFilesDialog(
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (edit == FileEdit.CREATE) {
-                            Button(enabled = canRead && textError == null, onClick = { openText(create = true) }) {
+                            StudioButton(enabled = canRead && textError == null, onClick = { openText(create = true) }) {
                                 ToolButtonLabel(StudioSymbol.Plus, "新建并回读")
                             }
                         } else {
-                            Button(
+                            StudioButton(
                                 enabled = !busy && textError == null && result != null && result.text != text,
                                 onClick = { if (result != null) confirmation = TextReplacement(result, text) },
                             ) { ToolButtonLabel(StudioSymbol.Check, "写回文件") }
@@ -282,7 +282,7 @@ internal fun ShizukuFilesDialog(
                     if (verification != VerifiedText.READ) Text(verification.label,
                         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(enabled = !busy, onClick = { onUseDocument(result) }) {
+                        StudioButton(enabled = !busy, onClick = { onUseDocument(result) }) {
                             ToolButtonLabel(StudioSymbol.Plus, "添加到会话")
                         }
                         // A creation receipt cannot be used for replacement. Read the new file explicitly first.
@@ -377,7 +377,7 @@ internal fun ShizukuFilesDialog(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     fileField()
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(enabled = canRead, onClick = { openText(create = false) }) {
+                        StudioButton(enabled = canRead, onClick = { openText(create = false) }) {
                             ToolButtonLabel(StudioSymbol.File, "读取文本")
                         }
                         OutlinedButton(enabled = canRead, onClick = ::verifyDigest) { Text("校验 SHA-256") }
@@ -399,8 +399,12 @@ internal fun ShizukuFilesDialog(
             },
             dismissButton = { TextButton(onClick = { confirmation = null }) { Text("返回编辑") } },
             confirmButton = {
-                Button(enabled = ready && !busy, onClick = { replace(replacement) },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) {
+                val visual = LocalStudioVisuals.current
+                // This native confirmation inherits Material's default label color.
+                val danger = if (visual.mode == StudioThemeMode.NATIVE) {
+                    ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                } else ButtonDefaults.buttonColors(containerColor = visual.dangerAction, contentColor = visual.onDangerAction)
+                Button(enabled = ready && !busy, onClick = { replace(replacement) }, colors = danger) {
                     ToolButtonLabel(StudioSymbol.Check, "写回并校验")
                 }
             },

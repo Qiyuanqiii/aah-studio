@@ -2,6 +2,7 @@ package dev.aah.lab
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -73,7 +74,10 @@ internal fun StudioDeskFrame(
 ) {
     val colors = MaterialTheme.colorScheme
     val name = projectName?.takeIf { it.isNotBlank() }
-    Surface(Modifier.fillMaxSize(), color = colors.surface) {
+    // The mist backdrop already spans the entire window in StudioDestinations.
+    val mist = LocalStudioVisuals.current.mode == StudioThemeMode.MIST
+    Surface(Modifier.fillMaxSize(), color = if (mist) Color.Transparent else colors.surface,
+        contentColor = colors.onSurface) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val compact = maxHeight < 420.dp
             val showHeader = tab != DeskTab.SESSION || maxHeight >= 260.dp ||
@@ -166,14 +170,15 @@ private fun DeskSidebar(
     modifier: Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    Column(modifier.background(colors.surfaceContainerLow)
+    Column(modifier.background(LocalStudioVisuals.current.sidebar)
         .padding(horizontal = 12.dp, vertical = if (compact) 4.dp else 10.dp)) {
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
             Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 DeskBrandMark(30.dp)
-                Text("AAH Studio", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                Text("AAH Studio", Modifier.weight(1f).wrapContentWidth(Alignment.Start).studioInkTitle(),
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (dismiss != null) StudioIconButton(StudioSymbol.Close, "关闭导航", onClick = dismiss)
             }
@@ -239,14 +244,26 @@ internal fun DeskBrandMark(size: Dp, modifier: Modifier = Modifier) {
 @Composable
 private fun DeskNewTask(enabled: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(14.dp)
+    val visual = LocalStudioVisuals.current
+    // The workbench's new-conversation shortcut shares the current-thread treatment.
+    // Only native AAH and the ink notebook use a solid primary button here.
+    val solid = visual.mode == StudioThemeMode.NATIVE || visual.mode == StudioThemeMode.SKETCHBOOK
+    val ink = if (solid) visual.onAction else visual.onSelection
+    val rim = if (solid) visual.actionBorder else visual.selectionBorder
+    val shape = when (visual.mode) {
+        StudioThemeMode.NATIVE -> RoundedCornerShape(14.dp)
+        StudioThemeMode.SKETCHBOOK -> MaterialTheme.shapes.large
+        else -> studioSelectionShape()
+    }
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val background by animateColorAsState(
         when {
             !enabled -> colors.onSurface.copy(alpha = .12f)
-            pressed -> colors.onPrimaryContainer
-            else -> colors.primary
+            solid && pressed -> visual.actionPressed
+            solid -> visual.action
+            pressed -> colors.surfaceContainerHigh
+            else -> visual.selection
         },
         tween(120),
         label = "new task background",
@@ -255,9 +272,11 @@ private fun DeskNewTask(enabled: Boolean, onClick: () -> Unit) {
         onClick = onClick,
         enabled = enabled,
         interactionSource = interactionSource,
-        modifier = Modifier.fillMaxWidth().studioFocusRing(interactionSource, shape, enabled, colors.onPrimary),
+        modifier = Modifier.fillMaxWidth().then(if (enabled) Modifier.studioInkFrame(shape) else Modifier)
+            .studioFocusRing(interactionSource, shape, enabled, ink),
         color = background,
-        contentColor = if (enabled) colors.onPrimary else colors.onSurface.copy(alpha = .38f),
+        contentColor = if (enabled) ink else colors.onSurface.copy(alpha = .38f),
+        border = if (enabled && rim.alpha > 0f) BorderStroke(1.dp, rim) else null,
         shape = shape,
     ) {
         Row(
@@ -275,19 +294,22 @@ private fun DeskNewTask(enabled: Boolean, onClick: () -> Unit) {
 @Composable
 private fun DeskSessionItem(taskTitle: String, active: Boolean, onClick: () -> Unit, enabled: Boolean = true) {
     val colors = MaterialTheme.colorScheme
+    val visual = LocalStudioVisuals.current
+    val shape = studioSelectionShape()
     val tint by animateColorAsState(when {
         !enabled -> colors.onSurface.copy(alpha = .38f)
-        active -> colors.onPrimaryContainer
+        active -> visual.onSelection
         else -> colors.onSurfaceVariant
     }, tween(150), label = "session label")
     val highlight by animateColorAsState(when {
         !active -> Color.Transparent
         !enabled -> colors.onSurface.copy(alpha = .12f)
-        else -> colors.primaryContainer
+        else -> visual.selection
     }, tween(150), label = "session selection")
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).background(highlight, MaterialTheme.shapes.medium)
-            .studioControl(MaterialTheme.shapes.medium, selected = active, enabled = enabled,
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).background(highlight, shape)
+            .studioSelectionEdge(active && enabled, shape)
+            .studioControl(shape, selected = active, enabled = enabled,
                 role = Role.Tab, pressedScale = .98f, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(9.dp),
@@ -304,16 +326,19 @@ private fun DeskSidebarAction(
     symbol: StudioSymbol, title: String, onClick: () -> Unit, enabled: Boolean = true, active: Boolean? = null,
 ) {
     val colors = MaterialTheme.colorScheme
+    val visual = LocalStudioVisuals.current
+    val shape = studioSelectionShape()
     val tint by animateColorAsState(when {
         !enabled -> colors.onSurface.copy(alpha = .38f)
-        active == true -> colors.onPrimaryContainer
+        active == true -> visual.onSelection
         else -> colors.onSurface
     }, tween(150), label = "sidebar text")
-    val fill by animateColorAsState(if (active == true) colors.primaryContainer else Color.Transparent,
+    val fill by animateColorAsState(if (active == true) visual.selection else Color.Transparent,
         tween(150), label = "sidebar selection")
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).background(fill, MaterialTheme.shapes.medium)
-            .studioControl(MaterialTheme.shapes.medium, selected = active, enabled = enabled,
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).background(fill, shape)
+            .studioSelectionEdge(active == true, shape)
+            .studioControl(shape, selected = active, enabled = enabled,
                 role = if (active == null) Role.Button else Role.Tab, pressedScale = .98f, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),

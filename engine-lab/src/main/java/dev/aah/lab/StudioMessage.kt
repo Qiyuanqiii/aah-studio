@@ -1,10 +1,12 @@
 package dev.aah.lab
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -24,14 +26,21 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun StudioPrompt(text: String) {
-    val colors = MaterialTheme.colorScheme
+    val visual = LocalStudioVisuals.current
+    val shape = when (visual.mode) {
+        StudioThemeMode.NATIVE -> MaterialTheme.shapes.large
+        StudioThemeMode.SKETCHBOOK -> RoundedCornerShape(12.dp, 9.dp, 2.dp, 10.dp)
+        else -> RoundedCornerShape(18.dp)
+    }
     var reading by rememberSaveable(text) { mutableStateOf(false) }
     var clipped by remember(text) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Surface(
-            modifier = Modifier.padding(start = 26.dp).widthIn(max = 520.dp),
-            shape = MaterialTheme.shapes.large,
-            color = colors.primaryContainer, contentColor = colors.onPrimaryContainer,
+            modifier = Modifier.padding(start = 26.dp).widthIn(max = 520.dp).studioInkFrame(shape),
+            shape = shape,
+            color = visual.bubble,
+            contentColor = if (visual.mode == StudioThemeMode.NATIVE) visual.onSelection else visual.colors.onSurface,
+            border = if (visual.bubbleBorder.alpha > 0f) BorderStroke(1.dp, visual.bubbleBorder) else null,
         ) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 11.dp)) {
                 SelectionContainer {
@@ -65,10 +74,13 @@ internal fun StudioTextDialog(
         lastEnd = end
     }
     ToolDialogFrame(title, symbol, onClose) {
-        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(vertical = 16.dp)) {
+        val visual = LocalStudioVisuals.current
+        val terminal = symbol == StudioSymbol.Terminal
+        Column(Modifier.fillMaxSize().then(if (terminal) Modifier.background(visual.terminal) else Modifier)
+            .verticalScroll(scroll).padding(vertical = 16.dp)) {
             SelectionContainer {
-                Text(text, style = if (symbol == StudioSymbol.Terminal)
-                    MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
+                Text(text, style = if (terminal)
+                    MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, color = visual.onTerminal)
                     else MaterialTheme.typography.bodyLarge)
             }
         }

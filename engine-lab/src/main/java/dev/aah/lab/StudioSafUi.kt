@@ -237,7 +237,7 @@ private fun StudioSafDetails(
             Text("附件不会自动写入工程或 APK。删除源文件不会撤回副本，发送前可移除。")
             if (accept != null) {
                 Text("添加后将替换已有文本或 ZIP，保留 SQLite 数据库。")
-                Button(onClick = accept, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("确认添加") }
+                StudioButton(onClick = accept, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("确认添加") }
                 TextButton(onClick = dismiss, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("取消") }
             }
             if (replace != null) OutlinedButton(onClick = replace,
