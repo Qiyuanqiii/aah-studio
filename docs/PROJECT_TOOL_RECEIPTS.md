@@ -31,10 +31,12 @@
 
 写入成功或补丁部分写入后，先前的本轮交付、APK、安装、界面与测试回执不再用作当前源码的验证依据。老作业仍可在「Gradle 作业」中查看日志；要把测试结果列入当前交付，请在最后一次编辑后重新提交作业。
 
+同一任务中，如果工程内容确实发生了变化，且构建器确认此前提交的作业已经成功或失败，可以按原参数再次提交，审批流程不变。未改变内容的写入、仅报告“可能变化”的失败和未核对的提交不会解除重复保护。旧作业仍在运行、等待确认、已取消、已中断或查不到状态时，请先核对「Gradle 作业」，不要重复提交。
+
 ## APK 和测试是两项结果
 
 构建器从 Gradle 的 `TEST-*.xml`（每个文件一个 `testsuite`）汇总测试总数、失败数、错误数和跳过数。如果报告不完整、计数缺失或相互矛盾，将保留构建诊断，不给出通过凭据。
 
 只有统计完整、至少执行一项且失败和错误均为零时，才能满足任务的测试要求。Gradle 作业成功但全部跳过，或构建日志中仅出现类似 JUnit 的文本，都不满足该要求。旧版构建器仍可返回 APK 和诊断；需要测试确认时，请同时更新同签名的 Gradle 构建器或运行可返回测试统计的 Gradle 作业。
 
-单元回归：`ProjectTextToolsTest`、`ProjectRepositoryContextTest`、`StudioDevelopmentTest`、`JUnitSummaryTest`。设备回归：先在测试设备选择可写工作区，再运行 `dev.aah.ProjectTextToolsDeviceTest`。测试使用临时子工程，结束后由测试夹具清理。
+单元回归：`ProjectTextToolsTest`、`ProjectRepositoryContextTest`、`StudioDevelopmentTest`、`StudioGradleResubmissionTest`、`JUnitSummaryTest`。设备回归：先在测试设备选择可写工作区，再运行 `dev.aah.ProjectTextToolsDeviceTest`。测试使用临时子工程，结束后由测试夹具清理。

@@ -13,7 +13,10 @@ import kotlinx.serialization.json.JsonPrimitive
 internal class ProjectFileChanged(path: String) : IllegalStateException("本轮已有其他任务写入 $path，请重新读取后再写入。")
 
 /** One project and approval UI are shared by the parent and its children. */
-internal class ProjectToolCoordinator(private val onSourceChange: () -> Unit = {}) {
+internal class ProjectToolCoordinator(
+    private val onSourceChange: (confirmed: Boolean) -> Unit = {},
+    private val unchangedWrite: (String, JsonObject) -> Boolean = { _, _ -> false },
+) {
     private val mutex = Mutex()
     private val revision = mutableMapOf<String, Int>()
     private var denial: ToolApprovalDenied? = null
@@ -46,7 +49,7 @@ internal class ProjectToolCoordinator(private val onSourceChange: () -> Unit = {
                     // A document provider can report an error after writing part of a file.
                     if (written != null && dispatched) markChanged(written)
                     if (dispatched && (written != null || name == "apply_project_patch") &&
-                        error !is IllegalArgumentException) onSourceChange()
+                        error !is IllegalArgumentException) onSourceChange(false)
                     throw error
                 }
                 when (name) {
@@ -67,11 +70,11 @@ internal class ProjectToolCoordinator(private val onSourceChange: () -> Unit = {
                         if (uncertain) markChanged((requireNotNull(failure).getValue("path") as JsonPrimitive).content)
                         // A partial patch reports success=false. Invalidate before another
                         // actor can build, present or submit tests for the next revision.
-                        if (changed.isNotEmpty() || uncertain) onSourceChange()
+                        if (changed.isNotEmpty() || uncertain) onSourceChange(changed.isNotEmpty())
                     }
-                    else -> if (written != null) {
+                    else -> if (written != null && !unchangedWrite(name, args)) {
                         seen[written] = markChanged(written)
-                        onSourceChange()
+                        onSourceChange(true)
                     }
                 }
                 result
