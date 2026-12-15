@@ -343,9 +343,9 @@ open class CodingActivity : ComponentActivity() {
                     else showMode(TaskMode.NEW_PROJECT)
                 }
 
-                fun submit() {
+                fun submit(): Boolean {
                     val instruction = task.trim()
-                    if (!controlsEnabled || running || instruction.isEmpty()) return
+                    if (!controlsEnabled || running || instruction.isEmpty()) return false
                     deskTab = DeskTab.SESSION
                     val issue = draftFile.submissionIssue(attachmentTarget()?.toString(), attachments.projectAttachment)
                     when {
@@ -360,8 +360,10 @@ open class CodingActivity : ComponentActivity() {
                             drafting = false
                             task = ""
                             clearDocuments()
+                            return true
                         }
                     }
+                    return false
                 }
 
                 val snackbar = remember { SnackbarHostState() }

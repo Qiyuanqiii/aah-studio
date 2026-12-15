@@ -58,7 +58,7 @@ internal fun StudioSession(
     tools: List<StudioProjectAction>,
     attachments: @Composable () -> Unit,
     onSettings: () -> Unit,
-    onRun: () -> Unit,
+    onRun: () -> Boolean,
     onCancel: () -> Unit,
     onArtifact: () -> Unit,
     onSource: (String?) -> Unit,
@@ -302,7 +302,7 @@ private fun StudioComposer(
     resources: List<StudioProjectAction>,
     tools: List<StudioProjectAction>,
     attachments: @Composable () -> Unit,
-    onRun: () -> Unit,
+    onRun: () -> Boolean,
     onCancel: () -> Unit,
     model: String?,
     engine: AgentEngineKind,
@@ -320,14 +320,14 @@ private fun StudioComposer(
     var focused by remember { mutableStateOf(false) }
     val stroke by animateColorAsState(if (focused) visual.composerFocus else visual.composerBorder,
         tween(150), label = "composer outline")
-    val send = {
-        if (canSend) {
-            focus.clearFocus()
-            keyboard?.hide()
-            onRun()
-        }
+    fun send(): Boolean {
+        if (!canSend) return false
+        focus.clearFocus()
+        keyboard?.hide()
+        return onRun()
     }
     val sendButton: @Composable () -> Unit = {
+        val haptics = rememberStudioActionHaptics(canSend && model != null, mode)
         val action = when {
             running -> "取消任务"
             model == null -> "连接模型后发送"
@@ -338,7 +338,11 @@ private fun StudioComposer(
             if (running) StudioSymbol.Stop else StudioSymbol.Send, action,
             when { running -> colors.error; canSend -> visual.onAction; else -> visual.composerMuted },
             when { running -> colors.errorContainer; canSend -> visual.action; else -> colors.surfaceContainer },
-            onClick = if (running) onCancel else send, enabled = running || canSend,
+            onClick = {
+                if (running) onCancel()
+                else if (send()) haptics?.claim()?.invoke()
+            },
+            enabled = running || canSend, modifier = Modifier.studioActionTouch(haptics),
             rim = if (canSend) visual.actionBorder else Color.Transparent,
         )
     }

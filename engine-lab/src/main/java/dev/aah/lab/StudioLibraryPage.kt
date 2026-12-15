@@ -524,6 +524,8 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
                 VersionView.RESTORE -> editable && local?.canRestore == true
                 else -> editable
             }
+            // Use the page's view: the dialog window closes before the IO operation completes.
+            val haptics = rememberStudioActionHaptics(dialog == VersionView.DELETE && enabled, v.id)
             AlertDialog(onDismissRequest = close, containerColor = colors.surface, title = { Text(title) }, text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("${v.name}   版本 $number   ${studioTime(v.date)}", style = MaterialTheme.typography.titleMedium)
@@ -566,7 +568,8 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
                     }
                 }
             }, confirmButton = {
-                TextButton(enabled = enabled, onClick = {
+                TextButton(enabled = enabled, modifier = Modifier.studioActionTouch(haptics), onClick = {
+                    val confirmDeletion = haptics?.claim()
                     close()
                     perform {
                         when (dialog) {
@@ -586,6 +589,7 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
                             } finally { refresh() }
                             VersionView.DELETE -> {
                                 withContext(Dispatchers.IO) { library.remove(v) }
+                                confirmDeletion?.invoke()
                                 select("")
                                 refresh()
                                 "已删除归档"
