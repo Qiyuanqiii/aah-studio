@@ -170,7 +170,9 @@ internal data class ProjectSearchCursor(
     }
 }
 
-internal data class ProjectTextMatch(val path: String, val line: Int, val preview: String)
+internal data class ProjectTextMatch(val path: String, val line: Int, val preview: String, val column: Int = 1) {
+    val columnHint = if (column > 80) " [first_column=$column]" else ""
+}
 internal data class ProjectSearchPage(
     val matches: List<ProjectTextMatch>,
     val next: ProjectSearchCursor?,
@@ -220,7 +222,7 @@ internal class ProjectTextSearch(private val query: String, regex: Boolean = fal
                 val window = tail + chunk.trimEnd('\r', '\n')
                 val match = window.indexOf(query, (tail.length - query.length + 1).coerceAtLeast(0))
                 if (match >= 0) {
-                    addMatch(path, start.line, window, match, match + query.length)
+                    addMatch(path, start.line, window, match, match + query.length, start.column - tail.length)
                     matchedLine = true
                 }
                 tail = window.substring(window.characterBoundary(maxOf(0, window.length - query.length - 80)))
@@ -258,12 +260,13 @@ internal class ProjectTextSearch(private val query: String, regex: Boolean = fal
         return if (reader.hasMore()) ProjectSearchCursor(path, reader.position) else null
     }
 
-    private fun addMatch(path: String, line: Int, text: String, start: Int, end: Int) {
+    private fun addMatch(path: String, line: Int, text: String, start: Int, end: Int, firstColumn: Int = 1) {
         val from = text.characterBoundary(maxOf(0, start - 80))
         val to = text.characterBoundary(minOf(text.length, end + 80))
         val preview = text.substring(from, to)
-        matches += ProjectTextMatch(path, line, preview)
-        resultLength += path.length + preview.length + 16
+        val match = ProjectTextMatch(path, line, preview, firstColumn + start)
+        matches += match
+        resultLength += path.length + preview.length + match.columnHint.length + 16
     }
 
     private fun String.characterBoundary(index: Int): Int =

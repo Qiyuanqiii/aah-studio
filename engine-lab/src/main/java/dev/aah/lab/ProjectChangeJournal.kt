@@ -9,7 +9,6 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
-import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -221,8 +220,8 @@ internal class ProjectChangeJournal(private val directory: File) {
         fun apply(step: Step) = copy(changes = merge(step), pending = null)
     }
 
-    private fun projectDirectory(project: String) = File(directory, hash(project))
-    private fun taskFile(project: String, taskId: String) = File(projectDirectory(project), "${hash(taskId)}.json")
+    private fun projectDirectory(project: String) = File(directory, studioDigest(project))
+    private fun taskFile(project: String, taskId: String) = File(projectDirectory(project), "${studioDigest(taskId)}.json")
 
     private fun records(project: String): Sequence<Record> {
         val projectDirectory = projectDirectory(project)
@@ -325,8 +324,5 @@ internal class ProjectChangeJournal(private val directory: File) {
                 else DocumentsContract.getTreeDocumentId(uri)
             return DocumentsContract.buildTreeDocumentUri(requireNotNull(uri.authority), documentId).toString()
         }
-
-        private fun hash(text: String) = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
     }
 }

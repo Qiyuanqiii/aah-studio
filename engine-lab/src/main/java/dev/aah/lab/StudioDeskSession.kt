@@ -4,7 +4,8 @@ import android.text.format.Formatter
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,13 +16,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -32,9 +31,12 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -84,7 +86,7 @@ internal fun StudioSession(
             selected?.takeIf { it in files.paths } ?: files.featured
         } else null
         Row(Modifier.widthIn(max = if (preview != null) 1340.dp else if (wide) 740.dp else 536.dp)
-            .fillMaxSize().padding(horizontal = if (wide) 0.dp else 16.dp),
+            .fillMaxSize().padding(horizontal = if (wide) 0.dp else if (short) 8.dp else 16.dp),
             horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 Column(
@@ -104,7 +106,8 @@ internal fun StudioSession(
                             val currentBuild = (apk.changeId != null && apk.changeId == record?.changeId) ||
                                 (title.startsWith("本机构建 APK · ") && output.trimEnd().substringAfterLast('\n')
                                     .startsWith("已生成调试 APK · "))
-                            StudioArtifactCard(project, onArtifact, current = currentBuild)
+                            // The desk only navigates to Build; the phone opens project-specific actions.
+                            StudioArtifactCard(project, onArtifact, current = currentBuild, enabled = wide || controlsEnabled)
                         }
                         StudioProjectFileLinks(files, controlsEnabled, preview, onReview) { path ->
                             if (split && path.isSvg()) {
@@ -124,7 +127,7 @@ internal fun StudioSession(
             }
             if (preview != null && projectUri != null) {
                 StudioPreviewPane(projectUri, preview, revision, onClose = { closed = true },
-                    onEdit = { onSource(preview) },
+                    onEdit = { onSource(preview) }, enabled = controlsEnabled,
                     modifier = Modifier.weight(.91f).fillMaxHeight().padding(bottom = 12.dp))
             }
         }
@@ -248,9 +251,10 @@ private fun StudioExecutionRecord(trace: String, running: Boolean, record: Studi
         phase != null && phase != RunPhase.DONE -> record.displayTaskNote(recent)
         else -> ""
     }
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.medium)
-        .clickable(enabled = trace.isNotBlank(), role = Role.Button) { reading = true }
-        .padding(horizontal = 6.dp, vertical = 8.dp),
+    val action = if (trace.isBlank()) Modifier else Modifier.studioControl(
+        MaterialTheme.shapes.medium, pressedScale = .985f, onClickLabel = "查看执行日志",
+    ) { reading = true }
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(action).padding(horizontal = 6.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         StudioMark(if (failed) StudioSymbol.Warning else if (phase == RunPhase.DONE) StudioSymbol.Check
             else StudioSymbol.Terminal, Modifier.size(18.dp), if (failed) colors.error else colors.primary)
@@ -265,6 +269,14 @@ private fun StudioExecutionRecord(trace: String, running: Boolean, record: Studi
         }
     }
     if (reading) StudioTextDialog("执行日志", StudioSymbol.Terminal, trace, follow = running) { reading = false }
+}
+
+// Null puts attachments above the input. In very short windows preserve a single line of controls.
+internal fun compactAttachmentWidth(width: Dp, height: Dp, hasTools: Boolean): Dp? {
+    val available = width - if (hasTools) 144.dp else 96.dp // 48 dp each: add, optional tools, send
+    val budget = available - 112.dp
+    if (budget < 96.dp && height >= 112.dp) return null
+    return budget.coerceIn(48.dp, 132.dp)
 }
 
 @Composable
@@ -321,111 +333,121 @@ private fun StudioComposer(
         border = BorderStroke(1.dp, stroke),
         shadowElevation = if (focused) 3.dp else 1.dp,
     ) {
-        Box(Modifier.padding(horizontal = 6.dp, vertical = if (short) 2.dp else 5.dp)) {
+        BoxWithConstraints(Modifier.padding(horizontal = 6.dp, vertical = if (short) 2.dp else 5.dp)) {
+            val inline = if (short) compactAttachmentWidth(maxWidth, maxHeight, tools.isNotEmpty()) else null
+            val width = maxWidth / LocalDensity.current.fontScale
+            val toolbarHeight = if (short) 0.dp else 48.dp
+            val attachmentScroll = rememberScrollState()
             Column {
-                if (!short) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) { attachments() }
-                Row(Modifier.fillMaxWidth().weight(1f, fill = false), verticalAlignment = Alignment.CenterVertically) {
-                    if (short) {
-                        Spacer(Modifier.width(48.dp))
-                        Row(Modifier.widthIn(max = 132.dp).horizontalScroll(rememberScrollState())) { attachments() }
-                    }
-                    BasicTextField(
-                        value = task,
-                        onValueChange = changeTask,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(inputFocus).onFocusChanged { focused = it.hasFocus }
-                            .semantics { contentDescription = "任务指令" },
-                        enabled = controlsEnabled,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
-                        maxLines = if (short) 2 else 5,
-                        cursorBrush = SolidColor(colors.primary),
-                        decorationBox = { input ->
-                            Box(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                .padding(horizontal = if (short) 4.dp else 12.dp, vertical = 9.dp),
-                                contentAlignment = Alignment.CenterStart) {
-                                if (task.isEmpty()) {
-                                    Text(when (mode) {
-                                        TaskMode.NEW_PROJECT -> "描述你想做的 Android 应用"
-                                        TaskMode.PROJECT -> "描述要修改的功能"
-                                        else -> "输入开发需求"
-                                    }, style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (inline == null) Row(Modifier.fillMaxWidth().horizontalScroll(attachmentScroll)) { attachments() }
+                Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                    Row(Modifier.fillMaxWidth().padding(bottom = toolbarHeight), verticalAlignment = Alignment.CenterVertically) {
+                        if (short) Spacer(Modifier.width(48.dp))
+                        if (inline != null) Row(Modifier.widthIn(max = inline).horizontalScroll(attachmentScroll)) { attachments() }
+                        BasicTextField(
+                            value = task,
+                            onValueChange = changeTask,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(inputFocus).onFocusChanged { focused = it.hasFocus }
+                                .semantics { contentDescription = "任务指令" },
+                            enabled = controlsEnabled,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+                            maxLines = if (short) 2 else 5,
+                            cursorBrush = SolidColor(colors.primary),
+                            decorationBox = { input ->
+                                Box(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    .padding(horizontal = if (short) 4.dp else 12.dp, vertical = 9.dp),
+                                    contentAlignment = Alignment.CenterStart) {
+                                    if (task.isEmpty()) {
+                                        Text(when (mode) {
+                                            TaskMode.NEW_PROJECT -> "描述你想做的 Android 应用"
+                                            TaskMode.PROJECT -> "描述要修改的功能"
+                                            else -> "输入开发需求"
+                                        }, style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    input()
                                 }
-                                input()
-                            }
-                        },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { send() }),
-                    )
-                    if (short) sendButton()
-                }
-                if (!short) BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val width = maxWidth / LocalDensity.current.fontScale
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Spacer(Modifier.width(48.dp))
-                        val label = when {
-                            model == null -> "连接模型"
-                            width < 376.dp -> engine.title
-                            else -> "${engine.title} · $model"
+                            },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { send() }),
+                        )
+                        if (short) Spacer(Modifier.width(if (tools.isEmpty()) 48.dp else 96.dp))
+                    }
+                    // Both menu anchors stay attached when opening a sheet dismisses the IME.
+                    val anchor = if (short) Alignment.Center else Alignment.BottomCenter
+                    Row(Modifier.fillMaxWidth().align(anchor), verticalAlignment = Alignment.CenterVertically) {
+                        StudioActionMenu(resources, controlsEnabled) { state, open ->
+                            StudioIconButton(StudioSymbol.Plus, "添加附件", onClick = open, enabled = controlsEnabled, modifier = state)
                         }
-                        Box(Modifier.weight(1f)) {
+                        if (short) Spacer(Modifier.weight(1f)) else Box(Modifier.weight(1f)) {
+                            val label = when {
+                                model == null -> "连接模型"
+                                width < 376.dp -> engine.title
+                                else -> "${engine.title} · $model"
+                            }
                             Row(
-                                Modifier.heightIn(min = 48.dp).clip(MaterialTheme.shapes.medium)
-                                    .clickable(enabled = controlsEnabled, role = Role.Button, onClickLabel = "设置模型") {
+                                Modifier.heightIn(min = 48.dp)
+                                    .semantics { if (model != null && width < 376.dp) stateDescription = model }
+                                    .studioControl(MaterialTheme.shapes.medium, enabled = controlsEnabled, onClickLabel = "设置模型") {
                                         focus.clearFocus()
                                         keyboard?.hide()
                                         onSettings()
                                     }.padding(horizontal = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                val tint = if (model == null) colors.primary else colors.onSurfaceVariant
+                                val tint = when {
+                                    !controlsEnabled -> colors.onSurface.copy(alpha = .38f)
+                                    model == null -> colors.primary
+                                    else -> colors.onSurfaceVariant
+                                }
                                 if (model == null) StudioMark(StudioSymbol.Key, Modifier.size(17.dp), tint)
                                 Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, color = tint,
                                     style = MaterialTheme.typography.labelLarge)
                             }
                         }
-                        if (tools.isNotEmpty()) StudioActionMenu(tools, controlsEnabled) { open ->
-                            if (width > 298.dp) {
-                                TextButton(onClick = open, enabled = controlsEnabled, contentPadding = PaddingValues(horizontal = 9.dp)) {
-                                    StudioMark(StudioSymbol.Terminal, Modifier.size(18.dp), colors.onSurfaceVariant)
+                        if (tools.isNotEmpty()) StudioActionMenu(tools, controlsEnabled) { state, open ->
+                            if (!short && width > 298.dp) {
+                                Row(state.heightIn(min = 48.dp)
+                                    .studioControl(MaterialTheme.shapes.medium, enabled = controlsEnabled, onClick = open)
+                                    .padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    val tint = if (controlsEnabled) colors.onSurfaceVariant else colors.onSurface.copy(alpha = .38f)
+                                    StudioMark(StudioSymbol.Terminal, Modifier.size(18.dp), tint)
                                     Spacer(Modifier.width(6.dp))
-                                    Text("工具", color = colors.onSurfaceVariant)
+                                    Text("工具", color = tint, style = MaterialTheme.typography.labelLarge)
                                 }
-                            } else StudioIconButton(StudioSymbol.Terminal, "工具", enabled = controlsEnabled, onClick = open)
+                            } else StudioIconButton(StudioSymbol.Terminal, "工具", enabled = controlsEnabled, onClick = open, modifier = state)
                         }
                         sendButton()
                     }
                 }
-            }
-            // Keep a single anchor attached while the IME changes the composer layout.
-            val anchor = if (short) Alignment.CenterStart else Alignment.BottomStart
-            StudioActionMenu(resources, controlsEnabled, Modifier.align(anchor)) { open ->
-                StudioIconButton(StudioSymbol.Plus, "添加附件", onClick = open, enabled = controlsEnabled)
             }
         }
     }
 }
 
 @Composable
-internal fun StudioArtifactCard(project: ProjectSession, onClick: () -> Unit, current: Boolean = false) {
+internal fun StudioArtifactCard(project: ProjectSession, onClick: () -> Unit, current: Boolean = false, enabled: Boolean = true) {
     val artifact = project.apk ?: return
     val colors = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.large
+    val interactions = remember { MutableInteractionSource() }
     Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "查看构建产物" },
+        onClick = onClick, enabled = enabled, interactionSource = interactions,
+        modifier = Modifier.fillMaxWidth().studioFocusRing(interactions, shape, enabled).alpha(if (enabled) 1f else .62f)
+            .semantics { contentDescription = "查看构建产物"; role = Role.Button },
         color = colors.surface,
-        shape = MaterialTheme.shapes.large,
+        shape = shape,
         border = BorderStroke(1.dp, colors.outlineVariant),
     ) {
-        Column {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(11.dp),
-            ) {
-                StudioApkIcon(artifact)
-                StudioApkLabel(artifact, Modifier.weight(1f), detail = if (current) "本次构建" else "工程最近构建")
-                StudioMark(StudioSymbol.Chevron, Modifier.size(14.dp), colors.onSurfaceVariant)
-            }
+        Row(
+            Modifier.fillMaxWidth().studioPressScale(interactions, enabled, pressedScale = .985f)
+                .padding(horizontal = 13.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(11.dp),
+        ) {
+            StudioApkIcon(artifact)
+            StudioApkLabel(artifact, Modifier.weight(1f), detail = if (current) "本次构建" else "工程最近构建")
+            StudioMark(StudioSymbol.Chevron, Modifier.size(14.dp), colors.onSurfaceVariant)
         }
     }
 }

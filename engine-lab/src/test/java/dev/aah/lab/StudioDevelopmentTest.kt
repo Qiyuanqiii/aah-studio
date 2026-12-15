@@ -3,6 +3,7 @@ package dev.aah.lab
 import java.nio.file.Files
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.Executors
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -121,6 +122,109 @@ class StudioDevelopmentTest {
         assertEquals("已构建，安装待完成", missingDelivery(task.record.run!!))
         dev.facts("installed" to "v2")
         assertEquals("已构建，界面验收待完成", missingDelivery(task.record.run!!))
+    }
+
+    @Test fun partialPatchInvalidatesDeliveryAndOldJobsCannotReinstateIt() = runBlocking {
+        for (uncertain in listOf(false, true)) {
+            val task = execution(run.withFacts("goal" to "verify", "needsTests" to "true", "tests" to "ok",
+                "version" to "v1", "verified" to "v1", "installed" to "v1", "apk" to "hash", "files" to "archive"))
+            val dev = StudioDevelopment(task)
+            task.recordDelivery(buildJsonObject { put("change_id", task.record.changeId) })
+            task.recordGradleJob("before", requireNotNull(scope.target))
+            val patch = ProjectPatchResult(
+                changed = if (uncertain) emptyList() else listOf("A.kt"),
+                failure = ProjectPatchFailure("B.kt", "interrupted", false, mayHaveChanged = uncertain),
+                remaining = listOf("C.kt"),
+            )
+            assertEquals("partial", patch.status)
+            val actor = ProjectToolCoordinator(task::invalidateSourceEvidence).actor()
+            val result = actor.invoke("apply_project_patch", JsonObject(emptyMap()), {}) { patch.encode() }
+            dev.result("apply_project_patch", false, result)
+            assertNull(task.record.delivery)
+            val saved = requireNotNull(store.load()?.run)
+            for (key in listOf("version", "verified", "installed", "tests", "apk", "files")) assertNull(key, saved.fact(key))
+            assertEquals("尚未构建本次 APK", missingDelivery(saved))
+            dev.result("gradle_job_status", true, jobResult("before"))
+            assertNull(task.record.run!!.fact("tests"))
+            task.recordGradleJob("after", requireNotNull(scope.target))
+            dev.result("gradle_job_status", true, jobResult("after"))
+            assertEquals(jobResult("after"), task.record.run!!.fact("tests"))
+        }
+    }
+
+    @Test fun rejectedPreflightPreservesTheLastVerifiedBuild() = runBlocking {
+        val task = execution(run.withFacts("goal" to "apk", "version" to "current"))
+        val patch = ProjectPatchResult(failure = ProjectPatchFailure("A.kt", "changed", true))
+        val actor = ProjectToolCoordinator(task::invalidateSourceEvidence).actor()
+        val result = actor.invoke("apply_project_patch", JsonObject(emptyMap()), {}) { patch.encode() }
+        StudioDevelopment(task).result("apply_project_patch", false, result)
+        actor.invoke("apply_project_patch", JsonObject(emptyMap()), {}) {
+            ProjectPatchResult(unchanged = listOf("A.kt")).encode()
+        }
+        assertEquals("current", task.record.run!!.fact("version"))
+    }
+
+    @Test fun aSuccessfulGradleJobNeedsCompleteCountsAndAnExecutedTest() {
+        val task = execution(run.withFacts("needsTests" to "true"))
+        task.recordGradleJob("current", requireNotNull(scope.target))
+        val dev = StudioDevelopment(task)
+        for (status in listOf(jobResult("current", 3), jobResult("current", -1), jobResult("current", 4),
+            jobResult("current", skipped = null), jobResult("current", errors = 1))) {
+            dev.result("gradle_job_status", true, status)
+            assertEquals(status, "未运行测试", missingDelivery(task.record.run!!))
+        }
+        dev.result("gradle_job_status", true, jobResult("current", 2))
+        assertNull(missingDelivery(task.record.run!!))
+    }
+
+    private fun jobResult(id: String, skipped: Int? = 0, errors: Int = 0) = buildJsonObject {
+        put("job_id", id)
+        put("state", "succeeded")
+        put("tests", 3)
+        put("failures", 0)
+        put("errors", errors)
+        if (skipped != null) put("skipped", skipped)
+    }.toString()
+
+    @Test fun gradleApkNeedsWorkerCountersNotJustLogText() {
+        val counts = mapOf("tests" to 2L, "failures" to 0L, "errors" to 0L, "skipped" to 1L)
+        assertEquals("JUnit · 2 项测试 · 0 失败 · 0 错误 · 1 跳过", passedGradleTests(counts::get))
+        for (key in counts.keys) assertNull(key, passedGradleTests((counts - key)::get))
+        assertNull(passedGradleTests((counts + ("failures" to 1L))::get))
+        assertNull(passedGradleTests((counts + ("skipped" to 2L))::get))
+        assertNull(passedGradleTests((counts + ("tests" to 0L) + ("skipped" to 0L))::get))
+    }
+
+    @Test fun onlyTheCurrentDeliveryIsClearedAndHistoryRemainsReadable() = runBlocking {
+        val task = execution(run.withFacts("tests" to "verified"))
+        val previous = buildJsonObject { put("change_id", "previous") }
+        task.recordDelivery(previous)
+        task.recordGradleJob("old", requireNotNull(scope.target))
+        val actor = ProjectToolCoordinator(task::invalidateSourceEvidence).actor()
+        actor.invoke("write_file", buildJsonObject { put("path", "A.kt") }, {}) { "saved" }
+        assertEquals(previous, task.record.delivery)
+        assertEquals("old", task.record.gradleJobs.single().jobId)
+        assertFalse(task.record.isCurrentGradleJob("old"))
+        assertNull(task.record.run!!.fact("tests"))
+        repeat(10) { task.recordGradleJob("new-$it", requireNotNull(scope.target)) }
+        assertTrue(task.record.isCurrentGradleJob("new-9"))
+        assertFalse(task.record.isCurrentGradleJob("old"))
+    }
+
+    @Test fun onlyPostEditJobsCanBlockCompletionWhenStatusIsUnavailable() = runBlocking {
+        val task = execution(run)
+        val uri = requireNotNull(scope.target)
+        val lookups = mutableListOf<String>()
+        suspend fun outcome() = task.record.currentGradleOutcome(uri) { lookups += it; null }
+        assertNull(outcome())
+        task.recordGradleJob("obsolete", uri)
+        task.invalidateSourceEvidence()
+        assertEquals("修改前提交的 Gradle 作业不计入当前验证", outcome())
+        assertTrue(lookups.isEmpty())
+        task.recordGradleJob("current", uri)
+        val pending = runCatching { outcome() }.exceptionOrNull()
+        assertTrue(pending is TaskHold && pending.phase == RunPhase.REVIEW)
+        assertEquals(listOf("current"), lookups)
     }
 
     @Test fun uiFailuresRequireRebuildReinstallAndRetest() {

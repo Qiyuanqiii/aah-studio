@@ -12,11 +12,15 @@ internal data class StudioTurnAttachments(
     val shizukuDocument: ShizukuTextSelection? = null,
     val database: Uri? = null,
     val databaseName: String = "",
+    val projectAttachment: StudioProjectAttachment? = null,
 ) {
+    init { require(projectAttachment == null || !hasDocument) { "工程附件和原文本不能同时选择" } }
+
     val hasDocument get() = document != null || shizukuDocument != null
-    val isEmpty get() = !hasDocument && database == null
+    val isEmpty get() = !hasDocument && database == null && projectAttachment == null
 
     fun scopeFor(tool: String): String? = when (tool) {
+        LIST_ATTACHMENT_ENTRIES, READ_ATTACHMENT_TEXT -> projectAttachment?.displayName
         "read_document", "find_document_text" -> documentName.takeIf { hasDocument }
         "list_database_tables", "count_database_rows", "read_database_rows" -> databaseName.takeIf { database != null }
         else -> null
@@ -27,6 +31,7 @@ internal class StudioAttachmentTools(
     private val context: Context,
     private val attachments: StudioTurnAttachments,
     private val log: (String) -> Unit,
+    private val currentProject: () -> Uri? = { null },
 ) : AutoCloseable {
     private val document by lazy {
         attachments.shizukuDocument?.let { SelectedDocument.fromText(it.text, log) }
@@ -35,6 +40,18 @@ internal class StudioAttachmentTools(
     private var database: SelectedSqlite? = null
 
     fun tools(): List<AgentExtensionTool> = buildList {
+        attachments.projectAttachment?.let { file ->
+            addAll(file.tools {
+                val project = currentProject()
+                file.requireSelected(project?.toString())
+                try {
+                    AndroidProjectTree(context, requireNotNull(project)).checkAccess()
+                } catch (_: ProjectAccessException) {
+                    throw TaskHold(RunPhase.REVIEW, "请恢复原工程的读取授权后继续")
+                }
+                file.requireSelected(currentProject()?.toString())
+            })
+        }
         if (attachments.hasDocument) {
             add(extensionTool("read_document", "Read a page from the attached text file. Use page -1 for its end.",
                 mapOf("page" to extensionType("integer"))) { args ->

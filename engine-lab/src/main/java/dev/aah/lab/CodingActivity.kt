@@ -14,6 +14,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.ActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -38,6 +39,7 @@ open class CodingActivity : ComponentActivity() {
         const val TASK_DESTINATION = "task-destination"
         const val PENDING_GRADLE_BUILD = "pending-gradle-build"
     }
+    private val saf by viewModels<StudioSafModel>()
     private val queue by lazy { StudioQueue.get(this) }
     private var center by mutableStateOf<String?>(null)
     private val notifyPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -163,8 +165,16 @@ open class CodingActivity : ComponentActivity() {
                 var document by rememberSaveable { mutableStateOf<Uri?>(null) }
                 var shizukuDocument by remember { mutableStateOf<ShizukuTextSelection?>(null) }
                 var showShizukuFiles by rememberSaveable { mutableStateOf(false) }
+                fun attachmentTarget() = project.uri?.takeIf { mode == TaskMode.PROJECT }
+                val draftFile = saf.draft
+                val chooseSaf = rememberStudioSafPicker(saf, ::attachmentTarget, project.name, onAccepted = {
+                    document = null
+                    shizukuDocument = null
+                    notice = ""
+                }, report = { notice = it })
                 val pickDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                     if (uri?.scheme == "content") {
+                        draftFile.clear()
                         document = uri
                         shizukuDocument = null
                         notice = ""
@@ -172,8 +182,10 @@ open class CodingActivity : ComponentActivity() {
                 }
                 val documentName = shizukuDocument?.path?.substringAfterLast('/') ?: selectedName(document, "所选文件")
                 val databaseName = selectedName(database, "所选数据库")
-                val attachments = StudioTurnAttachments(document, documentName, shizukuDocument, database, databaseName)
-                fun clearAttachments() {
+                val attachments = StudioTurnAttachments(document, documentName, shizukuDocument,
+                    database, databaseName, projectAttachment = draftFile.selected)
+                val hasAttachments = !attachments.isEmpty || draftFile.missing
+                fun clearDocuments() {
                     document = null
                     shizukuDocument = null
                     database = null
@@ -334,7 +346,9 @@ open class CodingActivity : ComponentActivity() {
                     val instruction = task.trim()
                     if (!controlsEnabled || running || instruction.isEmpty()) return
                     deskTab = DeskTab.SESSION
+                    val issue = draftFile.submissionIssue(attachmentTarget()?.toString(), attachments.projectAttachment)
                     when {
+                        issue != null -> notice = issue
                         mode == TaskMode.PROJECT && project.uri == null -> chooseTree.launch(null)
                         mode == TaskMode.NEW_PROJECT && project.workspaceUri == null -> chooseWorkspace.launch(null)
                         settings == null -> {
@@ -344,27 +358,37 @@ open class CodingActivity : ComponentActivity() {
                         else -> if (enqueue(instruction, mode, RunKind.MODEL, attachments, displayedRecord)) {
                             drafting = false
                             task = ""
-                            clearAttachments()
+                            clearDocuments()
                         }
                     }
                 }
 
                 val snackbar = remember { SnackbarHostState() }
                 fun leaveDraft() {
-                    if (task.isEmpty() && attachments.isEmpty) return
+                    if (task.isEmpty() && !hasAttachments) return
                     val previous = task
+                    val other = attachments.copy(projectAttachment = null)
+                    val undo = draftFile.holdForUndo()
                     task = ""
-                    clearAttachments()
+                    clearDocuments()
                     scope.launch {
-                        snackbar.currentSnackbarData?.dismiss()
-                        val result = snackbar.showSnackbar("已清空输入", actionLabel = "恢复草稿",
-                            duration = SnackbarDuration.Long)
-                        if (result == SnackbarResult.ActionPerformed && task.isEmpty() && document == null &&
-                            database == null && shizukuDocument == null) {
-                            task = previous
-                            document = attachments.document
-                            shizukuDocument = attachments.shizukuDocument
-                            database = attachments.database
+                        try {
+                            snackbar.currentSnackbarData?.dismiss()
+                            val result = snackbar.showSnackbar("已清空输入", actionLabel = "恢复草稿",
+                                duration = SnackbarDuration.Long)
+                            if (result == SnackbarResult.ActionPerformed && task.isEmpty() && document == null &&
+                                database == null && shizukuDocument == null && !draftFile.visible && draftFile.pending == null) {
+                                if (undo != null && !draftFile.restore(undo, attachmentTarget()?.toString())) {
+                                    notice = "工程或附件已更改，请重新选择附件"
+                                    return@launch
+                                }
+                                task = previous
+                                document = other.document
+                                shizukuDocument = other.shizukuDocument
+                                database = other.database
+                            }
+                        } finally {
+                            draftFile.forget(undo)
                         }
                     }
                 }
@@ -409,11 +433,15 @@ open class CodingActivity : ComponentActivity() {
                     if (task.isBlank()) task = "验收本工程已安装的应用，读取并概括可见控件。"
                 }
 
-                val resourceActions = listOf(
-                    StudioProjectAction(StudioSymbol.File, if (attachments.hasDocument) "更换文件" else "添加文件", run = ::chooseDocument),
-                    StudioProjectAction(StudioSymbol.Database, if (database == null) "添加 SQLite 数据库" else "更换 SQLite 数据库", run = ::chooseDatabase),
-                    StudioProjectAction(StudioSymbol.FolderOpen, "Shizuku 文件") { showShizukuFiles = true },
-                )
+                val resourceActions = buildList {
+                    if (attachmentTarget() != null) add(StudioProjectAction(StudioSymbol.Files,
+                        if (draftFile.visible) "更换文本或 ZIP" else "添加文本或 ZIP", run = chooseSaf))
+                    add(StudioProjectAction(StudioSymbol.File,
+                        if (attachments.hasDocument || draftFile.visible) "更换文件" else "添加文件", run = ::chooseDocument))
+                    add(StudioProjectAction(StudioSymbol.Database,
+                        if (database == null) "添加 SQLite 数据库" else "更换 SQLite 数据库", run = ::chooseDatabase))
+                    add(StudioProjectAction(StudioSymbol.FolderOpen, "Shizuku 文件") { showShizukuFiles = true })
+                }
                 val target = when (mode) {
                     TaskMode.NEW_PROJECT -> "新建工程"
                     TaskMode.PROJECT -> project.name.ifBlank { "当前工程" }
@@ -440,7 +468,9 @@ open class CodingActivity : ComponentActivity() {
                     }
                 }
                 val attachmentChips: @Composable () -> Unit = {
-                    if (!attachments.isEmpty) StudioToolRow {
+                    if (hasAttachments) StudioToolRow {
+                        if (draftFile.visible) StudioSafChip(draftFile.selected, project.name, controlsEnabled,
+                            choose = chooseSaf, remove = draftFile::clear)
                         if (attachments.hasDocument) StudioAttachmentChip(documentName, StudioSymbol.File, controlsEnabled, remove = {
                             document = null
                             shizukuDocument = null
@@ -490,13 +520,22 @@ open class CodingActivity : ComponentActivity() {
                     { showGradleJobs = true }
                 } else null
                 val review: () -> Unit = { reviewId = null; reviewingChanges = true }
+                val preflight = rememberBuildPreflightAction(project, gradleWorker) { notice = it }
+                val importSkill = rememberStudioSkillPicker(project, changeJournal,
+                    writable = controlsEnabled && currentProject != null && activeTask?.record?.target != currentProject &&
+                        records.none { it.target == currentProject && it.phase == RunPhase.QUEUED },
+                    onChanged = { fileRevision++ },
+                    onReview = { reviewId = it; reviewingChanges = true },
+                    report = { notice = it })
                 val tools = buildList {
                     if (mode == TaskMode.PROJECT && project.uri != null) {
                         if (!wide) {
                             add(StudioProjectAction(StudioSymbol.Files, "工程文件") { openProjectFile(null) })
                             add(StudioProjectAction(StudioSymbol.Build, "构建 APK", run = ::localBuild))
                         }
+                        add(StudioProjectAction(StudioSymbol.Check, "构建预检", run = preflight))
                         add(StudioProjectAction(StudioSymbol.Git, "变更审阅", run = review))
+                        add(StudioProjectAction(StudioSymbol.Download, "导入技能", run = importSkill))
                         if (visibleRecord?.delivery != null) {
                             add(StudioProjectAction(StudioSymbol.Package, deliveryTitle) { showDelivery = true })
                         }
@@ -600,6 +639,7 @@ open class CodingActivity : ComponentActivity() {
                     } else {
                         StudioLibraryPage(queue, displayed.second, close = { libraryPage = null },
                             selectVersion = { if (libraryPage == displayed.second) libraryPage = it },
+                            startWorkEnabled = controlsEnabled,
                             startWork = {
                                 if (controlsEnabled) {
                                     if (project.uri == null) beginProject()
@@ -644,7 +684,7 @@ open class CodingActivity : ComponentActivity() {
                                 DeskTab.SESSION -> session()
                                 DeskTab.FILES -> DeskFiles(project, controlsEnabled, select = { chooseTree.launch(project.uri) },
                                     open = ::openProjectFile, forget = { forgetWorkspace = false },
-                                    createProject = ::beginProject, onReview = review, refreshKey = fileRevision)
+                                    createProject = ::beginProject, onReview = review, importSkill = importSkill, refreshKey = fileRevision)
                                 DeskTab.BUILD -> DeskBuild(project, controlsEnabled, buildScreenshot,
                                     select = { chooseTree.launch(project.uri) }, build = ::localBuild,
                                     install = ::install, export = ::export, verify = ::prepareUiCheck,
@@ -659,13 +699,13 @@ open class CodingActivity : ComponentActivity() {
                         }
                     } else StudioWorkspaceLayer(panel, overlays) {
                         StudioShell(page, target, targets, controlsEnabled, history,
-                            onNew = if ((showRecord && title.isNotBlank()) || task.isNotBlank() || !attachments.isEmpty) {
+                            onNew = if ((showRecord && title.isNotBlank()) || task.isNotBlank() || hasAttachments) {
                                 { newConversation() }
                             } else null,
                             onSettings = ::openSettings,
                         ) { displayedPage ->
                             if (displayedPage == StudioPage.PROJECTS) {
-                                StudioProjects(project = project, enabled = controlsEnabled, onReview = review,
+                                StudioProjects(project = project, enabled = controlsEnabled, onReview = review, importSkill = importSkill,
                                     onGradle = gradleJobs, openProject = { showMode(TaskMode.PROJECT) },
                                     createProject = ::beginProject,
                                     chooseProject = { chooseTree.launch(project.uri) },
@@ -713,6 +753,7 @@ open class CodingActivity : ComponentActivity() {
                 if (showShizukuFiles) ShizukuFilesDialog(lifecycle, onUseDocument = { snapshot ->
                     showShizukuFiles = false
                     document = null
+                    draftFile.clear()
                     shizukuDocument = snapshot
                 }) { showShizukuFiles = false }
                 if (previewDatabase) database?.let { DatabasePreview(it) { previewDatabase = false } }
@@ -838,14 +879,13 @@ open class CodingActivity : ComponentActivity() {
                 check(externalProject.uri == projectUri) { "所选工程已变更" }
                 withContext(Dispatchers.IO) {
                     runInterruptible { AndroidProjectTree(applicationContext, projectUri).checkAccess() }
-                    val (apk, diagnostics) = gradleWorker.readResult(result, ::line)
+                    val (apk, diagnostics, testReport) = gradleWorker.readResult(result, ::line)
                     unpublishedApk = apk
                     val identity = inspectProjectArtifact(applicationContext, apk)
                     val input = if (archive.isFile) SourceInput.read(archive, listOf(
                         ModelVault(applicationContext).load()?.key.orEmpty(), StudioExtensionVault(applicationContext).load().mcpToken)) else null
                     check(externalProject.uri == projectUri) { "所选工程已变更" }
-                    queue.library.saveApk(externalProject, null, input, apk, identity,
-                        diagnostics.lineSequence().firstOrNull { it.startsWith("JUnit · ") })
+                    queue.library.saveApk(externalProject, null, input, apk, identity, testReport)
                     if (diagnostics.isNotBlank()) line(diagnostics)
                 }
                 check(externalProject.uri == projectUri) { "所选工程已变更" }
@@ -880,7 +920,7 @@ open class CodingActivity : ComponentActivity() {
         title: String, mode: TaskMode, kind: RunKind,
         attachments: StudioTurnAttachments = StudioTurnAttachments(), displayed: StudioTaskRecord? = null,
     ): Boolean {
-        try {
+        val submitted = try {
             val model = settings.takeIf { kind == RunKind.MODEL }
             val scope = if (model != null) requireNotNull(projectTaskScope(mode, model)) else
                 StudioTaskScope(mode, externalProject.uri?.toString()?.takeIf { mode == TaskMode.PROJECT }, "", "")
@@ -895,13 +935,25 @@ open class CodingActivity : ComponentActivity() {
             val run = StudioRun(kind, name, approvalMode, limits.getInt("requests", 48),
                 limits.getInt("minutes", 30), limits.getInt("repairs", 3),
                 engine = if (kind == RunKind.MODEL) defaultEngine else AgentEngineKind.CODEX)
-            savedTask = queue.submit(record.copy(run = run, hasTurnAttachments = !attachments.isEmpty), attachments)
-            showSavedProjectSession(savedTask!!)
-            return true
+            try {
+                queue.submit(record.copy(run = run, hasTurnAttachments = !attachments.isEmpty), attachments)
+            } catch (failure: Exception) {
+                // register() publishes this fresh turn ID before attempting to start the service.
+                // Do not release an accepted snapshot if that subsequent step fails.
+                val accepted = queue.records.value.firstOrNull { it.changeId == record.changeId } ?: throw failure
+                notice = "任务已入队，启动遇到问题，请到任务列表查看"
+                accepted
+            }
         } catch (e: Exception) {
             notice = "无法提交任务 · ${e.message}"
             return false
         }
+        // From this point on the queue owns any snapshot, even if refreshing the UI fails.
+        if (kind == RunKind.MODEL) saf.draft.handOff()
+        savedTask = submitted
+        try { showSavedProjectSession(submitted) }
+        catch (_: Exception) { notice = "任务已提交，请到任务列表查看" }
+        return true
     }
 
     private fun projectTaskScope(mode: TaskMode, provider: ProviderSettings): StudioTaskScope? {

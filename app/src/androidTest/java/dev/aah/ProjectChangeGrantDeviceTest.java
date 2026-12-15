@@ -15,6 +15,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -95,6 +97,37 @@ public class ProjectChangeGrantDeviceTest {
         } finally {
             if (journal.history(nested.getJournalKey()).stream().anyMatch(task -> !task.getUndone())) {
                 nested.undoChanges(journal, taskId);
+            }
+        }
+    }
+
+    @Test public void scriptInputStopsAtTheUtf8LimitWithoutAffectingProjectReads() throws IOException {
+        String fixture = InstrumentationRegistry.getArguments().getString("projectChangesFixtureTree");
+        assumeTrue("Provide the direct tree URI of the disposable QA project", fixture != null);
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        Uri uri = Uri.parse(fixture);
+        assertWritableGrant(app, uri);
+        ProjectChangeJournal journal = new ProjectChangeJournal(files.newFolder("history"));
+        String taskId = "script-input-limit";
+        AndroidProjectTree tree = new AndroidProjectTree(app, uri,
+            journal.edit(ProjectChangeJournal.projectKey(uri), taskId, "QA script input"));
+        String path = "app/src/main/aah-script-" + UUID.randomUUID() + ".html";
+        char[] body = new char[16_379];
+        Arrays.fill(body, '中');
+        String html = "<html>\n" + new String(body) + "\n</html>";
+        assertEquals(48 * 1024, html.getBytes(StandardCharsets.UTF_8).length);
+        try {
+            tree.createFile(path, html);
+            assertEquals(html, tree.readScriptInput(path));
+            tree.replaceInFile(path, "</html>", "</html>\n", false);
+            IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> tree.readScriptInput(path));
+            assertTrue(failure.getMessage().contains("48 KiB"));
+            assertEquals(html + "\n", tree.readFile(path));
+        } finally {
+            if (!journal.history(tree.getJournalKey()).isEmpty()) {
+                ProjectChangeJournal.UndoResult undone = tree.undoChanges(journal, taskId);
+                assertNull(undone.getFailure(), undone.getFailure());
+                assertTrue(undone.getConflicts().toString(), undone.getConflicts().isEmpty());
             }
         }
     }

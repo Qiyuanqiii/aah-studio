@@ -44,19 +44,22 @@ internal fun JsonObject.reportedTokenCount(key: String) = count(key)?.takeIf { i
 internal fun JsonObject?.responsesUsage(decodeNanos: Long?): ResponsesUsage {
     val rawTotal = this?.get("total_tokens")
     val total = (rawTotal as? JsonPrimitive)?.content?.toLongOrNull()
-    val noTotal = rawTotal == null || rawTotal == JsonNull
+    val positiveTotal = total?.takeIf { it > 0 }
     val rawInput = this?.get("input_tokens")
-    val input = this?.reportedTokenCount("input_tokens")?.takeIf { noTotal || (total != null && it <= total) }
+    val input = this?.reportedTokenCount("input_tokens")
+    val output = this?.reportedTokenCount("output_tokens")
+    // A contradictory breakdown cannot establish cache coverage, context size or speed.
+    // Keep a positive reported total independently. Each component is bounded to Int.MAX_VALUE.
+    if (rawTotal != null && rawTotal != JsonNull && (total == null || (input ?: 0L) + (output ?: 0L) > total)) {
+        return ResponsesUsage(positiveTotal, null, null)
+    }
     val details = this?.get("input_tokens_details") as? JsonObject
     val cached = details?.count("cached_tokens")?.takeIf { input != null && input > 0 && it in 0L..input }
     // Provider output already includes reasoning. Never add a breakdown or estimate from characters.
-    val output = this?.reportedTokenCount("output_tokens")?.takeIf {
-        it > 0 && (rawInput == null || rawInput == JsonNull || input != null) &&
-            (noTotal || (total != null && it + (input ?: 0L) <= total))
-    }
-    val speed = if (decodeNanos != null && decodeNanos > 0 && output != null)
+    val speed = if (decodeNanos != null && decodeNanos > 0 && output != null && output > 0 &&
+        (rawInput == null || rawInput == JsonNull || input != null))
         output * 1_000_000_000.0 / decodeNanos else null
-    return ResponsesUsage(total?.takeIf { it > 0 }, input, cached, speed)
+    return ResponsesUsage(positiveTotal, input, cached, speed)
 }
 
 internal fun JsonObject.readInputCache(): InputCache? {

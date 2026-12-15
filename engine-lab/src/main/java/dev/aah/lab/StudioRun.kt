@@ -21,8 +21,8 @@ internal const val STUDIO_RETRY_NOTE = "手动重试 · 保留上次执行回执
 
 internal class TaskHold(val phase: RunPhase, reason: String) : CancellationException(reason)
 
-internal fun studioDigest(value: String) = MessageDigest.getInstance("SHA-256")
-    .digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+internal fun studioDigest(value: String) = value.toByteArray().studioDigest()
+internal fun ByteArray.studioDigest() = MessageDigest.getInstance("SHA-256").digest(this).toHexString()
 
 /** Monotonic time within a single ownership period. Never charge time spent awaiting a person. */
 internal class RunClock(private val base: Long, start: Long) {
@@ -164,7 +164,10 @@ internal fun StudioTaskRecord.retryRecord(): StudioTaskRecord {
     check(former.pending.isEmpty()) { "仍有未核对的操作" }
     val retry = StudioRun(former.kind, former.project, ApprovalMode.REQUEST,
         former.limit, former.minutes, former.rounds, attempt = former.attempt, child = former.child,
-        executed = former.executed, log = former.log.takeLast(1800), engine = former.engine).withFacts("retryOf" to changeId)
+        executed = former.executed, log = former.log.takeLast(1800), engine = former.engine,
+        // Carry only duplicate guards, never a previous task's test or delivery evidence.
+        evidence = JsonObject(former.evidence.filterKeys { it == "lastJobBeforeConfirmedEdit" || it.startsWith("gradleLaunch:") }),
+    ).withFacts("retryOf" to changeId)
         .note(STUDIO_RETRY_NOTE)
     return StudioTaskRecord(scope, task, run = retry, sessionId = sessionId, previousChangeId = changeId,
         sessionTitle = sessionTitle, history = history, memory = memory, gradleJobs = gradleJobs)

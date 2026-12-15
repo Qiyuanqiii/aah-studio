@@ -13,8 +13,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -27,14 +27,14 @@ import kotlinx.coroutines.runInterruptible
 @Composable
 internal fun DeskFiles(project: ProjectSession, enabled: Boolean, select: () -> Unit,
                       open: (String?) -> Unit, forget: () -> Unit,
-                      createProject: () -> Unit, onReview: () -> Unit, refreshKey: Int = 0) {
+                      createProject: () -> Unit, onReview: () -> Unit, importSkill: () -> Unit, refreshKey: Int = 0) {
     val uri = project.uri
     if (uri == null) {
         DeskOpenProject(enabled, select, createProject)
         return
     }
     key(uri) {
-        DeskProjectDirectory(uri, enabled, select, open, forget, createProject, onReview, refreshKey)
+        DeskProjectDirectory(uri, enabled, select, open, forget, createProject, onReview, importSkill, refreshKey)
     }
 }
 
@@ -47,6 +47,7 @@ private fun DeskProjectDirectory(
     forget: () -> Unit,
     createProject: () -> Unit,
     onReview: () -> Unit,
+    importSkill: () -> Unit,
     refreshKey: Int,
 ) {
     val context = LocalContext.current
@@ -88,59 +89,54 @@ private fun DeskProjectDirectory(
         }
     }
     val colors = MaterialTheme.colorScheme
-    var menu by remember { mutableStateOf(false) }
+    val active = enabled && LocalStudioActive.current
+    var menu by remember(active) { mutableStateOf(false) }
     fun up() { directory = directory.substringBeforeLast('/', "") }
-    BackHandler(enabled = LocalStudioActive.current && enabled && !menu && directory.isNotEmpty(), onBack = ::up)
+    BackHandler(enabled = active && !menu && directory.isNotEmpty(), onBack = ::up)
     Column(Modifier.fillMaxSize().padding(bottom = 6.dp)) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (directory.isNotEmpty()) {
-                StudioIconButton(StudioSymbol.Back, "返回上一级", enabled = enabled, onClick = ::up)
-            } else StudioMark(StudioSymbol.FolderOpen, Modifier.size(18.dp), colors.primary)
-            Text(
-                directory.ifEmpty { "根目录" }, Modifier.weight(1f),
-                style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            )
-            StudioToolAction(StudioSymbol.Edit, "文件编辑器", enabled) { open(null) }
-            StudioToolAction(StudioSymbol.Git, "变更审阅", enabled, onReview)
-            Box {
-                StudioIconButton(StudioSymbol.Settings, "目录设置", enabled = enabled, onClick = { menu = true })
-                DropdownMenu(
-                    expanded = menu && enabled, onDismissRequest = { menu = false },
-                    shape = MaterialTheme.shapes.large,
-                    containerColor = colors.surface,
-                    border = BorderStroke(1.dp, colors.outlineVariant),
-                ) {
-                    DropdownMenuItem(
-                        text = { Text("更换工程") },
-                        leadingIcon = { StudioIconTile(StudioSymbol.FolderOpen, size = 28.dp) },
-                        modifier = Modifier.padding(horizontal = 4.dp).clip(MaterialTheme.shapes.medium),
-                        onClick = {
-                            menu = false
-                            select()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("新建工程") },
-                        leadingIcon = { StudioIconTile(StudioSymbol.Plus, size = 28.dp) },
-                        modifier = Modifier.padding(horizontal = 4.dp).clip(MaterialTheme.shapes.medium),
-                        onClick = {
-                            menu = false
-                            createProject()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text("移除工程授权") },
-                        leadingIcon = { StudioIconTile(StudioSymbol.Unlink, size = 28.dp) },
-                        modifier = Modifier.padding(horizontal = 4.dp).clip(MaterialTheme.shapes.medium),
-                        onClick = {
-                            menu = false
-                            forget()
-                        },
-                    )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val labelSize = MaterialTheme.typography.labelLarge.fontSize
+            // Back/settings, two icons and spacing, plus nine label and eight path characters.
+            val compactTools = maxWidth < 202.dp + with(LocalDensity.current) { labelSize.toDp() * 17 }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (directory.isNotEmpty()) {
+                    StudioIconButton(StudioSymbol.Back, "返回上一级", enabled = enabled, onClick = ::up)
+                } else StudioMark(StudioSymbol.FolderOpen, Modifier.size(18.dp), colors.primary)
+                Text(
+                    directory.ifEmpty { "根目录" }, Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.MiddleEllipsis,
+                )
+                if (compactTools) {
+                    StudioIconButton(StudioSymbol.Edit, "文件编辑器", enabled = enabled, onClick = { open(null) })
+                    StudioIconButton(StudioSymbol.Git, "变更审阅", enabled = enabled, onClick = onReview)
+                } else {
+                    StudioToolAction(StudioSymbol.Edit, "文件编辑器", enabled) { open(null) }
+                    StudioToolAction(StudioSymbol.Git, "变更审阅", enabled, action = onReview)
+                }
+                Box {
+                    StudioIconButton(StudioSymbol.Settings, "目录设置", enabled = enabled,
+                        onClick = { menu = true }, modifier = Modifier.studioMenuState(menu && active))
+                    DropdownMenu(
+                        expanded = menu && active, onDismissRequest = { menu = false },
+                        shape = MaterialTheme.shapes.large,
+                        containerColor = colors.surface,
+                        border = BorderStroke(1.dp, colors.outlineVariant),
+                    ) {
+                        StudioMenuItems(listOf(
+                            StudioProjectAction(StudioSymbol.FolderOpen, "更换工程", run = select),
+                            StudioProjectAction(StudioSymbol.Plus, "新建工程", run = createProject),
+                            StudioProjectAction(StudioSymbol.Unlink, "移除工程授权", startsGroup = true, run = forget),
+                        )) { action ->
+                            if (menu && active) {
+                                menu = false
+                                action.run()
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -154,6 +150,9 @@ private fun DeskProjectDirectory(
                 Modifier.fillMaxWidth().weight(1f),
                 contentPadding = PaddingValues(vertical = 4.dp),
             ) {
+                if (directory.isEmpty()) item {
+                    ToolRow("导入技能", StudioSymbol.Download, importSkill, "SKILL.md 或 ZIP 压缩包", enabled)
+                }
                 if (!loading && error.isBlank() && files.files.isEmpty() && files.after == null) {
                     item {
                         Text(
@@ -226,7 +225,7 @@ internal fun DeskBuild(
             ) {
                 ToolButtonLabel(StudioSymbol.Build, "构建 APK")
             }
-            onGradle?.let { StudioToolAction(StudioSymbol.History, "Gradle 作业", enabled, it) }
+            onGradle?.let { StudioToolAction(StudioSymbol.History, "Gradle 作业", enabled, action = it) }
         }
         project.apk?.let { apk ->
             HorizontalDivider(Modifier.padding(vertical = 18.dp), color = MaterialTheme.colorScheme.outlineVariant)

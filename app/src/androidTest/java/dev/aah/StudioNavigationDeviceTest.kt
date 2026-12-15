@@ -1,13 +1,8 @@
 package dev.aah
 
-import android.accessibilityservice.AccessibilityService
-import android.content.Intent
-import android.graphics.Bitmap
 import android.os.Bundle
-import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -18,77 +13,13 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.nio.file.Files
 
 /** Opt in on an idle, isolated emulator. No settings are saved and no provider calls are made. */
 @RunWith(AndroidJUnit4::class)
-class StudioNavigationDeviceTest {
-    private val args = InstrumentationRegistry.getArguments()
-    private val instrumentation = InstrumentationRegistry.getInstrumentation()
-    private val app = instrumentation.targetContext
-    private val ui by lazy { instrumentation.uiAutomation }
-
-    private fun withStudio(phone: Boolean = false, block: () -> Unit) {
-        assumeTrue(args.getString("studioUi") == "true")
-        if (phone) assumeTrue(app.resources.configuration.screenWidthDp < 600)
-        val activity = instrumentation.startActivitySync(
-            Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-        try {
-            find("任务指令")
-            block()
-        } finally {
-            instrumentation.runOnMainSync { activity.finish() }
-        }
-    }
-
-    private fun nodes(root: AccessibilityNodeInfo?): List<AccessibilityNodeInfo> = buildList {
-        if (root == null) return@buildList
-        if (root.isVisibleToUser) add(root)
-        for (i in 0 until root.childCount) addAll(nodes(root.getChild(i)))
-    }
-
-    private fun current() = nodes(ui.rootInActiveWindow).filter { it.packageName == app.packageName }
-    private fun AccessibilityNodeInfo.matches(label: String) = text?.toString() == label || contentDescription?.toString() == label
-
-    private fun find(label: String, ready: (AccessibilityNodeInfo) -> Boolean = { true }): AccessibilityNodeInfo {
-        val timeout = SystemClock.uptimeMillis() + 12_000
-        while (SystemClock.uptimeMillis() < timeout) {
-            current().lastOrNull { it.matches(label) && ready(it) }?.let { return it }
-            SystemClock.sleep(80)
-        }
-        error("Timed out waiting for $label")
-    }
-
-    private fun click(label: String) {
-        fun target(node: AccessibilityNodeInfo) = generateSequence(node) { it.parent }
-            .firstOrNull { it.isClickable && it.isEnabled }
-        val node = find(label) { target(it) != null }
-        assertTrue("Could not click $label", target(node)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
-        ui.waitForIdle(180, 5000)
-    }
-
-    private fun back() {
-        assertTrue(ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
-        ui.waitForIdle(180, 5000)
-    }
-
-    private fun capturePrompt(name: String) {
-        if (args.getString("studioUiShots") != "true") return
-        ui.waitForIdle(300, 5000)
-        val image = requireNotNull(ui.takeScreenshot())
-        try {
-            app.cacheDir.resolve("studio-ui-$name.png").outputStream().use {
-                check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
-            }
-        } finally {
-            image.recycle()
-        }
-    }
-
+class StudioNavigationDeviceTest : StudioUiFixture() {
     @Test fun singleComposerKeepsDraftAcrossDestinations() = withStudio(phone = true) {
         val input = current().single { it.isEditable && !it.isPassword }
         val draft = "Studio navigation fixture"
@@ -182,7 +113,7 @@ class StudioNavigationDeviceTest {
                         """).jsonObject)
                     }
                     click("从零开始")
-                    capturePrompt("question")
+                    capture("question")
                     click("提交回答")
                     val reply = Json.parseToJsonElement(question.await()).jsonObject
                     assertEquals("从零开始", reply.getValue("answer").jsonObject.getValue("text").jsonPrimitive.content)
@@ -193,7 +124,7 @@ class StudioNavigationDeviceTest {
                         """).jsonObject)
                     }
                     find("审批计划")
-                    capturePrompt("plan")
+                    capture("plan")
                     click("批准并继续")
                     assertEquals("approved", Json.parseToJsonElement(plan.await()).jsonObject.getValue("status").jsonPrimitive.content)
                 }

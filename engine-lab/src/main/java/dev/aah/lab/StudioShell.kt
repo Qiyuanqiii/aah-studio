@@ -16,25 +16,19 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -53,6 +47,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -171,27 +166,28 @@ private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
         Row(
             Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 5.dp, vertical = 4.dp)
                 .drawBehind {
-                    val center = size.width * (position + .5f) / StudioPage.entries.size
+                    val slot = size.width / StudioPage.entries.size
+                    val center = slot * (position + .5f)
                     val x = if (layoutDirection == LayoutDirection.Rtl) size.width - center else center
-                    drawRoundRect(colors.primaryContainer, Offset(x - 26.dp.toPx(), 4.dp.toPx()),
-                        Size(52.dp.toPx(), 27.dp.toPx()), CornerRadius(14.dp.toPx()))
+                    val pill = minOf(52.dp.toPx(), slot)
+                    drawRoundRect(colors.primaryContainer, Offset(x - pill / 2, 4.dp.toPx()),
+                        Size(pill, 27.dp.toPx()), CornerRadius(14.dp.toPx()))
                 },
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Top,
         ) {
             StudioPage.entries.forEach { destination ->
                 val active = page == destination
-                val interactions = remember { MutableInteractionSource() }
-                val pressed by interactions.collectIsPressedAsState()
-                val iconScale by animateFloatAsState(if (pressed) .87f else if (active) 1.06f else 1f,
-                    spring(dampingRatio = .82f, stiffness = 850f), label = "tab press")
+                val iconScale by animateFloatAsState(if (active) 1.06f else 1f,
+                    spring(dampingRatio = .88f, stiffness = 850f), label = "selected destination")
                 val tint by animateColorAsState(
                     if (active) colors.onPrimaryContainer else colors.onSurfaceVariant,
                     tween(160), label = "destination ink",
                 )
                 Column(
-                    Modifier.weight(1f).heightIn(min = 54.dp).clip(RoundedCornerShape(22.dp))
-                        .selectable(active, role = Role.Tab, interactionSource = interactions,
-                            indication = ripple(), onClick = { onPage(destination) })
+                    Modifier.weight(1f).heightIn(min = 54.dp)
+                        .studioControl(shape, selected = active, role = Role.Tab, pressedScale = .94f) {
+                            onPage(destination)
+                        }
                         .padding(top = 4.dp, bottom = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Top,
@@ -207,6 +203,7 @@ private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
                     }
                     Spacer(Modifier.height(1.dp))
                     Text(destination.title, style = MaterialTheme.typography.labelMedium, color = tint,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         textAlign = TextAlign.Center)
                 }
             }
@@ -222,20 +219,12 @@ internal fun PhoneProjectCard(
     enabled: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
-    val interactions = remember { MutableInteractionSource() }
-    val pressed by interactions.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) .982f else 1f,
-        spring(stiffness = 800f), label = "project card press")
     val shape = RoundedCornerShape(23.dp)
     Box(
-        Modifier.widthIn(max = 476.dp).fillMaxWidth().graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-            alpha = if (enabled) 1f else .7f
-        }
-            .clip(shape).background(colors.surface).border(1.dp, colors.outlineVariant, shape)
-            .clickable(enabled = enabled, interactionSource = interactions, indication = ripple(),
-                role = Role.Button, onClick = onClick),
+        Modifier.widthIn(max = 476.dp).fillMaxWidth()
+            .studioControl(shape, enabled = enabled, pressedScale = .982f, onClick = onClick)
+            .alpha(if (enabled) 1f else .62f)
+            .background(colors.surface, shape).border(1.dp, colors.outlineVariant, shape),
     ) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 92.dp).padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
@@ -318,27 +307,20 @@ internal fun StudioIconButton(
     fill: Color = Color.Transparent,
     onClick: () -> Unit,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
 ) {
-    val interactions = remember { MutableInteractionSource() }
-    val pressed by interactions.collectIsPressedAsState()
-    val ink by animateColorAsState(tint, tween(145), label = "icon tint")
-    val surface by animateColorAsState(fill, tween(155), label = "icon surface")
-    val scale by animateFloatAsState(if (pressed) .91f else 1f,
-        spring(stiffness = 900f), label = "icon press")
+    val colors = MaterialTheme.colorScheme
+    val ink by animateColorAsState(if (enabled) tint else colors.onSurface.copy(alpha = .38f),
+        tween(145), label = "icon tint")
+    val surface by animateColorAsState(if (enabled || fill == Color.Transparent) fill else colors.onSurface.copy(alpha = .12f),
+        tween(155), label = "icon surface")
     Box(
-        Modifier.size(48.dp).clip(CircleShape)
-            .clickable(enabled = enabled, role = Role.Button, interactionSource = interactions,
-                indication = ripple(), onClick = onClick)
-            .semantics { contentDescription = label },
+        modifier.size(48.dp).semantics { contentDescription = label }
+            .studioControl(CircleShape, enabled = enabled, pressedScale = .91f, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            Modifier.size(40.dp).graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                alpha = if (enabled) 1f else .62f
-            }
-                .background(surface, CircleShape),
+            Modifier.size(40.dp).background(surface, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
             AnimatedContent(symbol, transitionSpec = {

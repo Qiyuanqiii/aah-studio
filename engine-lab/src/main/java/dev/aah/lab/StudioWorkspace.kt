@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -17,7 +18,7 @@ internal fun StudioProjects(
     project: ProjectSession, enabled: Boolean, openProject: () -> Unit, createProject: () -> Unit,
     chooseProject: () -> Unit, chooseWorkspace: () -> Unit, forget: (Boolean) -> Unit,
     editor: () -> Unit, build: () -> Unit, onArtifact: () -> Unit,
-    privateWorkspace: () -> Unit, onReview: () -> Unit, onGradle: (() -> Unit)?,
+    privateWorkspace: () -> Unit, onReview: () -> Unit, onGradle: (() -> Unit)?, importSkill: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val hasProject = project.uri != null
@@ -43,13 +44,14 @@ internal fun StudioProjects(
                         }
                     }
                     StudioToolRow {
-                        StudioToolAction(StudioSymbol.Git, "变更审阅", enabled, onReview)
-                        onGradle?.let { StudioToolAction(StudioSymbol.History, "Gradle 作业", enabled, it) }
+                        StudioToolAction(StudioSymbol.Git, "变更审阅", enabled, action = onReview)
+                        onGradle?.let { StudioToolAction(StudioSymbol.History, "Gradle 作业", enabled, action = it) }
                     }
                 }
-                if (project.apk != null) StudioArtifactCard(project, onArtifact)
+                if (project.apk != null) StudioArtifactCard(project, onArtifact, enabled = enabled)
                 HorizontalDivider(color = colors.outlineVariant)
                 Column {
+                    ToolRow("导入技能", StudioSymbol.Download, importSkill, "SKILL.md 或 ZIP 压缩包", enabled)
                     ToolRow("更换工程", StudioSymbol.FolderOpen, chooseProject, enabled = enabled)
                     ToolRow("新建工程", StudioSymbol.Plus, createProject, enabled = enabled)
                 }
@@ -90,12 +92,16 @@ private fun RemoveGrantAction(label: String, enabled: Boolean, onClick: () -> Un
 }
 
 @Composable
-private fun ProjectActionPair(content: @Composable (Modifier) -> Unit) {
-    BoxWithConstraints(Modifier.widthIn(max = 480.dp).fillMaxWidth()) {
+internal fun ProjectActionPair(
+    modifier: Modifier = Modifier.widthIn(max = 480.dp),
+    iconAndPadding: Dp = 48.dp + 16.dp + 6.dp,
+    content: @Composable (Modifier) -> Unit,
+) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
         val gap = 10.dp
         val fontSize = MaterialTheme.typography.labelLarge.fontSize
         // Reserve button padding, the icon and its gap, then space for the longer label.
-        val buttonWidth = 48.dp + 16.dp + 6.dp + with(LocalDensity.current) { fontSize.toDp() * 5 }
+        val buttonWidth = iconAndPadding + with(LocalDensity.current) { fontSize.toDp() * 5 }
         if (maxWidth >= buttonWidth * 2 + gap) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
                 content(Modifier.weight(1f).heightIn(min = 48.dp))
@@ -177,8 +183,8 @@ internal fun ProjectApkActions(
             ToolButtonLabel(StudioSymbol.Download, "导出 APK")
         }
     }
-    StudioToolAction(StudioSymbol.Eye, "在对话中验收", enabled, verify)
+    StudioToolAction(StudioSymbol.Eye, "在对话中验收", enabled, action = verify)
     HorizontalDivider(Modifier.padding(top = 10.dp), color = MaterialTheme.colorScheme.outlineVariant)
-    StudioToolAction(screenshot.symbol, screenshot.label, enabled, screenshot.toggle)
+    StudioToolAction(screenshot.symbol, screenshot.label, enabled, action = screenshot.toggle)
     screenshot.uri?.let { BuildScreenshotImage(it) }
 }

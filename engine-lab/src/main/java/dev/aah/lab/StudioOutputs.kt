@@ -84,13 +84,14 @@ internal fun StudioProjectFileLinks(
     files: StudioFiles, enabled: Boolean, preview: String?, review: () -> Unit, open: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    var allFiles by rememberSaveable(files.taskFiles) { mutableStateOf(false) }
+    val active = enabled && LocalStudioActive.current
+    var allFiles by rememberSaveable(files.taskFiles, active) { mutableStateOf(false) }
     val paths = files.taskFiles
     if (paths.isNotEmpty()) Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(if (files.changed.isEmpty()) "交付文件" else "本次文件", Modifier.weight(1f),
                 style = MaterialTheme.typography.titleSmall)
-            if (files.changed.isNotEmpty()) StudioToolAction(StudioSymbol.Git, "变更审阅", enabled, review)
+            if (files.changed.isNotEmpty()) StudioToolAction(StudioSymbol.Git, "变更审阅", enabled, action = review)
         }
         val names = remember(paths) { paths.groupingBy { it.substringAfterLast('/') }.eachCount() }
         val fileRow: @Composable (String) -> Unit = { path ->
@@ -101,8 +102,8 @@ internal fun StudioProjectFileLinks(
         }
         paths.take(3).forEach { path -> fileRow(path) }
         if (paths.size > 3) {
-            TextButton(onClick = { allFiles = true }) { Text("全部 ${paths.size} 个文件") }
-            if (allFiles) ToolDialogFrame("全部文件", StudioSymbol.Files, onDismiss = { allFiles = false }) {
+            TextButton(onClick = { allFiles = true }, enabled = active) { Text("全部 ${paths.size} 个文件") }
+            if (allFiles && active) ToolDialogFrame("全部文件", StudioSymbol.Files, onDismiss = { allFiles = false }) {
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
                     items(paths) { path -> fileRow(path) }
                 }
@@ -110,19 +111,19 @@ internal fun StudioProjectFileLinks(
         }
     }
     if (files.otherSvg.isNotEmpty()) {
-        var menu by remember { mutableStateOf(false) }
+        var menu by remember(active) { mutableStateOf(false) }
         Box {
-            StudioToolAction(StudioSymbol.Folder, "工程中的 SVG", enabled) { menu = true }
-            DropdownMenu(menu, onDismissRequest = { menu = false }, containerColor = colors.surface,
+            StudioToolAction(StudioSymbol.Folder, "工程中的 SVG", active, Modifier.studioMenuState(menu && active)) { menu = true }
+            DropdownMenu(menu && active, onDismissRequest = { menu = false }, containerColor = colors.surface,
                 shape = MaterialTheme.shapes.medium) {
                 files.otherSvg.forEach { path ->
                     DropdownMenuItem(text = {
                         Column {
-                            Text(path.substringAfterLast('/'))
-                            Text(path.substringBeforeLast('/', ""), style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(path.substringAfterLast('/'), maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                            if ('/' in path) Text(path.substringBeforeLast('/'), style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                         }
-                    }, onClick = { menu = false; open(path) })
+                    }, enabled = menu && active, onClick = { menu = false; open(path) })
                 }
             }
         }
@@ -132,7 +133,7 @@ internal fun StudioProjectFileLinks(
 
 @Composable
 internal fun StudioPreviewPane(
-    uri: Uri, path: String, revision: Int, onClose: () -> Unit, onEdit: () -> Unit, modifier: Modifier,
+    uri: Uri, path: String, revision: Int, onClose: () -> Unit, onEdit: () -> Unit, enabled: Boolean, modifier: Modifier,
 ) = key(uri, path, revision) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
@@ -170,17 +171,11 @@ internal fun StudioPreviewPane(
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            SingleChoiceSegmentedButtonRow {
-                listOf("预览", "源码").forEachIndexed { index, label ->
-                    SegmentedButton(selected = source == (index == 1), onClick = { source = index == 1 },
-                        enabled = code != null, shape = SegmentedButtonDefaults.itemShape(index, 2), icon = {}) {
-                        Text(label, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
+        FlowRow(Modifier.fillMaxWidth().padding(6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            StudioChoices(listOf("预览", "源码"), if (source) 1 else 0, enabled = code != null) {
+                source = it == 1
             }
-            Spacer(Modifier.weight(1f))
-            StudioToolAction(StudioSymbol.Files, "打开文件", action = onEdit)
+            StudioToolAction(StudioSymbol.Files, "打开文件", enabled, action = onEdit)
         }
     }
 }

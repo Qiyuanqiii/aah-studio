@@ -32,7 +32,7 @@ internal class AndroidProjectTools(
 ) : SampleTools {
     private var currentTree = tree
     var captureInput: (File) -> Unit = {}
-    var gradleBuild: (suspend (AndroidProjectTree) -> Pair<ProjectApk, String>)? = null
+    var gradleBuild: (suspend (AndroidProjectTree) -> GradleApkResult)? = null
     private val tree: AndroidProjectTree get() = checkNotNull(currentTree) { "请先调用 create_project 创建工程" }
     val hasCreatedProject get() = createChild != null && currentTree != null
     @Volatile var lastBuildSucceeded: Boolean? = null
@@ -76,7 +76,7 @@ internal class AndroidProjectTools(
     override fun searchProject(query: String, directory: String, after: String, regex: Boolean, glob: String): String = buildString {
         val root = directory.takeUnless { it == "." }.orEmpty()
         val page = tree.searchRepository(query, root, after.takeIf(String::isNotEmpty)?.let(ProjectSearchCursor::decode), regex, glob)
-        for (match in page.matches) appendLine("${match.path}:${match.line} ${match.preview}")
+        for (match in page.matches) appendLine("${match.path}:${match.line} ${match.preview}${match.columnHint}")
         if (page.skippedLongLines > 0) {
             appendLine("[Regex search skipped ${page.skippedLongLines} lines longer than 16384 characters on this page.]")
         }
@@ -95,8 +95,12 @@ internal class AndroidProjectTools(
 
     override fun readProjectLines(path: String, firstLine: Int): String = readProjectLines(path, firstLine, 1)
 
-    override fun readProjectLines(path: String, firstLine: Int, firstColumn: Int): String = buildString {
-        val page = tree.readRepositoryPage(path, ProjectTextPosition(firstLine, firstColumn), 10_000, 100)
+    override fun readProjectLines(path: String, firstLine: Int, firstColumn: Int): String =
+        readProjectLines(path, firstLine, firstColumn, PROJECT_PAGE_LINES, PROJECT_PAGE_CHARS)
+
+    override fun readProjectLines(path: String, firstLine: Int, firstColumn: Int, maxLines: Int, maxChars: Int): String = buildString {
+        checkProjectPageLimits(maxLines, maxChars)
+        val page = tree.readRepositoryPage(path, ProjectTextPosition(firstLine, firstColumn), maxChars, maxLines)
         if (page.content.isNotEmpty()) {
             val lines = page.content.lines()
             val trailingNewline = page.content.last() in "\r\n"
@@ -164,7 +168,8 @@ internal class AndroidProjectTools(
                 }
             }
         }
-        return runProjectScript(context, script, if (path.isEmpty()) "" else tree.readFile(path))
+        val input = if (path.isEmpty()) "" else runInterruptible(Dispatchers.IO) { tree.readScriptInput(path) }
+        return runProjectScript(context, script, input)
     }
 
     override fun replaceInFile(path: String, old: String, new: String): String {
@@ -209,14 +214,15 @@ internal class AndroidProjectTools(
         lastBuildTestReport = null
         onArtifact(null)
         check(runInterruptible { tree.hasAppModule() }) { "此目录没有 app 模块，无法构建 Android APK" }
-        val worker = gradleBuild
-        if (worker != null && tree.hasGradleWrapper()) {
+        if (runInterruptible { tree.hasGradleWrapper() }) {
+            val worker = gradleBuild ?: throw TaskHold(RunPhase.REVIEW, "此工程需要 Gradle 构建器，请先在工程工具中进行构建预检")
             report("使用工程指定的 Gradle 构建")
-            val (apk, diagnostics) = worker(tree)
-            lastBuildTestReport = diagnostics.lineSequence().firstOrNull { it.startsWith("JUnit · ") }
+            val (apk, diagnostics, testReport) = worker(tree)
+            lastBuildTestReport = testReport
             onArtifact(apk)
             lastBuildSucceeded = true
-            val summary = "已生成调试 APK · ${apk.applicationId} · ${apk.file.length()} 字节"
+            val summary = "已生成调试 APK · ${apk.applicationId} · ${apk.file.length()} 字节" +
+                if (testReport == null) "\n未确认有实际执行且通过的 JUnit 测试" else ""
             report(diagnostics)
             report(summary)
             return@withContext "$diagnostics\n$summary"
