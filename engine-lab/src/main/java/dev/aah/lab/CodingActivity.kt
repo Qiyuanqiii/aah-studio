@@ -606,9 +606,18 @@ open class CodingActivity : ComponentActivity() {
                         keyboard?.show()
                         focusComposer = false
                     }
+                    val progress by queue.liveProgress.collectAsState()
+                    val live = progress?.takeIf {
+                        displayedRecord?.changeId == it.changeId && displayedAttempt == it.attempt
+                    }?.snapshot
+                    // The persisted reply is already present in the terminal record, before
+                    // the saved-session refresh effect. Replace the draft on that same frame.
+                    val reply = if (displayedRecord?.run?.kind == RunKind.MODEL &&
+                        displayedRecord.status == StudioTaskStatus.COMPLETED
+                    ) displayText(displayedRecord.reply().orEmpty()) else latestReply
                     StudioSession(
                         mode, project, if (showRecord) title else "",
-                        if (showRecord) output else "", if (showRecord) latestReply else "",
+                        if (showRecord) output else "", if (showRecord) reply else "",
                         running, task, { task = it }, controlsEnabled,
                         settings?.let { if (it.chatGpt == null) it.model else "ChatGPT 方案 · ${it.model}" },
                         displayedRecord?.run?.takeIf { running && it.kind == RunKind.MODEL }?.engine ?: defaultEngine,
@@ -622,7 +631,7 @@ open class CodingActivity : ComponentActivity() {
                         } else null,
                         onArtifact = { if (wide) deskTab = DeskTab.BUILD else openArtifactActions() },
                         onSource = ::openProjectFile, record = displayedRecord, journal = changeJournal,
-                        revision = fileRevision, wide = wide, inputFocus = inputFocus, onReview = {
+                        revision = fileRevision, wide = wide, inputFocus = inputFocus, live = live, onReview = {
                             reviewId = displayedRecord?.changeId
                             reviewingChanges = true
                         },

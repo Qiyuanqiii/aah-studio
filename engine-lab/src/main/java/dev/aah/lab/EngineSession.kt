@@ -156,6 +156,7 @@ class EngineSession @JvmOverloads constructor(
         projectPreflight: String? = null,
         currentUserAdjustment: (() -> String?)? = null,
         admitTool: ((String, JsonObject) -> Unit)? = null,
+        toolStarted: ((String) -> (JsonObject?) -> Unit)? = null,
         authorizeTool: suspend (String, JsonObject) -> Unit,
     ): RunResult {
         require(provider == null || (endpoint == null && token == null)) { "只能指定一种模型连接" }
@@ -233,7 +234,7 @@ class EngineSession @JvmOverloads constructor(
                 "${JsonPrimitive(projectInstructions)}\n\nUser request:\n$task"
         } else task
 
-        val executor = ToolExecutor(log)
+        val executor = ToolExecutor(log, toolStarted)
         val input = AgentTurn(
             model, mode,
             if (kind == AgentEngineKind.KOTLIN && toolsSpec.isNotEmpty() && !aahProject) "$AAH_GUIDANCE\n$instructions" else instructions,
@@ -467,7 +468,10 @@ class EngineSession @JvmOverloads constructor(
         }
     }
 
-    private class ToolExecutor(private val log: (String) -> Unit) {
+    private class ToolExecutor(
+        private val log: (String) -> Unit,
+        private val toolStarted: ((String) -> (JsonObject?) -> Unit)? = null,
+    ) {
         private var gitStatusSnapshot: String? = null
 
         suspend fun invoke(
@@ -488,6 +492,15 @@ class EngineSession @JvmOverloads constructor(
             }
             val schema = allowedTools.getValue(requireNotNull(name))
             if (!matchesSchema(arguments, schema)) return toolResult(false, "Arguments do not match the tool schema.")
+            var endProgress: ((JsonObject?) -> Unit)? = null
+            // The observer is presentation-only. Do not let it change approvals or dispatch.
+            fun report(result: JsonObject?) {
+                val end = endProgress
+                endProgress = null
+                try { end?.invoke(result) } catch (_: Exception) { }
+            }
+            fun observedResult(success: Boolean, text: String, scopeChanged: Boolean = false) =
+                toolResult(success, text, scopeChanged).also(::report)
             return try {
                 if (name == "read_project_lines") {
                     checkProjectPageLimits(arguments.int("max_lines", PROJECT_PAGE_LINES), arguments.int("max_chars", PROJECT_PAGE_CHARS))
@@ -497,6 +510,7 @@ class EngineSession @JvmOverloads constructor(
                     // The user's scope can narrow while an approval dialog is on screen.
                     // Admit at actual dispatch, including delegated workflow and extension tools.
                     admitTool?.invoke(name, arguments)
+                    endProgress = try { toolStarted?.invoke(name) } catch (_: Exception) { null }
                     extensions[name]?.execute?.invoke(arguments) ?: when (name) {
                         "run_project_script" -> {
                             val path = arguments.requiredString("path")
@@ -634,29 +648,31 @@ class EngineSession @JvmOverloads constructor(
                     "test_project" -> (Json.parseToJsonElement(result) as JsonObject).string("status") == "passed"
                     else -> true
                 }
-                toolResult(applied, result.take(MAX_TOOL_TEXT))
+                observedResult(applied, result.take(MAX_TOOL_TEXT))
             } catch (cancelled: CancellationException) {
+                report(null)
                 throw cancelled
             } catch (denied: ToolApprovalDenied) {
                 log("审批已拦截 $name")
+                report(null)
                 throw denied
             } catch (changed: StudioTaskScopeChanged) {
                 val message = changed.message ?: "用户已收窄当前任务范围"
                 log("$name · $message")
-                toolResult(false, message, scopeChanged = true)
+                observedResult(false, message, scopeChanged = true)
             } catch (conflict: ProjectFileChanged) {
                 log(conflict.message.orEmpty())
-                toolResult(false, conflict.message.orEmpty())
+                observedResult(false, conflict.message.orEmpty())
             } catch (error: DocumentReadException) {
                 val message = error.message ?: "无法读取所选文件"
                 log(message)
-                toolResult(false, message)
+                observedResult(false, message)
             } catch (error: Exception) {
                 if (name == "compile_test" && error is IllegalStateException) {
-                    return toolResult(false, "Compilation or test failed:\n" + error.message.orEmpty().take(6000))
+                    return observedResult(false, "Compilation or test failed:\n" + error.message.orEmpty().take(6000))
                 }
                 if (name == "patch_source" && error is IllegalArgumentException) {
-                    return toolResult(false, "No change was made. The old_text must occur exactly once, including spaces " +
+                    return observedResult(false, "No change was made. The old_text must occur exactly once, including spaces " +
                         "and line breaks. Do not flatten multiple lines. Retry with a smaller, single-line expression " +
                         "copied literally from read_source and replace only that fragment.")
                 }
@@ -665,10 +681,10 @@ class EngineSession @JvmOverloads constructor(
                 ) {
                     val message = (error.message ?: error.javaClass.simpleName).take(6000)
                     log("$name · $message")
-                    return toolResult(false, message)
+                    return observedResult(false, message)
                 }
                 log("工具 $name 调用失败")
-                toolResult(false, "The tool rejected the arguments or failed to execute.")
+                observedResult(false, "The tool rejected the arguments or failed to execute.")
             }
         }
     }
@@ -1146,13 +1162,14 @@ class EngineSession @JvmOverloads constructor(
             log: (String) -> Unit,
             onToolResult: (String, JsonObject, JsonObject) -> Unit,
             admitTool: ((String, JsonObject) -> Unit)? = null,
+            toolStarted: ((String) -> (JsonObject?) -> Unit)? = null,
             authorize: suspend (String, JsonObject) -> Unit,
         ): suspend (String, JsonObject) -> String {
             val extensions = extensionTools.associateBy(AgentExtensionTool::name)
             val allowed = (specs(mode, null, enableProjectScripts, enableGradleJobs) + extensionTools.map(AgentExtensionTool::spec))
                 .associate { it.requiredString("name") to it.requiredObject("inputSchema") }
                 .filterKeys { it !in studioOrchestrationTools }
-            val executor = ToolExecutor(log)
+            val executor = ToolExecutor(log, toolStarted)
             return { name, args ->
                 val params = buildJsonObject { put("tool", name); put("arguments", args) }
                 val result = executor.invoke(params, tools, allowed, extensions, authorize, gate, admitTool)
