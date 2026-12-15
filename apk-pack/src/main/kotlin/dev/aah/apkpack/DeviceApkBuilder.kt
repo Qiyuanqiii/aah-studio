@@ -86,15 +86,16 @@ class DeviceApkBuilder(context: Context) {
         ApkResources(apk, sourceFiles, applicationId, minSdk, targetSdk, versionCode)
     }
 
-    /** Package the project's compiled DEX, standalone runtime and linked APK before applying a device signature. */
+    /** Package the project's compiled DEX, standalone runtime and linked APK, then sign with the imported key or the device key. */
     suspend fun assemble(
         resources: ApkResources,
         projectDex: List<File>,
         dependencyDex: List<File>,
         runtimeEntries: Map<String, File>,
         output: File,
+        releaseKey: ReleaseSigningKey? = null,
     ): File = withContext(Dispatchers.IO) {
-        ApkSigning(app).assemble(resources, projectDex, dependencyDex, runtimeEntries, output.absoluteFile)
+        ApkSigning(app).assemble(resources, projectDex, dependencyDex, runtimeEntries, output.absoluteFile, releaseKey)
     }
 
     private fun unpackLibrary(archive: File, directory: File): ResourceLibrary {

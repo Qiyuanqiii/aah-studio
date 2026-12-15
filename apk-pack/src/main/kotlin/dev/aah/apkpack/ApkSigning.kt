@@ -14,11 +14,43 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.PrivateKey
 import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
+
+/**
+ * 跨模块传递签名材料的唯一形态：apk-pack 不依赖 engine-lab，
+ * keystore 原文与两个口令都不越过这条边界，只传私钥与证书链。
+ */
+class ReleaseSigningKey(
+    val alias: String,
+    val privateKey: PrivateKey,
+    val certificateChain: List<X509Certificate>,
+) {
+    val certificate: X509Certificate get() = certificateChain.first()
+
+    /** 签名证书 SHA-256 指纹，小写十六进制。 */
+    val sha256: String = MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
+        .joinToString("") { "%02x".format(it) }
+
+    override fun toString(): String = "ReleaseSigningKey(alias=$alias, sha256=$sha256)"
+}
+
+/** 签名方案只此一处：构建链与自检测试共用，改这里两边一起变。 */
+internal fun ReleaseSigningKey.signerConfig(): ApkSigner.SignerConfig =
+    ApkSigner.SignerConfig.Builder("AAH", KeyConfig.Jca(privateKey), certificateChain).build()
+
+/** 签完必须自检：v2 与 v3 都要通过，且签名者唯一并正是这把密钥。 */
+internal fun ApkVerifier.Result.checkSignedBy(key: ReleaseSigningKey) {
+    check(isVerified && isVerifiedUsingV2Scheme && isVerifiedUsingV3Scheme &&
+        signerCertificates.singleOrNull() == key.certificate) {
+        "APK 签名校验失败\n${allErrors.joinToString("\n")}"
+    }
+}
 
 internal class ApkSigning(private val app: Context) {
     fun assemble(
@@ -27,6 +59,7 @@ internal class ApkSigning(private val app: Context) {
         dependencyDex: List<File>,
         runtimeEntries: Map<String, File>,
         output: File,
+        releaseKey: ReleaseSigningKey? = null,
     ): File {
         require(projectDex.isNotEmpty()) { "缺少项目 DEX" }
         val dex = projectDex + dependencyDex
@@ -40,10 +73,8 @@ internal class ApkSigning(private val app: Context) {
         val signed = File(signingDirectory, "signed.apk")
         try {
             packageApk(resources.resourcesApk, dex, runtimeEntries, unsigned)
-            val key = signingKey()
-            val signer = ApkSigner.SignerConfig.Builder("AAH", KeyConfig.Jca(key.privateKey),
-                listOf(key.certificate as X509Certificate)).build()
-            ApkSigner.Builder(listOf(signer))
+            val key = releaseKey ?: deviceSigningKey()
+            ApkSigner.Builder(listOf(key.signerConfig()))
                 .setInputApk(unsigned)
                 .setOutputApk(signed)
                 .setMinSdkVersion(resources.minSdk)
@@ -56,11 +87,7 @@ internal class ApkSigning(private val app: Context) {
                 .setLibraryPageAlignmentBytes(16_384)
                 .build()
                 .sign()
-            val verification = ApkVerifier.Builder(signed).setMinCheckedPlatformVersion(24).build().verify()
-            check(verification.isVerified && verification.isVerifiedUsingV2Scheme && verification.isVerifiedUsingV3Scheme &&
-                verification.signerCertificates.singleOrNull() == key.certificate) {
-                "APK 签名校验失败\n${verification.allErrors.joinToString("\n")}"
-            }
+            ApkVerifier.Builder(signed).setMinCheckedPlatformVersion(24).build().verify().checkSignedBy(key)
             @Suppress("DEPRECATION")
             val packageInfo = app.packageManager.getPackageArchiveInfo(signed.path, 0)
             check(packageInfo != null && packageInfo.packageName == resources.applicationId &&
@@ -112,7 +139,7 @@ internal class ApkSigning(private val app: Context) {
 
     private fun newEntry(name: String) = ZipEntry(name).apply { time = 0 }
 
-    private fun signingKey(): KeyStore.PrivateKeyEntry = synchronized(keyLock) {
+    private fun deviceSigningKey(): ReleaseSigningKey = synchronized(keyLock) {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         if (!store.containsAlias(keyAlias)) {
             val spec = KeyGenParameterSpec.Builder(keyAlias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
@@ -122,7 +149,8 @@ internal class ApkSigning(private val app: Context) {
             KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply { initialize(spec) }
                 .generateKeyPair()
         }
-        store.getEntry(keyAlias, null) as KeyStore.PrivateKeyEntry
+        val entry = store.getEntry(keyAlias, null) as KeyStore.PrivateKeyEntry
+        ReleaseSigningKey(keyAlias, entry.privateKey, listOf(entry.certificate as X509Certificate))
     }
 
     private companion object {
