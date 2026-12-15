@@ -3,6 +3,7 @@ package dev.aah.lab
 import android.content.Context
 import dev.aah.apkpack.ApkResources
 import dev.aah.apkpack.DeviceApkBuilder
+import dev.aah.apkpack.ReleaseSigningKey
 import dev.aah.lab.compiler.ComposeBuildDependencies
 import dev.aah.lab.compiler.ComposeCompilation
 import dev.aah.lab.compiler.ComposeSdk
@@ -258,6 +259,8 @@ internal class AndroidProjectTools(
             report(summary)
             return@withContext "$diagnostics\n$summary"
         }
+        // A saved configuration that cannot be read fails the build here; it never degrades to the device key.
+        val releaseKey = runInterruptible { ReleaseSigningStore(context).identity() }.toReleaseSigningKey()
         compileOffline(tree, "android-build-", capture = captureInput) { result ->
             val (work, project, builder, resources, sdk, compilation) = result
             val tests = compilation.tests
@@ -267,9 +270,9 @@ internal class AndroidProjectTools(
             beforePackage(tests)
             check(tests == null || tests.passed) { testSummary }
             currentCoroutineContext().ensureActive()
-            report("打包并校验签名")
+            report(if (releaseKey == null) "打包并校验签名" else "使用导入的自有密钥打包并校验签名")
             val output = builder.assemble(resources, compilation.dex, sdk.dependencyDex,
-                sdk.runtimeEntries + compilation.runtimeEntries, work.resolve("debug.apk"))
+                sdk.runtimeEntries + compilation.runtimeEntries, work.resolve("debug.apk"), releaseKey)
             check(output.isFile && output.length() > 0) { "打包工具未输出 APK" }
             currentCoroutineContext().ensureActive()
             beforePackage(tests)
@@ -278,9 +281,13 @@ internal class AndroidProjectTools(
             Files.move(output.toPath(), published.toPath(), ATOMIC_MOVE)
             onArtifact(ProjectApk(published, project.applicationId))
             lastBuildSucceeded = true
-            val summary = "已生成调试 APK · ${project.applicationId} · ${published.length()} 字节"
+            val summary = (if (releaseKey == null) "已生成调试 APK" else "已生成签名 APK") +
+                " · ${project.applicationId} · ${published.length()} 字节"
+            // The summary stays the last reported line so the desk keeps recognising a generated build.
+            if (releaseKey != null) report(releaseSigningNote(releaseKey.sha256))
             report(summary)
-            "$testSummary\n$summary\nAPK 保存在 AAH 私有目录。请在 Android 工程中使用「安装 APK」或「导出 APK」。"
+            val signing = if (releaseKey == null) "" else "\n${releaseSigningNote(releaseKey.sha256)}"
+            "$testSummary\n$summary$signing\nAPK 保存在 AAH 私有目录。请在 Android 工程中使用「安装 APK」或「导出 APK」。"
         }
     }
 
@@ -353,6 +360,13 @@ internal class AndroidProjectTools(
         } finally { work.deleteRecursively() }
     }
 }
+
+/** 未导入自有密钥时为 null，构建链沿用设备内自生成密钥；keystore 原文与口令不会进入 apk-pack。 */
+internal fun SigningIdentity?.toReleaseSigningKey(): ReleaseSigningKey? =
+    this?.let { ReleaseSigningKey(it.alias, it.privateKey, it.certificateChain) }
+
+/** 回执与构建记录里的签名身份：只有证书指纹，别名、口令与密钥材料都不写。 */
+internal fun releaseSigningNote(signerSha256: String): String = "签名身份 · 自有密钥 · 证书 SHA-256 $signerSha256"
 
 /** Evidence is derived from the compiler/runner result, not from arbitrary text in diagnostics. */
 internal fun projectJUnitResult(result: DeviceCompiler.Result?): String = buildJsonObject {
