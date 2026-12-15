@@ -263,7 +263,7 @@ class EngineSession @JvmOverloads constructor(
                     // Raw relay coordinates are retained for the existing app-server protocol probes.
                     provider?.start()
                     turn.runCodex(provider?.endpoint ?: requireNotNull(endpoint),
-                        provider?.token ?: requireNotNull(token), task) {
+                        provider?.token ?: requireNotNull(token), task, provider?.usesChatGptPlan == true) {
                         tools is AndroidProjectTools && tools.hasCreatedProject
                     }
                 }
@@ -279,7 +279,7 @@ class EngineSession @JvmOverloads constructor(
     }
 
     private suspend fun AgentTurn.runCodex(
-        endpoint: String, token: String, task: String, createdProject: () -> Boolean,
+        endpoint: String, token: String, task: String, usesChatGptPlan: Boolean, createdProject: () -> Boolean,
     ): RunResult {
         val relay = URI(endpoint)
         require(relay.scheme == "http" && relay.rawAuthority == "127.0.0.1:${relay.port}" &&
@@ -290,7 +290,7 @@ class EngineSession @JvmOverloads constructor(
         return withServer("http://127.0.0.1:${relay.port}", token, model, log,
             requestRetries = if (mode.androidProject) 2 else 0, responseIdleTimeoutMillis = mode.timeoutMillis,
         ) { cwd, server ->
-            server.initialize()
+            server.initialize(usesChatGptPlan)
             val start = server.request(2, "thread/start", buildJsonObject {
                 put("cwd", cwd.absolutePath)
                 put("model", model)
@@ -686,11 +686,11 @@ class EngineSession @JvmOverloads constructor(
             }
         }
 
-        suspend fun initialize() {
+        suspend fun initialize(usesChatGptPlan: Boolean = false) {
             val response = request(1, "initialize", buildJsonObject {
                 put("clientInfo", buildJsonObject {
-                    put("name", "aah_engine_lab")
-                    put("title", "AAH Engine Lab")
+                    put("name", if (usesChatGptPlan) "aah_studio" else "aah_engine_lab")
+                    put("title", if (usesChatGptPlan) "AAH Studio" else "AAH Engine Lab")
                     put("version", "0.1.0")
                 })
                 put("capabilities", buildJsonObject { put("experimentalApi", true) })

@@ -26,7 +26,8 @@ import androidx.compose.ui.unit.dp
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private enum class SettingsPage(val title: String) {
-    ROOT("设置"), MODEL("模型与连接"), APPROVALS("工具审批"), THEME("主题"),
+    ROOT("设置"), MODEL("模型与连接"), APPROVALS("工具审批"),
+    THEME("主题"), PLAN("ChatGPT 方案"),
 }
 
 @Composable
@@ -34,16 +35,21 @@ internal fun StudioSettings(
     current: ProviderSettings?, approvalMode: ApprovalMode, editable: Boolean, saveApproval: (ApprovalMode) -> Unit,
     engine: AgentEngineKind, saveEngine: (AgentEngineKind) -> Unit,
     openExtensions: () -> Unit, dismiss: () -> Unit, submitAfterSettings: Boolean = false,
-    openAccessibility: () -> Unit, save: (ProviderSettings) -> Unit,
+    openAccessibility: () -> Unit, plans: ChatGptAccounts? = null,
+    apiKeySettings: () -> ProviderSettings? = { null }, onAccountChange: () -> Unit = {},
+    save: (ProviderSettings) -> Unit,
 ) {
     var page by rememberSaveable { mutableStateOf(SettingsPage.ROOT) }
     var showLicense by rememberSaveable { mutableStateOf(false) }
     val rootScroll = rememberScrollState()
-    var base by remember { mutableStateOf(current?.base ?: ProviderSettings.DEFAULT_BASE) }
-    var model by remember { mutableStateOf(current?.model ?: ProviderSettings.DEFAULT_MODEL) }
+    val api = remember(current, plans) {
+        current?.takeIf { it.chatGpt == null } ?: try { apiKeySettings() } catch (_: java.io.IOException) { null }
+    }
+    var base by remember { mutableStateOf(api?.base ?: ProviderSettings.DEFAULT_BASE) }
+    var model by remember { mutableStateOf(api?.model ?: ProviderSettings.DEFAULT_MODEL) }
     val address = base.trim().trimEnd('/')
     // A changed destination must never inherit a stored or freshly typed key.
-    val saved = current?.takeIf { it.base.trimEnd('/') == address }
+    val saved = api?.takeIf { it.base.trimEnd('/') == address }
     var key by remember(address) { mutableStateOf("") }
     var missingKey by remember(address, key) { mutableStateOf(false) }
     var reasoningOverride by remember { mutableStateOf<ModelReasoningEffort?>(null) }
@@ -86,6 +92,17 @@ internal fun StudioSettings(
                             onSave = { saveApproval(it); goBack() }, onClose = goBack)
                         return@form
                     }
+                    if (shown == SettingsPage.PLAN) {
+                        if (plans != null) StudioPlanSettings(plans, editable, submitAfterSettings, onAccountChange, save)
+                        return@form
+                    }
+                    if (root && plans != null) {
+                        ToolRow("ChatGPT 方案", StudioSymbol.Chat, { page = SettingsPage.PLAN },
+                            current?.chatGpt?.let { "使用中 · ${it.model} · 管理用量" } ?: "登录或选择账户")
+                        HorizontalDivider(color = colors.outlineVariant)
+                        Text(if (current?.chatGpt != null) "API Key 连接（未使用）" else "API Key 连接",
+                            style = MaterialTheme.typography.titleSmall)
+                    }
                     if (!root) {
                         OutlinedTextField(base, { base = it }, Modifier.fillMaxWidth(), label = { Text("Base URL") },
                             singleLine = true, enabled = editable, shape = fieldShape, colors = fieldColors,
@@ -100,7 +117,7 @@ internal fun StudioSettings(
                         missingKey -> "请填写 API Key"
                         key.isNotBlank() -> null
                         saved != null -> "留空沿用已保存的密钥"
-                        current != null || address != ProviderSettings.DEFAULT_BASE -> "更换服务地址后，请重新填写 API Key。"
+                        api != null || address != ProviderSettings.DEFAULT_BASE -> "更换服务地址后，请重新填写 API Key。"
                         else -> null
                     }
                     OutlinedTextField(key, { key = it }, Modifier.fillMaxWidth().focusRequester(keyFocus),
@@ -145,7 +162,11 @@ internal fun StudioSettings(
                             save(ProviderSettings(address, model.trim(), secret, reasoningEffort, tokens))
                             key = ""
                         } catch (e: Exception) { error = e.message ?: "无法保存设置" }
-                    }) { Text(if (submitAfterSettings) "保存并发送" else "保存模型") }
+                    }) { Text(when {
+                        submitAfterSettings -> "保存并发送"
+                        current?.chatGpt != null -> "切换到 API Key"
+                        else -> "保存模型"
+                    }) }
                     if (root) {
                         HorizontalDivider(Modifier.padding(vertical = 4.dp), color = colors.outlineVariant)
                         Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
