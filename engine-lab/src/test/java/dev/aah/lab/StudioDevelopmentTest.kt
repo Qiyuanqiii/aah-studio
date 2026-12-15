@@ -255,7 +255,7 @@ class StudioDevelopmentTest {
         val step = buildJsonObject { put("tap_label", "Continue"); put("expected_text", "Finished") }
         fun sequence(n: Int) = buildJsonObject { put("steps", JsonArray(List(n) { step })) }
         assertEquals(uiSteps(step), uiSteps(sequence(1)))
-        assertThrows(IllegalArgumentException::class.java) { uiSteps(sequence(9)) }
+        assertThrows(IllegalArgumentException::class.java) { uiSteps(sequence(uiStepLimit + 1)) }
         assertThrows(IllegalArgumentException::class.java) { uiSteps(JsonObject(step + sequence(1))) }
         assertNotEquals(operationId("verify_project_ui", step, "new"), operationId("verify_project_ui", step, "old"))
         assertEquals(operationId("click_screen", step, "new"), operationId("click_screen", step, "old"))
