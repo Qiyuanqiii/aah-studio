@@ -27,7 +27,20 @@ internal class AgentTurn(
     val log: (String) -> Unit = {},
     // Advisory upper bound including the next request. Only the provider reserves quota.
     val remainingRequests: (() -> Int)? = null,
+    // Studio-only user input from an explicit change to this same active task.
+    val currentUserAdjustment: (() -> String?)? = null,
 )
+
+/** One engine invocation's delivery bookkeeping. The persisted host restriction is independent. */
+internal class UserAdjustmentDelivery(private val current: (() -> String?)?) {
+    private var delivered: String? = null
+
+    fun pending(): String? = current?.invoke()?.takeIf { it != delivered }
+
+    fun delivered(text: String?) {
+        if (text != null) delivered = text
+    }
+}
 
 internal const val MAX_MODEL_REQUEST_BYTES = 512 * 1024
 

@@ -63,6 +63,8 @@ internal data class StudioRun(
     val inputCache: InputCache? = null,
     val latestMainInputTokens: Long? = null,
     val latestMainTokensPerSecond: Double? = null,
+    val testsOnly: Boolean = false,
+    val projectInstallStarted: Boolean = false,
 ) {
 
     val remaining get() = minutes * 60000L - elapsed
@@ -94,6 +96,8 @@ internal data class StudioRun(
         inputCache?.let { put("inputCache", it.json()) }
         latestMainInputTokens?.let { put("latestMainInputTokens", it) }
         latestMainTokensPerSecond?.let { put("latestMainTokensPerSecond", it) }
+        if (testsOnly) put("testsOnly", true)
+        if (projectInstallStarted) put("projectInstallStarted", true)
         put("repairs", repairs)
         put("reason", reason)
         put("step", step)
@@ -124,6 +128,8 @@ internal data class StudioRun(
             latestMainInputTokens = value.reportedTokenCount("latestMainInputTokens"),
             latestMainTokensPerSecond = (value["latestMainTokensPerSecond"] as? JsonPrimitive)
                 ?.takeUnless { it.isString }?.doubleOrNull?.takeIf { it.isFinite() && it > 0 },
+            testsOnly = (value["testsOnly"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: false,
+            projectInstallStarted = (value["projectInstallStarted"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: false,
             repairs = value.getValue("repairs").jsonPrimitive.int,
             reason = value.getValue("reason").jsonPrimitive.content,
             step = value.getValue("step").jsonPrimitive.content,
@@ -165,6 +171,7 @@ internal fun StudioTaskRecord.retryRecord(): StudioTaskRecord {
     val retry = StudioRun(former.kind, former.project, ApprovalMode.REQUEST,
         former.limit, former.minutes, former.rounds, attempt = former.attempt, child = former.child,
         executed = former.executed, log = former.log.takeLast(1800), engine = former.engine,
+        testsOnly = former.testsOnly, projectInstallStarted = former.projectInstallStarted,
         // Carry only duplicate guards, never a previous task's test or delivery evidence.
         evidence = JsonObject(former.evidence.filterKeys { it == "lastJobBeforeConfirmedEdit" || it.startsWith("gradleLaunch:") }),
     ).withFacts("retryOf" to changeId)

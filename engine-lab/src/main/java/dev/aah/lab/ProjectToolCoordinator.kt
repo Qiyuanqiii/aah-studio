@@ -15,6 +15,7 @@ internal class ProjectFileChanged(path: String) : IllegalStateException("本轮�
 /** One project and approval UI are shared by the parent and its children. */
 internal class ProjectToolCoordinator(
     private val onSourceChange: (confirmed: Boolean) -> Unit = {},
+    private val onProjectTest: (String) -> Unit = {},
     private val unchangedWrite: (String, JsonObject) -> Boolean = { _, _ -> false },
 ) {
     private val mutex = Mutex()
@@ -45,7 +46,11 @@ internal class ProjectToolCoordinator(
                 } catch (denied: ToolApprovalDenied) {
                     denial = denied
                     throw denied
+                } catch (changed: StudioTaskScopeChanged) {
+                    // The host withdrew authorization before the tool performed any work.
+                    throw changed
                 } catch (error: Exception) {
+                    if (dispatched && name == "test_project") onProjectTest("")
                     // A document provider can report an error after writing part of a file.
                     if (written != null && dispatched) markChanged(written)
                     if (dispatched && (written != null || name == "apply_project_patch") &&
@@ -53,6 +58,7 @@ internal class ProjectToolCoordinator(
                     throw error
                 }
                 when (name) {
+                    "test_project" -> onProjectTest(result)
                     "read_file", "read_project_lines" -> if (path != null) seen[path] = revision.getOrDefault(path, 0)
                     "read_source" -> {
                         seen[DeviceCompiler.SOURCE_PATH] = revision.getOrDefault(DeviceCompiler.SOURCE_PATH, 0)

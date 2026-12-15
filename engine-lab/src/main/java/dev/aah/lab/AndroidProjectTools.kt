@@ -1,8 +1,12 @@
 package dev.aah.lab
 
 import android.content.Context
+import dev.aah.apkpack.ApkResources
 import dev.aah.apkpack.DeviceApkBuilder
 import dev.aah.lab.compiler.ComposeBuildDependencies
+import dev.aah.lab.compiler.ComposeCompilation
+import dev.aah.lab.compiler.ComposeSdk
+import dev.aah.lab.compiler.DeviceCompiler
 import dev.aah.lab.compiler.JavaLibraryModule
 import dev.aah.maven.MavenCentralResolver
 import dev.aah.lab.compiler.ComposeSdkCompiler
@@ -10,6 +14,7 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -39,6 +44,7 @@ internal class AndroidProjectTools(
         private set
     @Volatile var lastBuildTestReport: String? = null
         private set
+    var beforePackage: (DeviceCompiler.Result?) -> Unit = {}
 
     override suspend fun createProject(directoryName: String, applicationId: String, appName: String): String {
         check(currentTree == null) { "本次任务已经选定工程目录" }
@@ -209,6 +215,31 @@ internal class AndroidProjectTools(
         onArtifact(null)
     }
 
+    override suspend fun testProject(): String = withContext(Dispatchers.IO) {
+        val project = tree
+        check(runInterruptible { project.hasAppModule() }) { "此目录没有 app 模块，无法运行 Android 工程测试" }
+        check(!runInterruptible { project.hasGradleWrapper() }) {
+            "内置测试仅适用于无 Gradle Wrapper 的工程，不会自行启动 Gradle"
+        }
+        val tests = try {
+            compileOffline(project, "android-test-") { it.compilation.tests }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (interrupted: InterruptedException) {
+            throw interrupted
+        } catch (denied: ToolApprovalDenied) {
+            throw denied
+        } catch (access: ProjectAccessException) {
+            throw access
+        } catch (access: SecurityException) {
+            throw access
+        } catch (failure: Exception) {
+            DeviceCompiler.Result("compile", false, 0, 0, failure.message ?: failure.javaClass.simpleName)
+        }
+        report(tests?.output ?: "工程中没有 JUnit 测试")
+        projectJUnitResult(tests)
+    }
+
     override suspend fun buildApk(): String = withContext(Dispatchers.IO) {
         lastBuildSucceeded = false
         lastBuildTestReport = null
@@ -227,11 +258,52 @@ internal class AndroidProjectTools(
             report(summary)
             return@withContext "$diagnostics\n$summary"
         }
-        val work = Files.createTempDirectory(context.cacheDir.toPath(), "android-build-").toFile()
-        try {
+        compileOffline(tree, "android-build-", capture = captureInput) { result ->
+            val (work, project, builder, resources, sdk, compilation) = result
+            val tests = compilation.tests
+            lastBuildTestReport = tests?.output
+            val testSummary = tests?.output ?: "工程中没有 JUnit 测试"
+            report(testSummary)
+            beforePackage(tests)
+            check(tests == null || tests.passed) { testSummary }
+            currentCoroutineContext().ensureActive()
+            report("打包并校验签名")
+            val output = builder.assemble(resources, compilation.dex, sdk.dependencyDex,
+                sdk.runtimeEntries + compilation.runtimeEntries, work.resolve("debug.apk"))
+            check(output.isFile && output.length() > 0) { "打包工具未输出 APK" }
+            currentCoroutineContext().ensureActive()
+            beforePackage(tests)
+            val published = File(context.filesDir, "project-apks").apply { mkdirs() }
+                .resolve("${UUID.randomUUID()}.apk")
+            Files.move(output.toPath(), published.toPath(), ATOMIC_MOVE)
+            onArtifact(ProjectApk(published, project.applicationId))
+            lastBuildSucceeded = true
+            val summary = "已生成调试 APK · ${project.applicationId} · ${published.length()} 字节"
+            report(summary)
+            "$testSummary\n$summary\nAPK 保存在 AAH 私有目录。请在 Android 工程中使用「安装 APK」或「导出 APK」。"
+        }
+    }
+
+    private data class OfflineCompilation(
+        val work: File,
+        val project: OfflineComposeProject,
+        val builder: DeviceApkBuilder,
+        val resources: ApkResources,
+        val sdk: ComposeSdk,
+        val compilation: ComposeCompilation,
+    )
+
+    private suspend fun <T> compileOffline(
+        tree: AndroidProjectTree,
+        prefix: String,
+        capture: ((File) -> Unit)? = null,
+        consume: suspend (OfflineCompilation) -> T,
+    ): T {
+        val work = Files.createTempDirectory(context.cacheDir.toPath(), prefix).toFile()
+        return try {
             report("正在读取工程快照")
             runInterruptible { tree.createBuildSnapshot() }.use { snapshot ->
-                captureInput(snapshot.root)
+                capture?.invoke(snapshot.root)
                 val project = try {
                     OfflineComposeProject.read(snapshot.root)
                 } catch (error: IllegalArgumentException) {
@@ -273,28 +345,26 @@ internal class AndroidProjectTools(
                     compiler.compile(module, work.resolve("classes").apply { mkdirs() },
                         sdk, resources.generatedSources, project.minSdk, dependencies)
                 }
-                val tests = compilation.tests
-                lastBuildTestReport = tests?.output
-                val testSummary = tests?.output ?: "工程中没有 JUnit 测试"
-                report(testSummary)
-                check(tests == null || tests.passed) { testSummary }
                 currentCoroutineContext().ensureActive()
-                report("打包并校验签名")
-                val output = builder.assemble(resources, compilation.dex, sdk.dependencyDex,
-                    sdk.runtimeEntries + compilation.runtimeEntries, work.resolve("debug.apk"))
-                check(output.isFile && output.length() > 0) { "打包工具未输出 APK" }
-                currentCoroutineContext().ensureActive()
-                val published = File(context.filesDir, "project-apks").apply { mkdirs() }
-                    .resolve("${UUID.randomUUID()}.apk")
-                Files.move(output.toPath(), published.toPath(), ATOMIC_MOVE)
-                onArtifact(ProjectApk(published, project.applicationId))
-                lastBuildSucceeded = true
-                val summary = "已生成调试 APK · ${project.applicationId} · ${published.length()} 字节"
-                report(summary)
-                "$testSummary\n$summary\nAPK 保存在 AAH 私有目录。请在 Android 工程中使用「安装 APK」或「导出 APK」。"
+                consume(OfflineCompilation(work, project, builder, resources, sdk, compilation))
             }
         } catch (error: LinkageError) {
             throw IllegalStateException("构建工具缺少运行依赖：${error.message ?: error.javaClass.simpleName}", error)
         } finally { work.deleteRecursively() }
     }
 }
+
+/** Evidence is derived from the compiler/runner result, not from arbitrary text in diagnostics. */
+internal fun projectJUnitResult(result: DeviceCompiler.Result?): String = buildJsonObject {
+    val status = when {
+        result == null -> "no_tests"
+        result.passed && !result.noTests && result.testsRun > 0 && result.failures == 0 -> "passed"
+        !result.passed && result.noTests && result.testsRun == 0 && result.failures == 0 -> "no_tests"
+        else -> "failed"
+    }
+    put("status", status)
+    put("tests_run", result?.testsRun ?: 0)
+    put("failures", result?.failures ?: 0)
+    put("diagnostics", redactTaskText(result?.output ?: "工程中没有 JUnit 测试")
+        .take(2048).dropLastWhile(Character::isHighSurrogate))
+}.toString()

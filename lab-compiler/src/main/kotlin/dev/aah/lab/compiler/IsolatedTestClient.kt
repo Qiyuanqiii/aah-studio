@@ -65,6 +65,7 @@ internal class IsolatedTestClient(private val context: Context) {
                     DeviceCompiler.Result(
                         "test", data.getBoolean(TestIpc.PASSED) && count > 0 && failures == 0,
                         count, failures, data.getString(TestIpc.OUTPUT).orEmpty().take(TestIpc.MAX_OUTPUT),
+                        noTests = data.getBoolean(TestIpc.NO_TESTS) && count == 0 && failures == 0,
                     ),
                 )
             }

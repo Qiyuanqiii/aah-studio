@@ -14,7 +14,7 @@ import android.os.SharedMemory
 import dalvik.system.InMemoryDexClassLoader
 import java.nio.ByteBuffer
 import kotlin.concurrent.thread
-import org.junit.runner.JUnitCore
+import junit.runner.Version
 
 internal object TestIpc {
     const val RUN = 1
@@ -27,6 +27,7 @@ internal object TestIpc {
     const val COUNT = "count"
     const val FAILURES = "failures"
     const val PASSED = "passed"
+    const val NO_TESTS = "no-tests"
     const val MAX_DEX_BYTES = 256 * 1024
     const val MAX_RUNTIME_DEX_FILES = 16
     const val MAX_RUNTIME_DEX_BYTES = 24L * 1024 * 1024
@@ -108,23 +109,26 @@ class IsolatedTestService : Service() {
         val loader = InMemoryDexClassLoader(dex, testLibraries)
         Thread.currentThread().contextClassLoader = loader
         val testClasses = classes.map { loader.loadClass(it).also { type -> check(type.classLoader === loader) } }
-        val runner = JUnitCore()
-        val junit = runner.run(*testClasses.toTypedArray())
+        val outcome = runProjectJUnit(testClasses.toTypedArray())
+        val junit = outcome.result
         val output = buildString {
-            appendLine("JUnit ${runner.version} (isolated Android process)")
-            appendLine("Tests run: ${junit.runCount}, Failures: ${junit.failureCount}")
+            appendLine("JUnit ${Version.id()} (isolated Android process)")
+            appendLine("Tests run: ${outcome.testsRun}, Failures: ${junit.failureCount}")
+            if (outcome.skipped > 0) appendLine("Tests skipped: ${outcome.skipped}")
             for (failure in junit.failures) {
                 if (length >= TestIpc.MAX_OUTPUT) break
                 appendLine("${failure.testHeader.take(512)}: ${failure.message.orEmpty().take(1024)}")
             }
         }
-        sendResult(reply, junit.wasSuccessful() && junit.runCount > 0, junit.runCount, junit.failureCount, output)
+        sendResult(reply, junit.wasSuccessful() && outcome.testsRun > 0, outcome.testsRun, junit.failureCount, output,
+            noTests = junit.wasSuccessful() && outcome.testsRun == 0)
     }
 
-    private fun sendResult(reply: Messenger, passed: Boolean, count: Int, failures: Int, output: String) {
+    private fun sendResult(reply: Messenger, passed: Boolean, count: Int, failures: Int, output: String, noTests: Boolean = false) {
         val message = Message.obtain(null, TestIpc.RESULT).apply {
             data = Bundle().apply {
                 putBoolean(TestIpc.PASSED, passed)
+                putBoolean(TestIpc.NO_TESTS, noTests)
                 putInt(TestIpc.COUNT, count)
                 putInt(TestIpc.FAILURES, failures)
                 putString(TestIpc.OUTPUT, output.take(TestIpc.MAX_OUTPUT).trimEnd())

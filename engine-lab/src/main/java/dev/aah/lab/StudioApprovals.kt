@@ -69,15 +69,24 @@ internal fun StudioApprovalSettings(mode: ApprovalMode, editable: Boolean, onSav
     }
 }
 
+internal data class StudioTestScopeApprovalTarget(val changeId: String, val attempt: Int)
+
 internal data class StudioApprovalPrompt(
     val title: String,
     val message: String,
     val details: List<String> = emptyList(),
     val acceptsClickLabel: Boolean = false,
+    val testsOnlyTarget: StudioTestScopeApprovalTarget? = null,
 )
 
 @Composable
-internal fun StudioApprovalDialog(prompt: StudioApprovalPrompt, onAllow: (String?) -> Unit, onDeny: () -> Unit) = key(prompt) {
+internal fun StudioApprovalDialog(
+    prompt: StudioApprovalPrompt,
+    onAllow: (String?) -> Unit,
+    onDeny: () -> Unit,
+    onTestsOnly: (() -> Unit)? = null,
+    installStarted: Boolean = false,
+) = key(prompt) {
     // A following approval must start at its own title, not at the previous form's scroll position.
     var label by remember { mutableStateOf("") }
     var invalid by remember { mutableStateOf(false) }
@@ -126,7 +135,12 @@ internal fun StudioApprovalDialog(prompt: StudioApprovalPrompt, onAllow: (String
                         isError = dangerous || invalid,
                     )
                 }
+                if (onTestsOnly != null) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    StudioTestsOnlyExplanation(installStarted)
+                }
             }, actions = {
+                if (onTestsOnly != null) StudioTestsOnlyAction(onTestsOnly)
                 TextButton(onClick = onDeny) { Text("拒绝") }
                 StudioButton(enabled = !dangerous && !invalid, onClick = { onAllow(label.takeIf { it.isNotBlank() }) }) {
                     Text(confirm)

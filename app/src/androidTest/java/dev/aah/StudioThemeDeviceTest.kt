@@ -14,6 +14,7 @@ class StudioThemeDeviceTest : StudioUiFixture() {
     private fun openThemes() {
         if (current().any { it.matches("打开导航") }) click("打开导航")
         click("设置")
+        find("API Key")
         scrollTo("主题")
         click("主题")
         find("返回")

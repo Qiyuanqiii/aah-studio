@@ -72,6 +72,7 @@ interface SampleTools {
     fun createDirectory(path: String): String = throw UnsupportedOperationException()
     fun initializeProject(applicationId: String, appName: String): String = throw UnsupportedOperationException()
     suspend fun buildApk(): String = throw UnsupportedOperationException()
+    suspend fun testProject(): String = throw UnsupportedOperationException()
     suspend fun startGradleJob(operation: String, tasks: List<String>, testFilter: String): String = throw UnsupportedOperationException()
     fun listGradleJobs(): String = throw UnsupportedOperationException()
     suspend fun gradleJobStatus(id: String, waitSeconds: Int): String = throw UnsupportedOperationException()
@@ -153,6 +154,8 @@ class EngineSession @JvmOverloads constructor(
         imageInput: String? = null,
         provider: CodexProvider? = null,
         projectPreflight: String? = null,
+        currentUserAdjustment: (() -> String?)? = null,
+        admitTool: ((String, JsonObject) -> Unit)? = null,
         authorizeTool: suspend (String, JsonObject) -> Unit,
     ): RunResult {
         require(provider == null || (endpoint == null && token == null)) { "只能指定一种模型连接" }
@@ -201,6 +204,9 @@ class EngineSession @JvmOverloads constructor(
                 "Use build_apk when the user requests an installable APK."
         } else ""
         val extensionContext = if (aahCoding) "" else buildString {
+            if ("test_project" in allowedTools) {
+                append(" Use test_project for on-device JUnit without building an APK when using the built-in compiler. For Wrapper projects use targeted Gradle tests. ")
+            }
             if ("device_status" in allowedTools && mode != TaskMode.DEVICE) {
                 append(" Select tools from the user's current request. Project and device actions may be part of the same turn. ")
                 append(DEVICE_CONTEXT)
@@ -236,15 +242,17 @@ class EngineSession @JvmOverloads constructor(
             dispatch = { name, args ->
                 currentCoroutineContext().ensureActive()
                 val params = buildJsonObject { put("tool", name); put("arguments", args) }
-                val result = executor.invoke(params, tools, allowedTools, extensions, authorizeTool, toolGate)
+                val result = executor.invoke(params, tools, allowedTools, extensions, authorizeTool, toolGate, admitTool)
                 onToolResult(name, args, result)
-                result
+                // Scope-change metadata is for the host ledger, not part of either model protocol.
+                if ("scopeChanged" in result) JsonObject(result - "scopeChanged") else result
             },
             projectPreflight = runtime.progressPrefix,
             replayProjectCheckpoints = aahProject && provider?.replayProjectCheckpoints == true,
             allowTransportContinuation = allowTransportContinuation ?: provider?.let { it::canContinueAfterTransportFailure },
             prepareOutputContinuation = prepareOutputContinuation ?: provider?.let { it::prepareOutputContinuation },
             continueRepair = continueRepair, log = log,
+            currentUserAdjustment = currentUserAdjustment,
             remainingRequests = if (aahProject && provider != null) {
                 {
                     val taskRemaining = remainingTaskRequests?.invoke() ?: mode.modelRequests
@@ -315,14 +323,17 @@ class EngineSession @JvmOverloads constructor(
             }
 
             val served = mutableMapOf<String, ServedCall>()
+            val adjustment = UserAdjustmentDelivery(currentUserAdjustment)
             suspend fun runTurn(requestId: Int, input: String): TurnOutcome {
                 val queued = mutableListOf<JsonObject>()
+                val update = adjustment.pending()
+                val text = if (update == null) input else "$input\n\n$update"
                 val turn = server.request(requestId, "turn/start", buildJsonObject {
                     put("threadId", threadId)
                     put("input", buildJsonArray {
                         add(buildJsonObject {
                             put("type", "text")
-                            put("text", input)
+                            put("text", text)
                             put("text_elements", JsonArray(emptyList()))
                         })
                         if (requestId == 3 && imageInput != null) add(buildJsonObject {
@@ -331,16 +342,23 @@ class EngineSession @JvmOverloads constructor(
                         })
                     })
                 }, queued).requiredObject("turn")
+                adjustment.delivered(update)
                 log("Codex 回合已开始")
                 return server.readTurn(threadId, turn.requiredString("id"), queued,
-                    mode.toolCalls, served, dispatch)
+                    mode.toolCalls, served, dispatch, adjustment)
             }
             suspend fun finish(initial: TurnOutcome): RunResult {
                 var turn = initial
                 var nextId = 5
                 while (turn.result.status == "completed") {
-                    val retry = continueRepair?.invoke() ?: break
-                    log("根据本次检查结果继续任务")
+                    val retry = if (adjustment.pending() != null) {
+                        log("在原线程继续用户调整后的任务")
+                        "Continue this task under the user's updated scope below."
+                    } else {
+                        val repair = continueRepair?.invoke() ?: break
+                        log("根据本次检查结果继续任务")
+                        repair
+                    }
                     turn = runTurn(nextId++, retry)
                 }
                 return turn.result
@@ -435,6 +453,8 @@ class EngineSession @JvmOverloads constructor(
         }
     }
 
+    private class CodexRpcRejected(message: String) : IOException(message)
+
     private data class ServedCall(val tool: JsonElement?, val namespace: JsonElement?, val arguments: JsonElement?, val result: JsonObject)
 
     private data class TurnFailure(val message: String, val couldBeTransport: Boolean = false, val httpStatus: Int? = null)
@@ -457,6 +477,7 @@ class EngineSession @JvmOverloads constructor(
             extensions: Map<String, AgentExtensionTool>,
             authorizeTool: suspend (String, JsonObject) -> Unit,
             toolGate: AgentToolGate?,
+            admitTool: ((String, JsonObject) -> Unit)?,
         ): JsonObject {
             val name = params.string("tool")
             val arguments = params["arguments"] as? JsonObject
@@ -472,6 +493,10 @@ class EngineSession @JvmOverloads constructor(
                     checkProjectPageLimits(arguments.int("max_lines", PROJECT_PAGE_LINES), arguments.int("max_chars", PROJECT_PAGE_CHARS))
                 }
                 val action: suspend () -> String = {
+                    currentCoroutineContext().ensureActive()
+                    // The user's scope can narrow while an approval dialog is on screen.
+                    // Admit at actual dispatch, including delegated workflow and extension tools.
+                    admitTool?.invoke(name, arguments)
                     extensions[name]?.execute?.invoke(arguments) ?: when (name) {
                         "run_project_script" -> {
                             val path = arguments.requiredString("path")
@@ -556,9 +581,8 @@ class EngineSession @JvmOverloads constructor(
                             val label = arguments.requiredString("app_name")
                             runInterruptible { tools.initializeProject(appId, label) }
                         }
-                        "build_apk" -> {
-                            tools.buildApk()
-                        }
+                        "build_apk" -> tools.buildApk()
+                        "test_project" -> tools.testProject()
                         "gradle_start_job" -> tools.startGradleJob(arguments.requiredString("operation"),
                             (arguments["tasks"] as? JsonArray).orEmpty().map { it.jsonPrimitive.content }, arguments.string("test_filter").orEmpty())
                         "gradle_cancel_job" -> tools.cancelGradleJob(arguments.requiredString("job_id"))
@@ -605,13 +629,21 @@ class EngineSession @JvmOverloads constructor(
                     action()
                 }
                 log("已执行 $name")
-                val applied = name != "apply_project_patch" || (Json.parseToJsonElement(result) as JsonObject).string("status") == "applied"
+                val applied = when (name) {
+                    "apply_project_patch" -> (Json.parseToJsonElement(result) as JsonObject).string("status") == "applied"
+                    "test_project" -> (Json.parseToJsonElement(result) as JsonObject).string("status") == "passed"
+                    else -> true
+                }
                 toolResult(applied, result.take(MAX_TOOL_TEXT))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (denied: ToolApprovalDenied) {
                 log("审批已拦截 $name")
                 throw denied
+            } catch (changed: StudioTaskScopeChanged) {
+                val message = changed.message ?: "用户已收窄当前任务范围"
+                log("$name · $message")
+                toolResult(false, message, scopeChanged = true)
             } catch (conflict: ProjectFileChanged) {
                 log(conflict.message.orEmpty())
                 toolResult(false, conflict.message.orEmpty())
@@ -645,6 +677,7 @@ class EngineSession @JvmOverloads constructor(
         private val stdin = process.outputStream.bufferedWriter()
         private val messages = Channel<JsonObject>(64)
         private val stderr = AtomicReference<String?>(null)
+        private var nextSteerId = 10_000
 
         init {
             thread(name = "codex-lab-stdout", isDaemon = true) {
@@ -734,7 +767,7 @@ class EngineSession @JvmOverloads constructor(
                     if (error != null) {
                         val code = (error["code"] as? JsonPrimitive)?.intOrNull
                         log("Codex $method RPC 失败（代码 ${code ?: "未知"}）")
-                        throw IOException("Codex $method RPC 失败（代码 ${code ?: "未知"}）")
+                        throw CodexRpcRejected("Codex $method RPC 失败（代码 ${code ?: "未知"}）")
                     }
                     return message.requiredObject("result")
                 }
@@ -755,11 +788,44 @@ class EngineSession @JvmOverloads constructor(
             maxToolCalls: Int,
             servedCalls: MutableMap<String, ServedCall>,
             dispatch: suspend (String, JsonObject) -> JsonObject,
+            adjustment: UserAdjustmentDelivery,
         ): TurnOutcome {
-            val early = queued.iterator()
+            val early = ArrayDeque(queued)
+            var rejectedSteer: String? = null
+            suspend fun steerWhileToolIsPending() {
+                // The Rust turn is waiting for this tool response. Steer before responding so
+                // queued user input participates in the next sampling step. This loop remains
+                // the only reader and preserves every notification while awaiting the RPC.
+                val update = adjustment.pending()
+                if (update != null && update != rejectedSteer) {
+                    val duringSteer = mutableListOf<JsonObject>()
+                    try {
+                        val response = request(nextSteerId++, "turn/steer", buildJsonObject {
+                            put("threadId", threadId)
+                            put("expectedTurnId", turnId)
+                            put("input", buildJsonArray {
+                                add(buildJsonObject {
+                                    put("type", "text")
+                                    put("text", update)
+                                    put("text_elements", JsonArray(emptyList()))
+                                })
+                            })
+                        }, duringSteer)
+                        if (response.requiredString("turnId") != turnId) throw IOException("Codex 调整回合不匹配")
+                        adjustment.delivered(update)
+                        log("Codex 已收到当前任务的范围调整")
+                    } catch (_: CodexRpcRejected) {
+                        // An explicit rejection is safe to carry to another turn in this thread.
+                        // Don't replay on an unknown transport failure.
+                        rejectedSteer = update
+                    }
+                    if (early.size + duringSteer.size > MAX_PENDING_MESSAGES) throw IOException("Codex 待处理消息过多")
+                    early.addAll(duringSteer)
+                }
+            }
             var finalMessage = ""
             while (true) {
-                val message = if (early.hasNext()) early.next() else receive()
+                val message = if (early.isEmpty()) receive() else early.removeFirst()
                 val method = message.string("method") ?: continue
                 val params = message["params"] as? JsonObject
                 val id = message["id"]
@@ -770,6 +836,7 @@ class EngineSession @JvmOverloads constructor(
                         refuseRequest(id)
                         throw IOException("Codex 回合收到未授权的服务端请求")
                     }
+                    steerWhileToolIsPending()
                     val callId = params.requiredString("callId")
                     val cached = servedCalls[callId]
                     val result = if (cached != null) {
@@ -784,6 +851,8 @@ class EngineSession @JvmOverloads constructor(
                             servedCalls[callId] = ServedCall(params["tool"], params["namespace"], params["arguments"], it)
                         }
                     }
+                    // An approval may have been open while the user narrowed the scope.
+                    steerWhileToolIsPending()
                     send(buildJsonObject { put("id", id); put("result", result) })
                     continue
                 }
@@ -1008,6 +1077,9 @@ class EngineSession @JvmOverloads constructor(
             toolSpec("write_file", "Create or update a small UTF-8 project file.", listOf("path", "content")),
             toolSpec("replace_in_file", "Replace one unique literal in a project text file.", listOf("path", "old_text", "new_text")),
             toolSpec("build_apk", "Build and sign a debug APK from the selected project and run its JUnit tests. Returns diagnostics."),
+            toolSpec("test_project", "Run JUnit using the built-in Android project compiler and a private snapshot. " +
+                "Does not package or install an APK or change the selected project. Returns test counts and diagnostics. " +
+                "For Gradle Wrapper projects use a targeted Gradle test job instead."),
         )
         private val existingProjectTools = projectToolsSpec + toolSpec("initialize_project", "Create a minimal Android Compose application in the user-selected empty directory. " +
                 "Provide the application ID and the human-readable app name. Returns paths and available libraries.",
@@ -1073,6 +1145,7 @@ class EngineSession @JvmOverloads constructor(
             gate: AgentToolGate,
             log: (String) -> Unit,
             onToolResult: (String, JsonObject, JsonObject) -> Unit,
+            admitTool: ((String, JsonObject) -> Unit)? = null,
             authorize: suspend (String, JsonObject) -> Unit,
         ): suspend (String, JsonObject) -> String {
             val extensions = extensionTools.associateBy(AgentExtensionTool::name)
@@ -1082,7 +1155,7 @@ class EngineSession @JvmOverloads constructor(
             val executor = ToolExecutor(log)
             return { name, args ->
                 val params = buildJsonObject { put("tool", name); put("arguments", args) }
-                val result = executor.invoke(params, tools, allowed, extensions, authorize, gate)
+                val result = executor.invoke(params, tools, allowed, extensions, authorize, gate, admitTool)
                 onToolResult(name, args, result)
                 val output = ((result.getValue("contentItems") as JsonArray).single() as JsonObject).requiredString("text")
                 if (result["success"] != JsonPrimitive(true)) throw WorkflowToolFailure(output)
@@ -1189,8 +1262,9 @@ class EngineSession @JvmOverloads constructor(
         private fun JsonObject.int(key: String, default: Int) = (get(key) as? JsonPrimitive)?.intOrNull ?: default
         private fun JsonObject.flag(key: String) = (get(key) as? JsonPrimitive)?.booleanOrNull == true
 
-        private fun toolResult(success: Boolean, text: String): JsonObject = buildJsonObject {
+        private fun toolResult(success: Boolean, text: String, scopeChanged: Boolean = false): JsonObject = buildJsonObject {
             put("success", success)
+            if (scopeChanged) put("scopeChanged", true)
             put("contentItems", buildJsonArray {
                 add(buildJsonObject { put("type", "inputText"); put("text", text) })
             })

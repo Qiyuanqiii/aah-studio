@@ -204,6 +204,9 @@ open class CodingActivity : ComponentActivity() {
                 val agentPrompt by interactions.pending.collectAsState()
                 val activeTask by queue.active.collectAsState()
                 val records by queue.records.collectAsState()
+                val activeRecord = activeTask?.record
+                val activeTestsOnlyTarget = activeRecord?.takeIf { it.canRequestTestsOnly && it.run?.testsOnly != true }
+                    ?.let { record -> record.run?.let { StudioTestScopeApprovalTarget(record.changeId, it.attempt) } }
                 val liveRecord = records.firstOrNull { it.changeId == savedTask?.changeId }
                 val modeScope = settings?.let { projectTaskScope(mode, it) }
                 val currentRecord = liveRecord ?: savedTask
@@ -229,6 +232,21 @@ open class CodingActivity : ComponentActivity() {
                 val displayedExecution = activeTask?.takeIf { it.record.changeId == displayedRecord?.changeId }
                 val running = displayedRecord != null && liveRecord?.phase?.let { it.busy || it == RunPhase.QUEUED ||
                     it == RunPhase.WAITING && displayedExecution != null } == true
+                fun requestTestsOnly(target: StudioTestScopeApprovalTarget) {
+                    if (!approvalActivityResumed()) {
+                        notice = "未更改任务要求。请返回 AAH 前台重试。"
+                        return
+                    }
+                    notice = try {
+                        when (queue.requestTestsOnly(target.changeId, target.attempt)) {
+                            StudioTestScopeResult.APPLIED -> "已更改 · $STUDIO_TESTS_ONLY"
+                            StudioTestScopeResult.ALREADY_APPLIED -> "当前任务已是「$STUDIO_TESTS_ONLY」"
+                            StudioTestScopeResult.NOT_RUNNING -> "未更改要求：原任务当前不可更改"
+                        }
+                    } catch (_: Exception) {
+                        "无法更改任务要求，请查看当前任务状态"
+                    }
+                }
                 val queueError by queue.error.collectAsState()
                 LaunchedEffect(queueError) {
                     if (queueError.isNotEmpty()) { notice = queueError; queue.error.value = "" }
@@ -574,6 +592,14 @@ open class CodingActivity : ComponentActivity() {
                 } else null
                 val inputFocus = remember { FocusRequester() }
                 var focusComposer by remember { mutableStateOf(false) }
+                val displayedAttempt = displayedRecord?.run?.attempt
+                var showTestsOnly by rememberSaveable(displayedRecord?.changeId, displayedAttempt) { mutableStateOf(false) }
+                LaunchedEffect(pendingApproval, agentPrompt) {
+                    if (pendingApproval != null || agentPrompt != null) showTestsOnly = false
+                }
+                val testsOnlyTarget = activeTestsOnlyTarget?.takeIf {
+                    running && controlsEnabled && displayedRecord?.changeId == it.changeId && displayedAttempt == it.attempt
+                }
                 val session: @Composable () -> Unit = {
                     if (focusComposer && LocalStudioActive.current) LaunchedEffect(Unit) {
                         inputFocus.requestFocus()
@@ -591,6 +617,9 @@ open class CodingActivity : ComponentActivity() {
                         onOpen = { chooseTree.launch(project.uri) }, onBuild = ::localBuild,
                         onWorkspace = { chooseWorkspace.launch(project.workspaceUri) },
                         onRun = ::submit, onCancel = ::cancelTask,
+                        onChangeRequirements = if (testsOnlyTarget != null) {
+                            { hideKeyboard(); showTestsOnly = true }
+                        } else null,
                         onArtifact = { if (wide) deskTab = DeskTab.BUILD else openArtifactActions() },
                         onSource = ::openProjectFile, record = displayedRecord, journal = changeJournal,
                         revision = fileRevision, wide = wide, inputFocus = inputFocus, onReview = {
@@ -844,22 +873,56 @@ open class CodingActivity : ComponentActivity() {
                         ProjectEditor(workspace, writable = !reserved, onClose = { editFiles = false })
                     }
                 }
-                if (agentPrompt != null && pendingApproval == null) {
+                if (showTestsOnly && pendingApproval == null && agentPrompt == null) {
+                    StudioTestsOnlyDialog(
+                        installStarted = displayedRecord?.run?.projectInstallStarted == true,
+                        canApply = testsOnlyTarget != null,
+                        onApply = {
+                            showTestsOnly = false
+                            testsOnlyTarget?.let(::requestTestsOnly)
+                        },
+                        onClose = { showTestsOnly = false },
+                    )
+                }
+                val shownAgentPrompt = agentPrompt
+                if (shownAgentPrompt != null && pendingApproval == null) {
+                    val target = activeTestsOnlyTarget?.takeIf { it.changeId == shownAgentPrompt.changeId }
                     Dialog(onDismissRequest = {}, properties = DialogProperties(
                         usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
                         dismissOnBackPress = false, dismissOnClickOutside = false,
                     )) {
                         Box(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp), contentAlignment = Alignment.Center) {
-                            StudioAgentPrompt(interactions, Modifier.widthIn(max = 640.dp), onCancel = ::cancelTask)
+                            StudioAgentPrompt(
+                                interactions, Modifier.widthIn(max = 640.dp), onCancel = ::cancelTask,
+                                onTestsOnly = target?.let {
+                                    {
+                                        if (interactions.pending.value?.id == shownAgentPrompt.id) {
+                                            hideKeyboard()
+                                            requestTestsOnly(it)
+                                        }
+                                    }
+                                },
+                                installStarted = activeRecord?.run?.projectInstallStarted == true,
+                            )
                         }
                     }
                 }
                 pendingApproval?.let { request ->
+                    val target = request.prompt.testsOnlyTarget?.takeIf { it == activeTestsOnlyTarget }
                     StudioApprovalDialog(request.prompt,
                         onAllow = {
                             if (request === pendingApproval && approvalActivityResumed()) request.answer.complete(it.orEmpty())
                         },
                         onDeny = { request.answer.completeExceptionally(ToolApprovalDenied("用户拒绝了本次操作")) },
+                        onTestsOnly = target?.let {
+                            {
+                                if (request === pendingApproval && !request.answer.isCompleted) {
+                                    showTestsOnly = false
+                                    requestTestsOnly(it)
+                                }
+                            }
+                        },
+                        installStarted = activeRecord?.run?.projectInstallStarted == true,
                     )
                 }
             }
@@ -1016,6 +1079,14 @@ open class CodingActivity : ComponentActivity() {
     }
 
     private fun approvalActivityResumed() = !isFinishing && !isDestroyed && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+
+    @androidx.annotation.MainThread
+    internal fun invalidateApprovalForScopeChange(changeId: String, attempt: Int) {
+        val request = pendingApproval ?: return
+        if (request.prompt.testsOnlyTarget == StudioTestScopeApprovalTarget(changeId, attempt)) {
+            request.answer.completeExceptionally(StudioTaskScopeChanged())
+        }
+    }
 
     internal suspend fun requestApproval(prompt: StudioApprovalPrompt): String? = withContext(Dispatchers.Main.immediate) {
         check(interactions.pending.value == null) { "请先完成当前对话的提问或计划审阅" }

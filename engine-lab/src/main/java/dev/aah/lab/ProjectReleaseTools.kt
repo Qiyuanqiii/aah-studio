@@ -35,18 +35,22 @@ internal class ProjectInstallation(private val activity: ComponentActivity) {
         result?.complete(Unit)
     }
 
-    suspend fun install(project: ProjectSession, apk: ProjectApk): JsonObject {
+    suspend fun install(
+        project: ProjectSession, apk: ProjectApk,
+        checkScope: () -> Unit = {}, beforeInstall: () -> Unit = {},
+    ): JsonObject {
         val identity = runInterruptible(Dispatchers.IO) { inspectProjectArtifact(activity, apk) }
         if (!installedMatches(identity)) {
             if (!activity.packageManager.canRequestPackageInstalls()) {
-                openAndWait(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
+                openAndWait(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")), checkScope)
+                checkScope()
                 check(activity.packageManager.canRequestPackageInstalls()) { "系统未授权 AAH 安装应用" }
             }
             val intent = withContext(Dispatchers.Main.immediate) {
                 check(project.apk == apk) { "当前构建产物已变更" }
                 project.installIntent()
             }
-            openAndWait(intent)
+            openAndWait(intent, beforeInstall)
             val verified = withTimeoutOrNull(6_000) {
                 while (!installedMatches(identity)) delay(175)
                 true
@@ -72,8 +76,9 @@ internal class ProjectInstallation(private val activity: ComponentActivity) {
         installed.splitSourceDirs.isNullOrEmpty() && file.length() == identity.bytes && projectApkSha256(file) == identity.sha256
     }
 
-    private suspend fun openAndWait(intent: Intent) = withContext(Dispatchers.Main.immediate) {
+    private suspend fun openAndWait(intent: Intent, beforeLaunch: () -> Unit) = withContext(Dispatchers.Main.immediate) {
         check(pending == null) { "请先关闭上一次系统安装页面" }
+        beforeLaunch()
         val result = CompletableDeferred<Unit>()
         pending = result
         try { launcher.launch(intent) }
@@ -148,7 +153,9 @@ internal class ProjectReleaseTools(
         check(artifact.changeId == execution.record.changeId && run.fact("version") != null &&
             run.fact("apk") == projectApkSha256(artifact.file)) { "须使用本次构建产物" }
         val installer = withContext(Dispatchers.Main.immediate) { queue.foreground().installation }
-        val result = installer.install(project, artifact)
+        val result = installer.install(project, artifact,
+            checkScope = { execution.enforceLiveToolScope("install_project_apk", JsonObject(emptyMap())) },
+            beforeInstall = execution::admitProjectInstall)
         development.facts("installed" to run.fact("version"), "installReceipt" to result.toString())
         library.evidence(execution.record.changeId, artifact.file.name, "系统安装", "已核验包名、签名与 APK 摘要")
         installed = artifact.file.name to result
@@ -170,7 +177,8 @@ internal class ProjectReleaseTools(
             "请先安装当前 APK"
         }
         val activity = withContext(Dispatchers.Main.immediate) { queue.foreground() }
-        val gui = GuiVerifier(activity, protectDangerous, sequence.map { it.tap }) { project.apk }
+        val checkScope = { execution.enforceLiveToolScope("verify_project_ui", args) }
+        val gui = GuiVerifier(activity, protectDangerous, sequence.map { it.tap }, checkScope) { project.apk }
         val results = mutableListOf<JsonObject>()
         var visual = ""
         var window: ByteArray? = null
@@ -199,6 +207,7 @@ internal class ProjectReleaseTools(
                 execution.checkpoint { it.note("已核验 · $stage") }
             }
             if (args["capture_window"] == JsonPrimitive(true)) {
+                checkScope()
                 if (!current) visual = "非本次版本，未保存截图"
                 else try {
                     val image = gui.captureWindow()
@@ -211,6 +220,9 @@ internal class ProjectReleaseTools(
             throw cancelled
         } catch (denied: ToolApprovalDenied) {
             throw denied
+        } catch (changed: StudioTaskScopeChanged) {
+            if (results.isNotEmpty()) library.evidence(record.changeId, name, "界面验收", "范围变更前已确认 ${results.size} 步；后续停止")
+            throw changed
         } catch (error: Exception) {
             val message = "$stage · ${error.message}"
             if (current) {

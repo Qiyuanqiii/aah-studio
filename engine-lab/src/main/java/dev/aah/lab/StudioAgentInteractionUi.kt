@@ -29,6 +29,8 @@ internal fun StudioAgentPrompt(
     controller: StudioAgentInteractionController,
     modifier: Modifier = Modifier,
     onCancel: (() -> Unit)? = null,
+    onTestsOnly: (() -> Unit)? = null,
+    installStarted: Boolean = false,
 ) {
     val pending by controller.pending.collectAsState()
     val prompt = pending ?: return
@@ -36,8 +38,8 @@ internal fun StudioAgentPrompt(
         Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surfaceContainerLow, shadowElevation = 6.dp) {
             when (prompt) {
-                is StudioAgentQuestion -> StudioQuestionPrompt(prompt, controller, onCancel)
-                is StudioAgentPlan -> StudioPlanPrompt(prompt, controller)
+                is StudioAgentQuestion -> StudioQuestionPrompt(prompt, controller, onCancel, onTestsOnly, installStarted)
+                is StudioAgentPlan -> StudioPlanPrompt(prompt, controller, onTestsOnly, installStarted)
             }
         }
     }
@@ -70,6 +72,8 @@ private fun StudioQuestionPrompt(
     question: StudioAgentQuestion,
     controller: StudioAgentInteractionController,
     onCancel: (() -> Unit)?,
+    onTestsOnly: (() -> Unit)?,
+    installStarted: Boolean,
 ) {
     val customIndex = question.choices.size
     var selected by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -124,7 +128,9 @@ private fun StudioQuestionPrompt(
                 )
             }
         }
+        if (onTestsOnly != null) StudioTestsOnlyExplanation(installStarted)
     }, actions = {
+        if (onTestsOnly != null) StudioTestsOnlyAction(onTestsOnly)
         if (onCancel != null) TextButton(onClick = {
             focus.clearFocus()
             keyboard?.hide()
@@ -140,12 +146,19 @@ private fun StudioQuestionPrompt(
 }
 
 @Composable
-private fun StudioPlanPrompt(plan: StudioAgentPlan, controller: StudioAgentInteractionController) {
+private fun StudioPlanPrompt(
+    plan: StudioAgentPlan,
+    controller: StudioAgentInteractionController,
+    onTestsOnly: (() -> Unit)?,
+    installStarted: Boolean,
+) {
     StudioPromptBody(content = {
         Text("审批计划", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
         Text(plan.summary, style = MaterialTheme.typography.bodyLarge)
         StudioPlanSteps(plan.steps)
+        if (onTestsOnly != null) StudioTestsOnlyExplanation(installStarted)
     }, actions = {
+        if (onTestsOnly != null) StudioTestsOnlyAction(onTestsOnly)
         TextButton(onClick = { controller.reviewPlan(plan.id, approved = false) }) { Text("拒绝计划") }
         StudioButton(onClick = { controller.reviewPlan(plan.id, approved = true) }) { Text("批准并继续") }
     })

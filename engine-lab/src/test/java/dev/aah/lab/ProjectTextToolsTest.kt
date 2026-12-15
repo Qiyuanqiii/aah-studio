@@ -16,7 +16,7 @@ class ProjectTextToolsTest {
         val dispatch = EngineSession.workflowDispatch(TaskMode.PROJECT, object : SampleTools {
             override fun readProjectLines(path: String, firstLine: Int, firstColumn: Int, maxLines: Int, maxChars: Int) =
                 "$path:$firstLine:$firstColumn:$maxLines:$maxChars"
-        }, false, false, emptyList(), ProjectToolCoordinator().actor(), {}, { _, _, _ -> }, { name, _ -> approvals += name })
+        }, false, false, emptyList(), ProjectToolCoordinator().actor(), {}, { _, _, _ -> }, authorize = { name, _ -> approvals += name })
 
         val tool = "read_project_lines"
         assertEquals("app/src/main/assets/demo.html:2:1:100:10000", dispatch(tool, args))

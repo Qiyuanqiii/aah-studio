@@ -3,6 +3,7 @@ package dev.aah.lab
 import java.util.UUID
 import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -20,7 +21,9 @@ internal class ProjectGradleTools(
     override suspend fun startGradleJob(operation: String, tasks: List<String>, testFilter: String): String {
         val request = GradleJobRequest(operation, tasks, testFilter)
         val id = UUID.randomUUID().toString()
-        worker.startJob(tree, projectName, id, request) { execution.recordGradleJob(id, uri) }
+        worker.startJob(tree, projectName, id, request, beforeLaunch = {
+            execution.enforceLiveToolScope("gradle_start_job", JsonObject(emptyMap()))
+        }) { execution.recordGradleJob(id, uri) }
         report("已请求 Gradle 作业 · ${tasks.joinToString("、").ifBlank { "列出任务" }}")
         return buildJsonObject {
             put("job_id", id)

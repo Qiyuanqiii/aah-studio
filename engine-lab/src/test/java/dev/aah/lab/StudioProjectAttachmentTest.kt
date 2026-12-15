@@ -63,7 +63,7 @@ class StudioProjectAttachmentTest {
             ProjectToolCoordinator().actor(), {}, { name, args, result ->
                 bot.toolResult(name, args, result)
                 history.record(requireNotNull(call), result)
-            }, { name, args ->
+            }, authorize = { name, args ->
                 assertEquals(ApprovalDecision.ASK, ToolApprovalPolicy.evaluate(ApprovalMode.REQUEST, name, args))
                 approvals += name
                 bot.beforeTool(name)
@@ -281,7 +281,7 @@ class StudioProjectAttachmentTest {
         var checks = 0
         val tools = file.tools { checks++; throw SecurityException("provider details must not appear") }
         val dispatch = EngineSession.workflowDispatch(TaskMode.PROJECT, object : SampleTools {}, false, false, tools,
-            ProjectToolCoordinator().actor(), {}, { _, _, _ -> }, { _, _ -> throw ToolApprovalDenied("declined") })
+            ProjectToolCoordinator().actor(), {}, { _, _, _ -> }, authorize = { _, _ -> throw ToolApprovalDenied("declined") })
         for (tool in tools) {
             val args = if (tool.name == LIST_ATTACHMENT_ENTRIES) empty else buildJsonObject {
                 put("reference", file.firstRef()); put("page", 1)
