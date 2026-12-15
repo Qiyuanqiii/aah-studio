@@ -4,11 +4,15 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -25,22 +29,38 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.withSaveLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -52,7 +72,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
+import kotlin.coroutines.coroutineContext
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
 
 internal enum class StudioPage(val title: String, val symbol: StudioSymbol) {
     SESSION("对话", StudioSymbol.Chat),
@@ -158,8 +184,28 @@ private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val visual = LocalStudioVisuals.current
     val shape = RoundedCornerShape(22.dp)
-    val position by animateFloatAsState(page.ordinal.toFloat(),
-        spring(dampingRatio = 1f, stiffness = 540f), label = "navigation indicator")
+    val density = LocalDensity.current
+    val track = remember { PhoneNavPlacement() }
+    val target = StudioPhoneNavEdges.at(page.ordinal)
+    val edges = remember { mutableStateOf(target) }
+    val border = visual.segmentBorder.alpha > 0f
+    LaunchedEffect(page) {
+        val from = edges.value
+        if (from == target) return@LaunchedEffect
+        if (coroutineContext[MotionDurationScale]?.scaleFactor == 0f) {
+            edges.value = target
+        } else {
+            val rebound = with(density) {
+                val slot = track.coordinates?.size?.width?.let { it.toFloat() / StudioPage.entries.size }
+                    ?: 80.dp.toPx()
+                (3.dp.toPx() / slot.coerceAtLeast(1f)).coerceAtMost(.08f)
+            }
+            // Cancellation leaves the latest drawn edges intact for the next destination.
+            animate(0f, 1f, animationSpec = tween(296, easing = LinearEasing)) { progress, _ ->
+                edges.value = studioPhoneNavFrame(from, page.ordinal, progress, rebound)
+            }
+        }
+    }
     Surface(
         modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth()
             .padding(start = 14.dp, end = 14.dp, top = 3.dp, bottom = 7.dp),
@@ -168,38 +214,31 @@ private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
     ) {
         Row(
             Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 5.dp, vertical = 4.dp)
+                .onPlaced { track.coordinates = it }
                 .drawBehind {
-                    val slot = size.width / StudioPage.entries.size
-                    val center = slot * (position + .5f)
-                    val x = if (layoutDirection == LayoutDirection.Rtl) size.width - center else center
-                    // Follow the full icon-and-label height as font scale changes.
-                    val line = if (visual.segmentBorder.alpha > 0f) 1.dp.toPx() else 0f
-                    val indicator = Size(
-                        (slot - 4.dp.toPx() - line).coerceAtLeast(0f),
-                        (size.height - line).coerceAtLeast(0f),
-                    )
-                    val topLeft = Offset(x - indicator.width / 2, line / 2)
-                    val radius = CornerRadius(18.dp.toPx() - line / 2)
-                    drawRoundRect(visual.segment, topLeft, indicator, radius)
-                    if (line > 0f) {
-                        drawRoundRect(visual.segmentBorder, topLeft, indicator, radius, style = Stroke(line))
+                    val indicator = phoneNavIndicator(edges.value, size, layoutDirection, border)
+                    drawRoundRect(visual.segment, indicator.topLeft, indicator.size, indicator.radius)
+                    if (border) {
+                        drawRoundRect(visual.segmentBorder, indicator.topLeft, indicator.size,
+                            indicator.radius, style = Stroke(1.dp.toPx()))
                     }
                 },
             verticalAlignment = Alignment.Top,
         ) {
             StudioPage.entries.forEach { destination ->
                 val active = page == destination
+                val artwork = remember { PhoneNavPlacement() }
                 val iconScale by animateFloatAsState(if (active) 1.06f else 1f,
                     spring(dampingRatio = .88f, stiffness = 850f), label = "selected destination")
-                val tint by animateColorAsState(
-                    if (active) visual.onSegment else colors.onSurfaceVariant,
-                    tween(160), label = "destination ink",
-                )
+                val tint = if (active) visual.onSegment else colors.onSurfaceVariant
+                val movingTint = if (active) colors.onSurfaceVariant else visual.onSegment
                 Column(
                     Modifier.weight(1f).heightIn(min = 54.dp)
                         .studioControl(shape, selected = active, role = Role.Tab, pressedScale = .94f) {
                             onPage(destination)
                         }
+                        .onPlaced { artwork.coordinates = it }
+                        .phoneNavInk(track, artwork, edges, target, border, active, movingTint)
                         .padding(top = 4.dp, bottom = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Top,
@@ -222,6 +261,111 @@ private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
             }
         }
     }
+}
+
+private class PhoneNavPlacement(var coordinates: LayoutCoordinates? = null)
+
+// Logical slot coordinates of the moving left/right edges, before RTL mirroring.
+// Both are the destination ordinal when settled; their difference is the extra width.
+internal data class StudioPhoneNavEdges(val start: Float, val end: Float) {
+    companion object {
+        fun at(destination: Int) = StudioPhoneNavEdges(destination.toFloat(), destination.toFloat())
+    }
+}
+
+private val PhoneNavLeadEase = CubicBezierEasing(.18f, .47f, .36f, 1f)
+private val PhoneNavTrailEase = CubicBezierEasing(.37f, 0f, .40f, 1f)
+
+internal fun studioPhoneNavFrame(
+    from: StudioPhoneNavEdges, destination: Int, progress: Float, rebound: Float,
+): StudioPhoneNavEdges {
+    if (progress <= 0f) return from
+    val target = StudioPhoneNavEdges.at(destination)
+    if (progress >= 1f) return target
+
+    val center = (from.start + from.end) / 2
+    val toEnd = target.start >= center
+    val squeezeAt = .76f
+    if (progress >= squeezeAt) {
+        // The trailing edge makes one short overshoot inward. Neither edge leaves
+        // the destination, so the first/last tab rebound just like the middle tabs.
+        val phase = (progress - squeezeAt) / (1f - squeezeAt)
+        val hump = sin(PI * phase).toFloat()
+        val squeeze = rebound * (abs(target.start - center) * 4f).coerceAtMost(1f) * hump * hump
+        return if (toEnd) target.copy(start = target.start + squeeze)
+        else target.copy(end = target.end - squeeze)
+    }
+
+    val travel = progress / squeezeAt
+    val leading = PhoneNavLeadEase.transform(travel)
+    val trailing = PhoneNavTrailEase.transform(travel)
+    val start = from.start + (target.start - from.start) * if (toEnd) trailing else leading
+    val end = from.end + (target.end - from.end) * if (toEnd) leading else trailing
+    // Preserve the leading edge, but don't let a three-tab jump fill multiple slots.
+    return if (toEnd) StudioPhoneNavEdges(maxOf(start, end - .46f), end)
+    else StudioPhoneNavEdges(start, minOf(end, start + .46f))
+}
+
+private data class PhoneNavIndicator(val topLeft: Offset, val size: Size, val radius: CornerRadius)
+
+private fun Density.phoneNavIndicator(
+    edges: StudioPhoneNavEdges, viewport: Size, direction: LayoutDirection, border: Boolean,
+): PhoneNavIndicator {
+    val slot = viewport.width / StudioPage.entries.size
+    val center = slot * ((edges.start + edges.end) / 2 + .5f)
+    val x = if (direction == LayoutDirection.Rtl) viewport.width - center else center
+    val line = if (border) 1.dp.toPx() else 0f
+    val indicator = Size(
+        (slot - 4.dp.toPx() - line + (edges.end - edges.start) * slot).coerceAtLeast(0f),
+        (viewport.height - line).coerceAtLeast(0f),
+    )
+    return PhoneNavIndicator(Offset(x - indicator.width / 2, line / 2), indicator,
+        CornerRadius(18.dp.toPx() - line / 2))
+}
+
+private fun Modifier.phoneNavInk(
+    track: PhoneNavPlacement, artwork: PhoneNavPlacement, edges: State<StudioPhoneNavEdges>,
+    target: StudioPhoneNavEdges, border: Boolean, active: Boolean, movingTint: Color,
+) = drawWithCache {
+    val outline = Path()
+    val layerBounds = Rect(Offset.Zero, size)
+    val paint = Paint().apply { colorFilter = ColorFilter.tint(movingTint) }
+    onDrawWithContent {
+        val frame = edges.value
+        val bar = track.coordinates
+        val art = artwork.coordinates
+        if (frame == target || bar?.isAttached != true || art?.isAttached != true) {
+            drawContent()
+            return@onDrawWithContent
+        }
+
+        val indicator = phoneNavIndicator(frame, bar.size.toSize(), layoutDirection, border)
+        val end = indicator.topLeft + Offset(indicator.size.width, indicator.size.height)
+        val bounds = Rect(art.localPositionOf(bar, indicator.topLeft), art.localPositionOf(bar, end))
+        if (!layerBounds.overlaps(bounds) || indicator.size.isEmpty()) {
+            if (active) recolorPhoneNavArtwork(layerBounds, paint) else drawContent()
+            return@onDrawWithContent
+        }
+
+        // Reuse the real rounded outline in artwork coordinates so a glyph
+        // crossing the moving edge stays legible on both sides, including Mist.
+        // This modifier is inside the tab's interaction layer: focus and ripple
+        // are untouched, and there is still only one icon / label semantics node.
+        val radius = CornerRadius(
+            indicator.radius.x * bounds.width / indicator.size.width,
+            indicator.radius.y * bounds.height / indicator.size.height,
+        )
+        outline.rewind()
+        outline.addRoundRect(RoundRect(bounds, radius))
+        val naturalClip = if (active) ClipOp.Intersect else ClipOp.Difference
+        val tintedClip = if (active) ClipOp.Difference else ClipOp.Intersect
+        clipPath(outline, naturalClip) { this@onDrawWithContent.drawContent() }
+        clipPath(outline, tintedClip) { this@onDrawWithContent.recolorPhoneNavArtwork(layerBounds, paint) }
+    }
+}
+
+private fun ContentDrawScope.recolorPhoneNavArtwork(bounds: Rect, paint: Paint) {
+    drawIntoCanvas { canvas -> canvas.withSaveLayer(bounds, paint) { drawContent() } }
 }
 
 @Composable
