@@ -609,7 +609,8 @@ open class CodingActivity : ComponentActivity() {
                     StudioSession(
                         mode, project, if (showRecord) title else "",
                         if (showRecord) output else "", if (showRecord) latestReply else "",
-                        running, task, { task = it }, controlsEnabled, settings?.model,
+                        running, task, { task = it }, controlsEnabled,
+                        settings?.let { if (it.chatGpt == null) it.model else "ChatGPT 方案 · ${it.model}" },
                         displayedRecord?.run?.takeIf { running && it.kind == RunKind.MODEL }?.engine ?: defaultEngine,
                         resources = resourceActions, tools = tools, attachments = attachmentChips,
                         onSettings = ::openSettings, onCreate = ::beginProject,
@@ -835,6 +836,8 @@ open class CodingActivity : ComponentActivity() {
                             approvalMode = value
                         }
                     }, openExtensions = { showExtensionSettings = true },
+                    plans = if (BuildConfig.LOCAL_CHATGPT) vault.plans else null,
+                    apiKeySettings = vault::loadApiKey, onAccountChange = { settings = vault.load() },
                     submitAfterSettings = submitAfterSettings, openAccessibility = {
                         try { startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)) }
                         catch (_: android.content.ActivityNotFoundException) { notice = "无法打开无障碍设置" }
@@ -949,7 +952,7 @@ open class CodingActivity : ComponentActivity() {
                     unpublishedApk = apk
                     val identity = inspectProjectArtifact(applicationContext, apk)
                     val input = if (archive.isFile) SourceInput.read(archive, listOf(
-                        ModelVault(applicationContext).load()?.key.orEmpty(), StudioExtensionVault(applicationContext).load().mcpToken)) else null
+                        ModelVault(applicationContext).loadApiKey()?.key.orEmpty(), StudioExtensionVault(applicationContext).load().mcpToken)) else null
                     check(externalProject.uri == projectUri) { "所选工程已变更" }
                     queue.library.saveApk(externalProject, null, input, apk, identity, testReport)
                     if (diagnostics.isNotBlank()) line(diagnostics)
@@ -990,7 +993,7 @@ open class CodingActivity : ComponentActivity() {
             val model = settings.takeIf { kind == RunKind.MODEL }
             val scope = if (model != null) requireNotNull(projectTaskScope(mode, model)) else
                 StudioTaskScope(mode, externalProject.uri?.toString()?.takeIf { mode == TaskMode.PROJECT }, "", "")
-            val text = redactTaskText(title, model?.key.orEmpty())
+            val text = redactTaskText(title, model?.keyForRedaction(vault::loadApiKey).orEmpty())
             val record = nextStudioTurn(scope, text, displayed)
             val name = when (mode) {
                 TaskMode.PROJECT -> externalProject.name
@@ -1029,7 +1032,7 @@ open class CodingActivity : ComponentActivity() {
             TaskMode.CODE -> null
             else -> return null
         }
-        return StudioTaskScope(mode, target, provider.responsesUrl.toString(), provider.model)
+        return StudioTaskScope(mode, target, provider.responsesUrl.toString(), provider.model, provider.chatGpt?.profileId)
     }
 
     private fun showSavedProjectSession(record: StudioTaskRecord) {

@@ -14,6 +14,8 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 
 支持 Android 11 及以上的 ARM64 手机和平板。安装后打开「AAH 编程助手」，点「连接模型」，输入自己的 API Key 并保存。也可以直接打开 [Compose 计数器](samples/compose-counter)或 [Pocket Snake 示例](samples/pocket-snake)，离线构建并安装调试 APK。
 
+本地调试可单独启用 [ChatGPT 方案连接实验](docs/CHATGPT_LOCAL.md)，与 API Key 分开保存、手动切换。默认关闭，尚未完成真实账户和设备验收。
+
 这是首个提供安装包的公开 Beta，版本号从 0.1.0 开始。此前自行编译或从 Actions 下载的调试包与 Beta 签名不同，无法直接覆盖安装。卸载会清除应用私有数据，请先导出所需工程和文件。
 
 在「设置 → 新任务引擎」选择 **AAH** 或 **Codex**。选择立即保存，切换引擎无需重新填写 API Key。默认使用 Codex。已排队、暂停和重试的任务沿用提交时的引擎，可以在任务详情中核对。两个引擎使用同一套模型设置、工具审批和端侧编译器。

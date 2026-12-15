@@ -351,7 +351,7 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
     }
     suspend fun restore() = withContext(Dispatchers.IO) {
         val current = snapshot.createBuildSnapshot().use { SourceInput.read(it.root,
-            listOf(ModelVault(context).load()?.key.orEmpty(), StudioExtensionVault(context).load().mcpToken)) }
+            listOf(ModelVault(context).loadApiKey()?.key.orEmpty(), StudioExtensionVault(context).load().mcpToken)) }
         check(current.omitted.isEmpty()) { "部分源码无法核验，请创建副本 · " + current.omitted.take(5).joinToString() }
         val conflicts = versionConflicts(checkNotNull(latest).source, current.stamps)
         check(conflicts.isEmpty()) { "工程已变化，请创建副本 · " + conflicts.take(5).joinToString() }
