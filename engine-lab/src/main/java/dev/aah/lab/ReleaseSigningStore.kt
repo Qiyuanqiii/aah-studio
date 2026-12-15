@@ -43,6 +43,7 @@ class SigningIdentity internal constructor(
 internal interface SigningVault {
     fun read(): JsonObject?
     fun write(state: JsonObject)
+    fun clear()
 }
 
 class ReleaseSigningStore internal constructor(private val vault: SigningVault) {
@@ -52,7 +53,10 @@ class ReleaseSigningStore internal constructor(private val vault: SigningVault) 
     /** 未导入自有密钥时返回 null，构建链沿用设备内自生成密钥；已保存的配置无法读取时抛错而不静默降级。 */
     fun identity(): SigningIdentity? {
         val record = try {
-            vault.read()?.record() ?: return null
+            // clear() 留的是空状态，读到它等同于未导入。
+            val state = vault.read() ?: return null
+            if (state.isEmpty()) return null
+            state.record()
         } catch (_: Exception) {
             throw SigningKeyException(SigningKeyError.UNREADABLE, "已保存的签名配置无法读取，请重新导入")
         }
@@ -71,6 +75,9 @@ class ReleaseSigningStore internal constructor(private val vault: SigningVault) 
         vault.write(record.encode())
         return identity
     }
+
+    /** 清除已保存的签名配置，幂等：未导入、已清除或已损坏时都不报错，之后 identity() 回到 null。 */
+    fun clear() = vault.clear()
 }
 
 private class EncryptedSigningVault(context: Context) : SigningVault {
@@ -80,6 +87,9 @@ private class EncryptedSigningVault(context: Context) : SigningVault {
     override fun read(): JsonObject? = encrypted.load()?.let { Json.parseToJsonElement(it.toString()).jsonObject }
 
     override fun write(state: JsonObject) = encrypted.save(JSONObject(state.toString()))
+
+    // 与读写同走一个 EncryptedStudioSettings：偏好名或别名变更后清除仍与读取落在同一处，不会静默失效。
+    override fun clear() = encrypted.save(JSONObject())
 }
 
 private class SigningRecord(

@@ -18,8 +18,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -152,6 +154,85 @@ class ReleaseSigningStoreTest {
         assertFalse(failure.message.orEmpty().contains("wrong"))
     }
 
+    @Test
+    fun clearingDropsTheSavedIdentityAndItsMaterial() {
+        val vault = SealedVault()
+        val store = ReleaseSigningStore(vault)
+        store.importKeyStore(
+            SigningFixture.pkcs12("release", "store-pass"), "store-pass".toCharArray(), "release", "store-pass".toCharArray(),
+        )
+        assertNotNull(store.identity())
+
+        store.clear()
+
+        assertNull(store.identity())
+        assertNull(ReleaseSigningStore(vault).identity())
+        val stored = String(Base64.getDecoder().decode(vault.sealed!!), Charsets.ISO_8859_1)
+        assertFalse(stored.contains("store-pass"))
+        assertFalse(stored.contains("release"))
+    }
+
+    @Test
+    fun clearingTwiceOrWithoutAnImportNeverFails() {
+        val store = ReleaseSigningStore(SealedVault())
+        store.clear()
+        store.clear()
+        assertNull(store.identity())
+
+        val imported = ReleaseSigningStore(SealedVault())
+        imported.importKeyStore(
+            SigningFixture.pkcs12("release", "store-pass"), "store-pass".toCharArray(), "release", "store-pass".toCharArray(),
+        )
+        imported.clear()
+        imported.clear()
+        assertNull(imported.identity())
+    }
+
+    @Test
+    fun clearingAnUnreadableConfigurationAlsoRecovers() {
+        val vault = SealedVault()
+        vault.write(buildJsonObject { put("keystore", JsonPrimitive("!!!not base64!!!")) })
+
+        ReleaseSigningStore(vault).clear()
+
+        assertNull(ReleaseSigningStore(vault).identity())
+    }
+
+    @Test
+    fun clearingLeavesOtherEncryptedSettingsAlone() {
+        val signing = SealedVault()
+        val modelSettings = SealedVault()
+        modelSettings.write(buildJsonObject { put("key", JsonPrimitive("model-key")) })
+        ReleaseSigningStore(signing).importKeyStore(
+            SigningFixture.pkcs12("release", "store-pass"), "store-pass".toCharArray(), "release", "store-pass".toCharArray(),
+        )
+
+        ReleaseSigningStore(signing).clear()
+
+        assertNull(ReleaseSigningStore(signing).identity())
+        assertEquals("model-key", modelSettings.read()?.getValue("key")?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun importingAgainAfterClearingWorks() {
+        val vault = SealedVault()
+        val store = ReleaseSigningStore(vault)
+        store.importKeyStore(
+            SigningFixture.pkcs12("release", "store-pass"), "store-pass".toCharArray(), "release", "store-pass".toCharArray(),
+        )
+        store.clear()
+
+        val reimported = store.importKeyStore(
+            SigningFixture.jks("upload", "store-pass", "key-pass"), "store-pass".toCharArray(), "upload", "key-pass".toCharArray(),
+        )
+        assertEquals(SigningFixture.sha256(), reimported.sha256)
+
+        val reopened = ReleaseSigningStore(vault).identity()!!
+        assertEquals("upload", reopened.alias)
+        assertEquals(SigningFixture.sha256(), reopened.sha256)
+        assertTrue(reopened.privateKey.encoded.contentEquals(SigningFixture.keyPair.private.encoded))
+    }
+
     private fun importFailure(
         vault: SigningVault,
         bytes: ByteArray,
@@ -187,6 +268,9 @@ private class SealedVault : SigningVault {
         val data = cipher.doFinal(state.toString().toByteArray(Charsets.UTF_8))
         sealed = Base64.getEncoder().encodeToString(cipher.iv + data)
     }
+
+    // 与 EncryptedSigningVault 一致：清除不留任何原配置内容，只覆盖成空状态。
+    override fun clear() = write(JsonObject(emptyMap()))
 }
 
 /** 测试用密钥材料：每次运行临时生成，不落到任何文件。 */
