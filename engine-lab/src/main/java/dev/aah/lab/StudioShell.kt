@@ -172,13 +172,17 @@ private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
                     val slot = size.width / StudioPage.entries.size
                     val center = slot * (position + .5f)
                     val x = if (layoutDirection == LayoutDirection.Rtl) size.width - center else center
-                    val pill = minOf(52.dp.toPx(), slot)
-                    val topLeft = Offset(x - pill / 2, 4.dp.toPx())
-                    val indicator = Size(pill, 27.dp.toPx())
-                    val radius = CornerRadius(14.dp.toPx())
+                    // Follow the full icon-and-label height as font scale changes.
+                    val line = if (visual.segmentBorder.alpha > 0f) 1.dp.toPx() else 0f
+                    val indicator = Size(
+                        (slot - 4.dp.toPx() - line).coerceAtLeast(0f),
+                        (size.height - line).coerceAtLeast(0f),
+                    )
+                    val topLeft = Offset(x - indicator.width / 2, line / 2)
+                    val radius = CornerRadius(18.dp.toPx() - line / 2)
                     drawRoundRect(visual.segment, topLeft, indicator, radius)
-                    if (visual.segmentBorder.alpha > 0f) {
-                        drawRoundRect(visual.segmentBorder, topLeft, indicator, radius, style = Stroke(1.dp.toPx()))
+                    if (line > 0f) {
+                        drawRoundRect(visual.segmentBorder, topLeft, indicator, radius, style = Stroke(line))
                     }
                 },
             verticalAlignment = Alignment.Top,
@@ -210,13 +214,8 @@ private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
                         }, tint)
                     }
                     Spacer(Modifier.height(1.dp))
-                    // The label is below the pill. A pale mist indicator needs dark ink only inside it.
                     Text(destination.title, style = MaterialTheme.typography.labelMedium,
-                        color = when {
-                            visual.mode != StudioThemeMode.MIST -> tint
-                            active -> visual.onSelection
-                            else -> colors.onSurfaceVariant
-                        },
+                        color = tint,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         textAlign = TextAlign.Center)
                 }

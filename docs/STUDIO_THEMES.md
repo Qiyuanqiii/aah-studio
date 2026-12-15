@@ -23,5 +23,6 @@
 
 1. 无主题记录时分别在日间、夜间启动，对照原有紫色。输入一段草稿，打开设置，逐一切换五张卡片，核对每次只有一项被选中，关闭后草稿仍在。
 2. 停在「速写本」后重新打开应用，检查设置摘要、对话输入框、任务和作品；在系统夜间下手选浅色，在系统日间下手选深色，检查文字、图标和系统栏对比。
-3. 调大字号，确认窄屏可以滚动到最后一张卡片，选择后可返回。打开变更审阅，确认差异行的红绿标识、正负号和正文都可读。
-4. 单元测试位于 `StudioThemeTest`。在已准备原生依赖的开发环境中可运行 `./gradlew :engine-lab:testDebugUnitTest --tests dev.aah.lab.StudioThemeTest`。可选的 `dev.aah.StudioThemeDeviceTest` 使用已有的 `studioUi=true` 开关，仅在隔离测试设备上启用。
+3. 在五款主题下分别点按手机底栏的「对话」「工程」「任务」「作品」。选中底应随切页滑动，完整包住同色的图标和文字。窄屏放大字号、切换从右到左的布局后，检查选中底仍与当前项对齐。
+4. 调大字号，确认窄屏可以滚动到最后一张卡片，选择后可返回。打开变更审阅，确认差异行的红绿标识、正负号和正文都可读。
+5. 单元测试位于 `StudioThemeTest`。在已准备原生依赖的开发环境中可运行 `./gradlew :engine-lab:testDebugUnitTest --tests dev.aah.lab.StudioThemeTest`。可选的 `dev.aah.StudioThemeDeviceTest` 和 `dev.aah.StudioNavigationDeviceTest` 使用已有的 `studioUi=true` 开关，仅在隔离测试设备上启用。

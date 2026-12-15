@@ -1,5 +1,8 @@
 package dev.aah
 
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -20,6 +23,66 @@ import java.nio.file.Files
 /** Opt in on an idle, isolated emulator. No settings are saved and no provider calls are made. */
 @RunWith(AndroidJUnit4::class)
 class StudioNavigationDeviceTest : StudioUiFixture() {
+    // A light high-contrast selection has a visible outline but the same fill as the track.
+    // Measure both side edges at icon and label height, away from the glyphs.
+    private fun Bitmap.edgeBands(rect: Rect): List<Int> {
+        val width = rect.width() / 8
+        val radius = rect.height() / 20
+        return listOf(0.28f, 0.76f).flatMap { fraction ->
+            val center = rect.top + (rect.height() * fraction).toInt()
+            listOf(rect.left, rect.right - width).map { start ->
+                val spans = IntArray(2 * radius + 1) { row ->
+                    var low = 255
+                    var high = 0
+                    for (x in start until start + width) {
+                        val color = getPixel(x, center - radius + row)
+                        val shade = (Color.red(color) + 2 * Color.green(color) + Color.blue(color)) / 4
+                        low = minOf(low, shade)
+                        high = maxOf(high, shade)
+                    }
+                    high - low
+                }
+                spans.sort()
+                spans[radius]
+            }
+        }
+    }
+
+    @Test fun phoneTabHighlightMovesWithBothIconAndLabel() = withStudio(phone = true) {
+        val tabs = listOf("对话", "工程", "任务", "作品")
+        ui.waitForIdle(500, 5_000)
+        val bounds = tabs.associateWith { target(it) }
+        fun sample(active: String): Map<String, List<Int>> {
+            target(active, selected = true)
+            ui.waitForIdle(500, 5_000)
+            for (tab in tabs) {
+                assertEquals("Hit area moved: $tab", bounds.getValue(tab), target(tab))
+                assertEquals(tab, tab == active, current().any { it.matches(tab) && it.control()?.isSelected == true })
+            }
+            val shot = requireNotNull(ui.takeScreenshot())
+            val screen = if (shot.config == Bitmap.Config.HARDWARE) {
+                try {
+                    requireNotNull(shot.copy(Bitmap.Config.ARGB_8888, false))
+                } finally {
+                    shot.recycle()
+                }
+            } else shot
+            return try {
+                bounds.mapValues { (_, rect) -> screen.edgeBands(rect) }
+            } finally {
+                screen.recycle()
+            }
+        }
+        var before = sample(tabs.first())
+        for (tab in tabs.drop(1) + tabs.first()) {
+            tap(tab)
+            val after = sample(tab)
+            val edges = after.getValue(tab).zip(before.getValue(tab)) { on, off -> on - off }
+            assertTrue("$tab: selection must cover icon and label ($edges)", edges.all { it >= 4 })
+            before = after
+        }
+    }
+
     @Test fun singleComposerKeepsDraftAcrossDestinations() = withStudio(phone = true) {
         val input = current().single { it.isEditable && !it.isPassword }
         val draft = "Studio navigation fixture"
