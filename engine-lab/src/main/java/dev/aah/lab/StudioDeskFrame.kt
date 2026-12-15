@@ -1,24 +1,18 @@
 package dev.aah.lab
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -29,7 +23,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalDensity
@@ -185,8 +181,10 @@ private fun DeskSidebar(
             DeskNewTask(canChangeProject, onNew)
             Spacer(Modifier.height(8.dp))
             DeskSidebarAction(StudioSymbol.FolderOpen, "打开工程", onOpen, enabled = canChangeProject)
-            DeskSidebarAction(StudioSymbol.History, "任务", onTasks, active = panel == StudioPage.TASKS)
-            DeskSidebarAction(StudioSymbol.Layers, "作品", onLibrary, active = panel == StudioPage.LIBRARY)
+            Column(Modifier.selectableGroup()) {
+                DeskSidebarAction(StudioSymbol.History, "任务", onTasks, active = panel == StudioPage.TASKS)
+                DeskSidebarAction(StudioSymbol.Layers, "作品", onLibrary, active = panel == StudioPage.LIBRARY)
+            }
             DeskSidebarAction(StudioSymbol.Settings, "设置", onSettings)
             if (taskTitle.isNotBlank() || sessions.isNotEmpty()) {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = colors.outlineVariant)
@@ -198,14 +196,16 @@ private fun DeskSidebar(
                         StudioIconButton(StudioSymbol.History, "历史对话", enabled = canChangeProject, onClick = onHistory)
                     }
                 }
-                if (taskTitle.isNotBlank() && sessions.none { it.sessionId == selectedId }) {
-                    DeskSessionItem(taskTitle, activeTask, onClick = onTask)
-                }
-                sessions.forEach { session ->
-                    key(session.sessionId) {
-                        val current = selectedId == session.sessionId
-                        DeskSessionItem(session.task, activeTask && current, enabled = canChangeProject,
-                            onClick = { if (current) onTask() else onSelect(session.sessionId) })
+                Column(Modifier.selectableGroup()) {
+                    if (taskTitle.isNotBlank() && sessions.none { it.sessionId == selectedId }) {
+                        DeskSessionItem(taskTitle, activeTask, onClick = onTask)
+                    }
+                    sessions.forEach { session ->
+                        key(session.sessionId) {
+                            val current = selectedId == session.sessionId
+                            DeskSessionItem(session.task, activeTask && current, enabled = canChangeProject,
+                                onClick = { if (current) onTask() else onSelect(session.sessionId) })
+                        }
                     }
                 }
             }
@@ -239,10 +239,15 @@ internal fun DeskBrandMark(size: Dp, modifier: Modifier = Modifier) {
 @Composable
 private fun DeskNewTask(enabled: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(14.dp)
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val background by animateColorAsState(
-        if (pressed) colors.onPrimaryContainer else colors.primary,
+        when {
+            !enabled -> colors.onSurface.copy(alpha = .12f)
+            pressed -> colors.onPrimaryContainer
+            else -> colors.primary
+        },
         tween(120),
         label = "new task background",
     )
@@ -250,13 +255,14 @@ private fun DeskNewTask(enabled: Boolean, onClick: () -> Unit) {
         onClick = onClick,
         enabled = enabled,
         interactionSource = interactionSource,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().studioFocusRing(interactionSource, shape, enabled, colors.onPrimary),
         color = background,
-        contentColor = if (enabled) colors.onPrimary else colors.onPrimary.copy(alpha = .6f),
-        shape = RoundedCornerShape(14.dp),
+        contentColor = if (enabled) colors.onPrimary else colors.onSurface.copy(alpha = .38f),
+        shape = shape,
     ) {
         Row(
-            Modifier.heightIn(min = 48.dp).padding(horizontal = 13.dp, vertical = 8.dp),
+            Modifier.heightIn(min = 48.dp).studioPressScale(interactionSource, enabled, pressedScale = .97f)
+                .padding(horizontal = 13.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -269,15 +275,20 @@ private fun DeskNewTask(enabled: Boolean, onClick: () -> Unit) {
 @Composable
 private fun DeskSessionItem(taskTitle: String, active: Boolean, onClick: () -> Unit, enabled: Boolean = true) {
     val colors = MaterialTheme.colorScheme
-    val tint by animateColorAsState(
-        if (active) colors.onPrimaryContainer else colors.onSurfaceVariant, tween(150), label = "session label",
-    )
-    val highlight by animateColorAsState(
-        if (active) colors.primaryContainer else Color.Transparent, tween(150), label = "session selection",
-    )
+    val tint by animateColorAsState(when {
+        !enabled -> colors.onSurface.copy(alpha = .38f)
+        active -> colors.onPrimaryContainer
+        else -> colors.onSurfaceVariant
+    }, tween(150), label = "session label")
+    val highlight by animateColorAsState(when {
+        !active -> Color.Transparent
+        !enabled -> colors.onSurface.copy(alpha = .12f)
+        else -> colors.primaryContainer
+    }, tween(150), label = "session selection")
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.medium).background(highlight)
-            .selectable(active, enabled = enabled, role = Role.Button, onClick = onClick)
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).background(highlight, MaterialTheme.shapes.medium)
+            .studioControl(MaterialTheme.shapes.medium, selected = active, enabled = enabled,
+                role = Role.Tab, pressedScale = .98f, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(9.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -301,15 +312,16 @@ private fun DeskSidebarAction(
     val fill by animateColorAsState(if (active == true) colors.primaryContainer else Color.Transparent,
         tween(150), label = "sidebar selection")
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(MaterialTheme.shapes.medium).background(fill)
-            .then(if (active == null) Modifier.clickable(enabled, role = Role.Button, onClick = onClick)
-                else Modifier.selectable(active, enabled = enabled, role = Role.Tab, onClick = onClick))
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).background(fill, MaterialTheme.shapes.medium)
+            .studioControl(MaterialTheme.shapes.medium, selected = active, enabled = enabled,
+                role = if (active == null) Role.Button else Role.Tab, pressedScale = .98f, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StudioMark(symbol, Modifier.size(20.dp), tint)
-        Text(title, style = MaterialTheme.typography.labelLarge, color = tint)
+        Text(title, style = MaterialTheme.typography.labelLarge, color = tint,
+            fontWeight = if (active == true) FontWeight.SemiBold else FontWeight.Medium)
     }
 }
 
@@ -341,9 +353,7 @@ private fun DeskMainPane(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (onOpenSidebar != null) {
-                    IconButton(onClick = onOpenSidebar) {
-                        StudioMark(StudioSymbol.Menu, description = "打开导航")
-                    }
+                    StudioIconButton(StudioSymbol.Menu, "打开导航", onClick = onOpenSidebar)
                 }
                 if (tab == DeskTab.SESSION) {
                     StudioTarget(target, targets, enabled, Modifier.weight(1f))
@@ -381,37 +391,28 @@ private fun DeskMainPane(
 @Composable
 private fun DeskTabs(active: DeskTab, onTab: (DeskTab) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val tabWidth = 83.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.36f)
-    val indicatorOffset by animateDpAsState(
-        tabWidth * active.ordinal,
-        spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 600f),
-        label = "workspace tab indicator",
-    )
-    Box {
-        Row(Modifier.selectableGroup()) {
-            DeskTab.entries.forEach { tab ->
-                val selected = tab == active
-                val tint by animateColorAsState(
-                    if (selected) colors.primary else colors.onSurfaceVariant, tween(150), label = "workspace tab label",
-                )
-                Row(
-                    Modifier.width(tabWidth).heightIn(min = 52.dp).clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
-                        .selectable(selected, role = Role.Tab, onClick = { onTab(tab) })
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    StudioMark(tab.symbol, Modifier.size(18.dp), tint)
-                    Text(tab.title, style = MaterialTheme.typography.labelLarge, color = tint,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
-        Box(
-            Modifier.align(Alignment.BottomStart).offset(x = indicatorOffset + 10.dp)
-                .width(tabWidth - 20.dp).height(3.dp)
-                .background(colors.primary, RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp)),
+    val shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)
+    StudioSelectionStrip(DeskTab.entries.size, active.ordinal, indicator = { rect ->
+        val inset = 10.dp.toPx()
+        val height = 3.dp.toPx()
+        drawRoundRect(colors.primary, Offset(rect.left + inset, rect.bottom - height),
+            Size(rect.width - 2 * inset, height), CornerRadius(height))
+    }) { index, placement ->
+        val tab = DeskTab.entries[index]
+        val selected = tab == active
+        val tint by animateColorAsState(
+            if (selected) colors.primary else colors.onSurfaceVariant, tween(150), label = "workspace tab label",
         )
+        Row(
+            placement.widthIn(min = 83.dp).heightIn(min = 52.dp)
+                .studioControl(shape, selected = selected, role = Role.Tab) { onTab(tab) }
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StudioMark(tab.symbol, Modifier.size(18.dp), tint)
+            Text(tab.title, style = MaterialTheme.typography.labelLarge, color = tint,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+        }
     }
 }

@@ -3,7 +3,6 @@ package dev.aah.lab
 import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -85,6 +84,8 @@ internal fun StudioExtensionSettingsDialog(
 ) {
     val supportsWeb = provider.supportsStudioWebTools()
     var webEnabled by remember(current) { mutableStateOf(current.webEnabled) }
+    val showWebEnabled = webEnabled && supportsWeb
+    val canToggleWeb = editable && supportsWeb
     var endpoint by remember(current) { mutableStateOf(current.mcpEndpoint) }
     val sameEndpoint = current.mcpUrl != null && endpoint.trim().toHttpUrlOrNull() == current.mcpUrl
     var token by remember(current, endpoint.trim()) { mutableStateOf("") }
@@ -100,9 +101,8 @@ internal fun StudioExtensionSettingsDialog(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    .toggleable(webEnabled && supportsWeb, enabled = editable && supportsWeb,
-                        role = Role.Switch, onValueChange = { webEnabled = it }),
+                Modifier.studioToggleRow(showWebEnabled, enabled = canToggleWeb, role = Role.Switch) { webEnabled = it }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -111,7 +111,7 @@ internal fun StudioExtensionSettingsDialog(
                     Text(if (supportsWeb) "DeepSeek 对成功的请求单独计费。" else "保存 DeepSeek 官方模型地址后可用。",
                         style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 }
-                Switch(webEnabled && supportsWeb, onCheckedChange = null, enabled = editable && supportsWeb)
+                Switch(showWebEnabled, onCheckedChange = null, enabled = canToggleWeb)
             }
             HorizontalDivider(color = colors.outlineVariant)
             OutlinedTextField(

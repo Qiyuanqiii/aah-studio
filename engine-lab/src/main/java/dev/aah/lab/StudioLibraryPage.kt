@@ -9,11 +9,14 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,6 +27,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -33,7 +37,7 @@ import kotlinx.coroutines.*
 @Composable
 internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -> Unit,
     onProject: (StudioTaskRecord?) -> Unit, onTask: (String) -> Unit, selectVersion: (String) -> Unit,
-    startWork: () -> Unit) {
+    startWorkEnabled: Boolean, startWork: () -> Unit) {
     val library = queue.library
     val app = LocalContext.current
     val focus = LocalFocusManager.current
@@ -99,7 +103,7 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
                     if (versions != null && entries.isEmpty() && loadError.isEmpty()) {
                         if (selected.isEmpty()) {
                             StudioEmptyState(StudioSymbol.Package, "暂无作品",
-                                if (queue.project.uri == null) "新建工程" else "前往构建", startWork)
+                                if (queue.project.uri == null) "新建工程" else "前往构建", startWork, enabled = startWorkEnabled)
                         } else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("未找到原版本", color = colors.onSurfaceVariant)
                         }
@@ -110,8 +114,10 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
                                     search = it
                                     selectVersion("")
                                     scroll.requestScrollToItem(0)
-                                }, placeholder = { Text("搜索作品、包名或文件") },
+                                }, label = { Text("搜索作品、包名或文件", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), singleLine = true,
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
                                     trailingIcon = {
                                         if (search.isNotEmpty()) StudioIconButton(StudioSymbol.Close, "清空搜索", onClick = {
                                             search = ""
@@ -128,21 +134,10 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
                                 }
                                 LazyColumn(state = scroll, contentPadding = PaddingValues(vertical = 4.dp)) {
                                     items(filtered, key = { it.project }) { item ->
-                                        val focused = current?.project == item.project
-                                        val highlight by animateColorAsState(if (focused) colors.primaryContainer else Color.Transparent,
-                                            tween(155), label = "selected project")
-                                        Surface(selected = focused, onClick = { focus.clearFocus(); selectVersion(item.id) },
-                                            shape = MaterialTheme.shapes.medium, color = highlight) {
-                                            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                                StudioMark(if (item.apkPath == null) StudioSymbol.File else StudioSymbol.Package, tint = colors.primary)
-                                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                    Text(item.name, maxLines = 2, style = MaterialTheme.typography.titleMedium,
-                                                        overflow = TextOverflow.Ellipsis)
-                                                    Text("${works.getValue(item.project).size} 个版本   ${studioTime(item.date)}",
-                                                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                                                }
-                                            }
+                                        LibraryProjectRow(item, works.getValue(item.project).size,
+                                            selected = current?.project == item.project, wide = wide) {
+                                            focus.clearFocus()
+                                            selectVersion(item.id)
                                         }
                                     }
                                 }
@@ -178,6 +173,38 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
                         selectVersion(entry.id)
                         storage = false
                     }, "${studioTime(entry.date)}   ${Formatter.formatFileSize(app, entry.size)}")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryProjectRow(item: StudioVersion, versionCount: Int, selected: Boolean, wide: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val highlight by animateColorAsState(if (selected) colors.primaryContainer else Color.Transparent,
+        tween(155), label = "selected project")
+    val ink = if (selected) colors.onPrimaryContainer else colors.onSurface
+    val interactions = remember { MutableInteractionSource() }
+    val shape = MaterialTheme.shapes.medium
+    Surface(selected = selected, onClick = onClick,
+        interactionSource = interactions, modifier = Modifier.studioFocusRing(interactions, shape),
+        shape = shape, color = highlight, contentColor = ink) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            StudioMark(if (item.apkPath == null) StudioSymbol.File else StudioSymbol.Package,
+                tint = if (selected) ink else colors.primary)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(item.name, Modifier.weight(1f), maxLines = 2,
+                        style = MaterialTheme.typography.titleMedium, overflow = TextOverflow.Ellipsis)
+                    if (wide) StudioListSelectionMark(selected, Modifier.padding(start = 6.dp))
+                }
+                val muted = if (selected) ink.copy(alpha = .86f) else colors.onSurfaceVariant
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("$versionCount 个版本",
+                        style = MaterialTheme.typography.bodySmall, color = muted)
+                    Text(studioTime(item.date), style = MaterialTheme.typography.bodySmall, color = muted)
                 }
             }
         }
