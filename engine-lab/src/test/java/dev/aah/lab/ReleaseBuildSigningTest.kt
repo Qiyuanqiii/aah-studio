@@ -97,6 +97,9 @@ private class BuildSealedVault : SigningVault {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }
         sealed = Base64.getEncoder().encodeToString(cipher.iv + cipher.doFinal(state.toString().toByteArray(Charsets.UTF_8)))
     }
+
+    // 与 EncryptedSigningVault 一致：清除不留任何原配置内容，只覆盖成空状态。
+    override fun clear() = write(JsonObject(emptyMap()))
 }
 
 /** 测试用密钥材料：每次运行临时生成，不落到任何文件。 */
