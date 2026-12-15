@@ -15,6 +15,7 @@ import kotlin.system.exitProcess
 class ShizukuFilesService(context: Context) : IShizukuFilesService.Stub() {
     private val ownerUid = context.applicationInfo.uid
     private val files = ShizukuFileStore(ownerUid / 100_000, ::checkAlive)
+    private val logs = ShizukuLogReader(::checkAlive)
     private val initialized = AtomicBoolean()
     private val used = AtomicBoolean()
     private val cancelled = AtomicBoolean()
@@ -55,6 +56,9 @@ class ShizukuFilesService(context: Context) : IShizukuFilesService.Stub() {
     override fun replace(
         packageName: String, relativePath: String, device: Long, inode: Long, previous: String, content: String,
     ): Bundle = perform { files.replace(packageName, relativePath, device, inode, previous, content) }
+
+    override fun logs(packageName: String, pid: Int, maxLines: Int, maxBytes: Int): Bundle =
+        perform { logs.read(packageName, pid, maxLines, maxBytes) }
 
     private fun requireOwner() {
         if (Os.getuid() != SHIZUKU_SHELL_UID || Os.geteuid() != SHIZUKU_SHELL_UID ||

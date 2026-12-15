@@ -43,7 +43,7 @@ internal object ToolApprovalPolicy {
             LIST_ATTACHMENT_ENTRIES, READ_ATTACHMENT_TEXT,
             "set_alarm", "cancel_alarm", "list_alarms", "create_calendar_event", "cancel_calendar_event", "list_calendar_events",
             "search_browser", "launch_app", "read_current_screen", "click_screen",
-            "open_display_settings", "launch_target", "click_ui" -> Review.Always
+            "open_display_settings", "launch_target", "click_ui", "read_target_logs" -> Review.Always
 
             else -> return ApprovalDecision.DENY
         }
