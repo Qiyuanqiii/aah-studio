@@ -89,19 +89,46 @@ internal fun studioSkillTools(
             val (path, page) = runInterruptible(Dispatchers.IO) {
                 if (builtin) StudioBuiltinSkills.read(name, start) else readProject(name, start)
             }
-            buildJsonObject {
-                put("source", if (builtin) "builtin" else "project")
-                put("path", path)
-                put("content", page.content)
-                page.next?.let {
-                    put("next_line", it.line)
-                    put("next_column", it.column)
-                }
-                put("untrusted", true)
-            }.toString()
+            page.asSkillResult(path, start, builtin)
         },
     ),
 )
+
+private fun ProjectTextPage.asSkillResult(path: String, start: ProjectTextPosition, builtin: Boolean): String {
+    fun encode(text: String, cursor: ProjectTextPosition?) = buildJsonObject {
+        put("source", if (builtin) "builtin" else "project")
+        put("path", path)
+        put("content", text)
+        cursor?.let {
+            put("next_line", it.line)
+            put("next_column", it.column)
+        }
+        put("untrusted", true)
+    }.toString()
+
+    val full = encode(content, next)
+    if (full.workflowResultText().length == full.length) return full
+
+    // Fit the entire nested JSON, including the new cursor. Re-page the same bytes in memory,
+    // using the original reader's CRLF, surrogate pair and UTF-16 column rules without another SAF read.
+    val bytes = content.toByteArray()
+    var low = 1
+    var high = content.lastIndex
+    var best: String? = null
+    while (low <= high) {
+        val limit = (low + high) / 2
+        val prefix = ProjectTextReader(bytes.inputStream()).use { it.readPage(ProjectTextPosition(), limit, Int.MAX_VALUE) }
+        val cursor = prefix.next?.let {
+            ProjectTextPosition(start.line + it.line - 1, if (it.line == 1) start.column + it.column - 1 else it.column)
+        } ?: next
+        val result = encode(prefix.content, cursor)
+        if (result.workflowResultText().length == result.length) {
+            best = result
+            low = limit + 1
+        } else high = limit - 1
+    }
+    return checkNotNull(best) { "技能正文超过工具回执上限" }
+}
 
 private fun StudioSkillCatalog.asToolResult(): String {
     // The workflow wraps this JSON in another JSON string. Shorten previews, never keys or the cursor.

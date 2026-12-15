@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -156,6 +157,49 @@ class StudioBuiltinSkillsTest {
         assertEquals(skills.last().name, catalog.toolString("next_after"))
         assertEquals(slugs.size + skills.size, catalog.skills().size)
         assertTrue(catalog.skills().all { !it.toolString("description").isNullOrBlank() })
+    }
+
+    @Test fun workflowReadsWholeSkillAcrossEscapedByteAndLineBoundaries() = runBlocking {
+        val name = "lint-guide"
+        val path = ".agents/skills/$name/SKILL.md"
+        val header = "---\nname: lint-guide\ndescription: local guide\n---\n"
+        // Before byte-aware paging the first 200 lines needed 12,289 bytes including the source and cursor.
+        val nearLimit = header + ("界".repeat(18) + "\n").repeat(195) + "文".repeat(323) + "\nSecond page"
+        val escaped = "\uFEFF" + header + "📌\"\\\t\u000C".repeat(1800) + "\r\n" + "结尾\r".repeat(201)
+        for (content in listOf(nearLimit, header + "文".repeat(5000), escaped)) {
+            val dispatch = makeDispatch(studioSkillTools(
+                listProject = { error("unexpected listing") },
+                readProject = { _, first ->
+                    path to ProjectTextReader(content.byteInputStream()).use { it.readPage(first, 6_000, 200) }
+                },
+            ))
+            var args = named(name)
+            val seen = mutableSetOf<JsonObject>()
+            val actual = StringBuilder()
+            while (true) {
+                assertTrue(seen.add(args) && seen.size <= 12)
+                val result = runStudioWorkflow("fixture", setOf("read_skill"), dispatch) { _, input ->
+                    if (input["stage"] == JsonPrimitive(0)) """{"calls":[{"name":"read_skill","arguments":$args}]}"""
+                    else buildJsonObject { put("done", input.getValue("results").jsonArray.single()) }.toString()
+                }
+                val item = Json.parseToJsonElement(result).jsonObject
+                assertEquals(JsonPrimitive(false), item["truncated"])
+                assertTrue(item.getValue("text").toString().toByteArray().size - 2 <= 12 * 1024)
+                val page = parseStudioJsonObject(item.requiredToolString("text"))
+                assertEquals("project", page.toolString("source"))
+                assertEquals(path, page.toolString("path"))
+                assertEquals(JsonPrimitive(true), page["untrusted"])
+                actual.append(page.getValue("content").jsonPrimitive.content)
+                if ("next_line" !in page) break
+                args = buildJsonObject {
+                    put("name", name)
+                    put("line", page.getValue("next_line"))
+                    put("column", page.getValue("next_column"))
+                }
+            }
+            assertTrue(seen.size > 1)
+            assertEquals(content, actual.toString())
+        }
     }
 
     private fun makeDispatch(

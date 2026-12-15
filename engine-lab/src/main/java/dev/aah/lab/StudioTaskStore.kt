@@ -454,7 +454,8 @@ private fun JsonObject.toRecord(legacyId: String? = null, lastModified: Long = 0
 )
 
 internal val recoveryReadTools = setOf("read_source", "read_file", "read_project_lines", "list_files", "list_project_files",
-    "search_project", "git_status", "git_diff", "git_log", "gradle_list_jobs", "gradle_job_status", "gradle_job_log",
+    "search_project", "list_skills", "read_skill", "git_status", "git_diff", "git_log",
+    "gradle_list_jobs", "gradle_job_status", "gradle_job_log",
     STUDIO_READ_TASK_PROGRESS)
 internal val localInteractionTools = setOf("plan_development", STUDIO_UPDATE_TASK_PROGRESS, STUDIO_ASK_USER_QUESTION, STUDIO_REQUEST_PLAN_REVIEW)
 
