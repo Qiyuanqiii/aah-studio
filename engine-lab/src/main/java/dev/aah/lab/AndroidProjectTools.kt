@@ -23,10 +23,14 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 internal data class ProjectApk @JvmOverloads constructor(val file: File, val applicationId: String, val changeId: String? = null)
+
+/** Keeps a commit receipt inside the tool text limit; the counts always describe the whole commit. */
+private const val MAX_GIT_RECEIPT_PATHS = 100
 
 internal class AndroidProjectTools(
     private val context: Context,
@@ -161,6 +165,18 @@ internal class AndroidProjectTools(
         }.toString()
     }
 
+
+    override fun gitCommit(message: String, authorName: String, authorEmail: String): String {
+        val result = tree.gitCommit(message, authorName, authorEmail)
+        report("已创建 Git 提交 · ${result.id.take(12)} · ${result.committed.size} 个文件")
+        return buildJsonObject {
+            put("commit", result.id)
+            put("committed", JsonArray(result.committed.take(MAX_GIT_RECEIPT_PATHS).map(::JsonPrimitive)))
+            put("committed_count", result.committed.size)
+            put("excluded", JsonArray(result.excluded.take(MAX_GIT_RECEIPT_PATHS).map(::JsonPrimitive)))
+            put("excluded_count", result.excluded.size)
+        }.toString()
+    }
 
     override suspend fun runScript(script: String, path: String): String {
         if (path.isEmpty() && isGitStatusCommand(script)) {

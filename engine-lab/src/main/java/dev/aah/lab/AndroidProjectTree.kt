@@ -63,6 +63,8 @@ internal data class ProjectFileChange(val path: String, val before: String?, val
 
 internal class ProjectBuildSnapshot(val root: File) : AutoCloseable {
     override fun close() {
+        // Git objects are written read-only, and Windows refuses to delete a read-only file.
+        root.walkTopDown().forEach { it.setWritable(true) }
         if (root.exists() && !root.deleteRecursively()) throw IOException("无法删除临时构建目录")
     }
 }
@@ -713,6 +715,58 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
 
     fun gitLog(limit: Int, offset: Int): ProjectGitLogPage = readGit { git, root -> git.log(root, limit, offset) }
 
+    fun gitCommit(message: String, authorName: String, authorEmail: String): ProjectGitCommitResult =
+        access(write = true, refreshModules = false) {
+            fun Entry.gitEntry() = GitStatusEntry(id, name, directory, size)
+            val git = ProjectGitWrite(
+                cacheDirectory = appContext.cacheDir,
+                list = { directory -> children(directory.id).map { it.gitEntry() } },
+                open = { file ->
+                    resolver.openInputStream(documentUri(file.id))
+                        ?: throw ProjectAccessException("无法读取 Git 工作区文件 ${file.name}")
+                },
+                write = { path, bytes -> writeGitMetadata(requireGitDirectory(), path, bytes) },
+                checkCancelled = ::checkInterrupted,
+            )
+            git.commit(requireRootDirectory().gitEntry(), message, authorName, authorEmail)
+        }
+
+    private fun requireGitDirectory(): Entry = child(rootId, ".git")?.takeIf { it.directory }
+        ?: throw ProjectAccessException("所选目录中没有可读取的 .git 目录")
+
+    /** Git metadata is outside the project file scope and the change journal; only a commit may write it. */
+    private fun writeGitMetadata(git: Entry, path: String, bytes: ByteArray) {
+        val parts = path.split('/')
+        var parent = git
+        for (name in parts.dropLast(1)) {
+            val existing = child(parent.id, name)
+            parent = if (existing != null) {
+                if (!existing.directory) throw ProjectAccessException(".git/$path 的上级 $name 应为目录")
+                existing
+            } else {
+                requireCreatableDirectory(parent, name)
+                val id = createDocument(parent.id, name, Document.MIME_TYPE_DIR)
+                child(parent.id, name)?.takeIf { it.id == id && it.directory }
+                    ?: throw ProjectAccessException("文档提供程序无法按原名称新建 .git/$name")
+            }
+        }
+        val name = parts.last()
+        val existing = child(parent.id, name)
+        if (existing != null) {
+            if (existing.directory) throw ProjectAccessException(".git/$path 应为文件")
+            requireWritable(existing, ".git/$path")
+            writeVerified(existing, ".git/$path", bytes, MAX_GIT_METADATA_BYTES)
+        } else {
+            requireCreatableDirectory(parent, name)
+            val id = createDocument(parent.id, name, "application/octet-stream")
+            val created = child(parent.id, name)
+            if (created == null || created.id != id || created.directory) {
+                throw ProjectAccessException("文档提供程序无法按原名称新建 .git/$path")
+            }
+            writeVerified(created, ".git/$path", bytes, MAX_GIT_METADATA_BYTES)
+        }
+    }
+
     private fun <T> readGit(action: (ProjectGitStatus, GitStatusEntry) -> T): T = access(refreshModules = false) {
         fun Entry.gitEntry() = GitStatusEntry(id, name, directory, size)
         val git = ProjectGitStatus(
@@ -852,11 +906,11 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         }
     }
 
-    private fun writeVerified(file: Entry, path: String, bytes: ByteArray) {
+    private fun writeVerified(file: Entry, path: String, bytes: ByteArray, limit: Long = MAX_TEXT_BYTES) {
         // SAF does not expose an atomic replacement operation. Verify the provider saved every byte.
         (resolver.openOutputStream(documentUri(file.id), "wt") ?: throw ProjectAccessException("无法写入 $path"))
             .use { it.write(bytes) }
-        if (!readBytes(file, path, cancellable = false).contentEquals(bytes)) {
+        if (!readBytes(file, path, cancellable = false, limit = limit).contentEquals(bytes)) {
             throw ProjectAccessException("写入内容校验失败 $path")
         }
     }
@@ -1208,6 +1262,7 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
     private companion object {
         val projectLock = Any()
         const val MAX_TEXT_BYTES = 1024L * 1024
+        const val MAX_GIT_METADATA_BYTES = 64L * 1024 * 1024
         const val MAX_PATCH_FILE_BYTES = 48 * 1024
         const val MAX_SNAPSHOT_BYTES = 64L * 1024 * 1024
         const val MAX_SNAPSHOT_FILE_BYTES = 16L * 1024 * 1024

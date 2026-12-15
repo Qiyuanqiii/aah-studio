@@ -66,6 +66,7 @@ interface SampleTools {
     }
     fun gitDiff(staged: Boolean, path: String, offset: Int): String = throw UnsupportedOperationException()
     fun gitLog(limit: Int, offset: Int): String = throw UnsupportedOperationException()
+    fun gitCommit(message: String, authorName: String, authorEmail: String): String = throw UnsupportedOperationException()
     fun applyProjectPatch(edits: List<ProjectPatchEdit>): String = throw UnsupportedOperationException()
     fun replaceInFile(path: String, old: String, new: String): String = throw UnsupportedOperationException()
     suspend fun createProject(directoryName: String, applicationId: String, appName: String): String = throw UnsupportedOperationException()
@@ -583,6 +584,12 @@ class EngineSession @JvmOverloads constructor(
                             runInterruptible { tools.readProjectLines(path, first, column, lines, chars) }
                         }
                         in projectReadTools -> readProjectTool(tools, name, arguments)
+                        "git_commit" -> {
+                            val message = arguments.requiredString("message")
+                            val authorName = arguments.requiredString("author_name")
+                            val authorEmail = arguments.requiredString("author_email")
+                            runInterruptible { tools.gitCommit(message, authorName, authorEmail) }
+                        }
                         "git_status" -> {
                             val offset = (arguments["offset"] as? JsonPrimitive)?.intOrNull ?: 0
                             require(offset >= 0) { "git_status offset must be non-negative." }
@@ -704,7 +711,8 @@ class EngineSession @JvmOverloads constructor(
                         "copied literally from read_source and replace only that fragment.")
                 }
                 if ("build_apk" in allowedTools || "observe_ui" in allowedTools ||
-                    "list_database_tables" in allowedTools || "device_status" in allowedTools
+                    "list_database_tables" in allowedTools || "device_status" in allowedTools ||
+                    "git_commit" in allowedTools
                 ) {
                     val message = (error.message ?: error.javaClass.simpleName).take(6000)
                     log("$name · $message")
@@ -1117,6 +1125,11 @@ class EngineSession @JvmOverloads constructor(
                 integers = setOf("offset"), optional = setOf("staged", "path", "offset"), booleans = setOf("staged")),
             toolSpec("git_log", "Read a page of commits reachable from HEAD in the selected repository. Pass next_offset to continue.",
                 listOf("limit", "offset"), integers = setOf("limit", "offset"), optional = setOf("limit", "offset")),
+            toolSpec("git_commit", "Create one commit in the selected repository from every change in the working tree and in the index, including " +
+                "untracked files that are not ignored. Provide the message and the author's name and email; never invent an identity. " +
+                "Credentials, key material, protected directories and binary files are never committed and are reported as excluded. " +
+                "Returns the new commit id, the committed paths and the excluded paths. Nothing is pushed and nothing is retried.",
+                listOf("message", "author_name", "author_email")),
             toolSpec("apply_project_patch", "Preflight and apply up to 20 related file changes inside the project. " +
                 "Provide each relative path, exact previous UTF-8 content as expected (null for a new file with an existing parent), " +
                 "and the replacement content. Inspect status and details for conflicts or partial writes before retrying.",
