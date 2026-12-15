@@ -96,6 +96,13 @@ class CodexProvider @JvmOverloads internal constructor(
         }
     val requestCount: Int
         get() = synchronized(lock) { requests }
+    // Only Flash treats in-history developer updates as system context. Pro maps them to user.
+    internal val replayProjectCheckpoints: Boolean
+        get() = settings.responsesUrl.isOfficialDeepSeek && when (settings.model) {
+            "deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp" -> true
+            else -> false
+        }
+
     internal val remainingRequests: Int
         get() = synchronized(lock) { (requestLimit - requests).coerceAtLeast(0) }
     internal val lastFailure: RelayFailure?
@@ -514,6 +521,14 @@ internal fun readResponsesEvents(
     nanoTime: () -> Long = System::nanoTime,
     writeLine: (String) -> Unit,
 ): JsonArray {
+    fun reportUnsuccessfulUsage(response: JsonObject?, status: String) {
+        if (response == null || (response["status"] != null && response.string("status") != status)) return
+        val report = (response["usage"] as? JsonObject).responsesUsage(null)
+        if (report.totalTokens == null && report.cachedTokens == null) return
+        report.totalTokens?.let(usage)
+        usageDetails?.invoke(report.copy(completed = false))
+    }
+
     var data: StringBuilder? = null
     var firstOutput: Long? = null
     var lastOutput = 0L
@@ -573,6 +588,7 @@ internal fun readResponsesEvents(
             }
             "response.incomplete" -> {
                 val response = event["response"] as? JsonObject
+                reportUnsuccessfulUsage(response, "incomplete")
                 val details = response?.get("incomplete_details") as? JsonObject
                 val issue = when (details?.string("reason")) {
                     "max_output_tokens" -> ResponsesStreamIssue.OUTPUT_LIMIT
@@ -581,7 +597,11 @@ internal fun readResponsesEvents(
                 }
                 throw ResponsesStreamException(issue)
             }
-            "response.failed", "error" -> throw ResponsesStreamException(ResponsesStreamIssue.FAILED_EVENT)
+            "response.failed" -> {
+                reportUnsuccessfulUsage(event["response"] as? JsonObject, "failed")
+                throw ResponsesStreamException(ResponsesStreamIssue.FAILED_EVENT)
+            }
+            "error" -> throw ResponsesStreamException(ResponsesStreamIssue.FAILED_EVENT)
         }
     }
     throw ResponsesStreamException(ResponsesStreamIssue.BYTE_LIMIT)

@@ -8,6 +8,7 @@ internal data class ResponsesUsage(
     val inputTokens: Long?,
     val cachedTokens: Long?,
     val tokensPerSecond: Double? = null,
+    val completed: Boolean = true,
 )
 
 internal data class InputCache(val input: Long, val cached: Long, val reports: Int) {
@@ -88,8 +89,9 @@ internal fun StudioRun.withResponseUsage(report: ResponsesUsage, main: Boolean):
         InputCache((inputCache?.input ?: 0L) + input, (inputCache?.cached ?: 0L) + report.cachedTokens, reports + 1)
     } else inputCache
     // Auxiliary providers (subtasks, summaries, image checks) must not replace this value.
-    val latest = if (main) input else latestMainInputTokens
-    val speed = if (main) report.tokensPerSecond else latestMainTokensPerSecond
+    val completedMain = main && report.completed
+    val latest = if (completedMain) input else latestMainInputTokens
+    val speed = if (completedMain) report.tokensPerSecond else latestMainTokensPerSecond
     if (total == tokens && cache === inputCache && latest == latestMainInputTokens && speed == latestMainTokensPerSecond) return this
     return copy(tokens = total, inputCache = cache, latestMainInputTokens = latest, latestMainTokensPerSecond = speed)
 }
