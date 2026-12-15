@@ -81,11 +81,12 @@ internal data class ReplyBlock(val content: String, val code: Boolean)
 internal fun replyBlocks(text: String): List<ReplyBlock> = buildList {
     // Match lineSequence()'s CR/LF normalization, but only slice the final blocks.
     val body = if ('\r' in text) text.replace("\r\n", "\n").replace('\r', '\n') else text
-    var code = false
+    var openingFenceLength = 0
     var blockStart = -1
     var blockEnd = 0
     var nonblank = false
     fun flush() {
+        val code = openingFenceLength > 0
         if (blockStart >= 0 && (code || nonblank)) {
             var start = blockStart
             var end = blockEnd
@@ -103,9 +104,17 @@ internal fun replyBlocks(text: String): List<ReplyBlock> = buildList {
         val lineEnd = body.indexOf('\n', lineStart).let { if (it < 0) body.length else it }
         var first = lineStart
         while (first < lineEnd && body[first].isWhitespace()) first++
-        if (lineEnd - first >= 3 && body.startsWith("```", first)) {
+        var fenceEnd = first
+        while (fenceEnd < lineEnd && body[fenceEnd] == '`') fenceEnd++
+        val fenceLength = fenceEnd - first
+        // Only a fence at least as long as the opener, with no trailing text, closes code.
+        if (openingFenceLength > 0 && fenceLength >= openingFenceLength) {
+            while (fenceEnd < lineEnd && body[fenceEnd].isWhitespace()) fenceEnd++
+        }
+        if (fenceLength >= 3 && (openingFenceLength == 0 ||
+                (fenceLength >= openingFenceLength && fenceEnd == lineEnd))) {
             flush()
-            code = !code
+            openingFenceLength = if (openingFenceLength == 0) fenceLength else 0
         } else {
             if (blockStart < 0) blockStart = lineStart
             blockEnd = lineEnd
