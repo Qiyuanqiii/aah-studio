@@ -417,7 +417,7 @@ private fun DeskMainPane(
 private fun DeskTabs(active: DeskTab, onTab: (DeskTab) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)
-    StudioSelectionStrip(DeskTab.entries.size, active.ordinal, indicator = { rect ->
+    StudioSelectionStrip(DeskTab.entries.size, active.ordinal, recoil = 1.25.dp, indicator = { rect ->
         val inset = 10.dp.toPx()
         val height = 3.dp.toPx()
         drawRoundRect(colors.primary, Offset(rect.left + inset, rect.bottom - height),

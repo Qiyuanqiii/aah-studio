@@ -203,22 +203,34 @@ internal fun <T> StudioSwitch(
 @Composable
 internal fun StudioSelectionStrip(
     count: Int, selected: Int, modifier: Modifier = Modifier, spacing: Dp = 0.dp,
+    recoil: Dp = 0.dp, frame: StudioSelectionFrame? = null,
     indicator: DrawScope.(Rect) -> Unit, item: @Composable (Int, Modifier) -> Unit,
 ) {
     val scroll = rememberScrollState()
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val bounds = remember(count) { mutableStateMapOf<Int, Rect>() }
     val target = bounds[selected]
-    val highlight = target?.let { rect ->
+    target?.let { rect ->
         LaunchedEffect(selected, rect, scroll.viewportSize, scroll.maxValue, rtl) {
             val destination = studioSelectionScroll(scroll.value, scroll.viewportSize, scroll.maxValue,
                 rect.left.roundToInt(), rect.right.roundToInt(), rtl)
             if (destination != scroll.value) scroll.animateScrollTo(destination, tween(200, easing = StudioEase))
         }
-        animateRectAsState(rect, spring(dampingRatio = 1f, stiffness = 650f), label = "selected option")
     }
-    Row(modifier.horizontalScroll(scroll).selectableGroup().drawBehind {
-        highlight?.value?.let { indicator(it) }
+    val highlight = if (recoil > 0.dp) animateStudioSelectionMotion(selected, target, recoil)
+    else target?.let {
+        animateRectAsState(it, spring(dampingRatio = 1f, stiffness = 650f), label = "selected option")
+    }
+    if (frame != null) {
+        val settled = rememberUpdatedState(target)
+        SideEffect {
+            frame.geometry = highlight
+            frame.settled = settled
+        }
+    }
+    val placement = if (frame != null) Modifier.onPlaced { frame.stripCoordinates = it } else Modifier
+    Row(modifier.horizontalScroll(scroll).selectableGroup().then(placement).drawBehind {
+        if (target != null) highlight?.value?.let { indicator(it) }
     }, horizontalArrangement = Arrangement.spacedBy(spacing)) {
         repeat(count) { i ->
             item(i, Modifier.onPlaced { bounds[i] = Rect(it.positionInParent(), it.size.toSize()) })
@@ -242,6 +254,8 @@ internal fun StudioChoices(
     val colors = MaterialTheme.colorScheme
     val visual = LocalStudioVisuals.current
     val native = visual.mode == StudioThemeMode.NATIVE
+    val mist = visual.mode == StudioThemeMode.MIST
+    val frame = if (enabled && mist) remember { StudioSelectionFrame() } else null
     val fill = if (enabled) visual.segment else colors.onSurface.copy(alpha = .12f)
     val shape = when (visual.mode) {
         StudioThemeMode.NATIVE -> RoundedCornerShape(15.dp)
@@ -254,32 +268,36 @@ internal fun StudioChoices(
         drawRoundRect(visual.track, Offset(0f, y), Size(size.width, (size.height - 2 * y).coerceAtLeast(0f)),
             CornerRadius(10.dp.toPx()))
     }
-    StudioSelectionStrip(labels.size, selected, track, spacing = 4.dp, indicator = { rect ->
-        val inset = 5.dp.toPx()
-        if (native) {
-            drawRoundRect(fill, Offset(rect.left, rect.top + inset),
-                Size(rect.width, (rect.height - 2 * inset).coerceAtLeast(0f)), CornerRadius(15.dp.toPx()))
-            return@StudioSelectionStrip
-        }
-        val line = if (enabled) 1.dp.toPx() else 0f
-        val size = Size((rect.width - line).coerceAtLeast(0f), (rect.height - 2 * inset - line).coerceAtLeast(0f))
-        val outline = shape.createOutline(size, layoutDirection, this)
-        translate(rect.left + line / 2, rect.top + inset + line / 2) {
-            drawOutline(outline, fill)
-            if (line > 0f) drawOutline(outline, visual.segmentBorder, style = Stroke(line))
-        }
-    }) { i, placement ->
+    StudioSelectionStrip(labels.size, selected, track, spacing = 4.dp, recoil = 1.75.dp, frame = frame,
+        indicator = { rect ->
+            val line = if (enabled && !native) 1.dp.toPx() else 0f
+            val bounds = studioChoiceFillBounds(rect, line)
+            if (native) {
+                drawRoundRect(fill, bounds.topLeft, bounds.size, CornerRadius(15.dp.toPx()))
+            } else {
+                val outline = shape.createOutline(bounds.size, layoutDirection, this)
+                translate(bounds.left, bounds.top) {
+                    drawOutline(outline, fill)
+                    if (line > 0f) drawOutline(outline, visual.segmentBorder, style = Stroke(line))
+                }
+            }
+        },
+    ) { i, placement ->
         val active = selected == i
-        val ink by animateColorAsState(when {
+        val ink = if (frame != null) {
+            if (active) visual.onSegment else colors.onSurface
+        } else animateColorAsState(when {
             !enabled -> colors.onSurface.copy(alpha = .38f)
             active -> visual.onSegment
-            visual.mode == StudioThemeMode.MIST -> colors.onSurface
             else -> colors.onSurfaceVariant
-        }, tween(150), label = "option ink")
+        }, tween(150), label = "option ink").value
         Box(placement.studioControl(shape, active, enabled, role) { choose(i) }
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp).padding(horizontal = 15.dp, vertical = 11.dp),
             contentAlignment = Alignment.Center) {
-            Text(labels[i], style = MaterialTheme.typography.labelLarge, color = ink, maxLines = 1)
+            val artwork = if (frame == null) Modifier else Modifier.studioChoiceMotionInk(
+                frame, shape, active, visual.onSegment, colors.onSurface,
+            )
+            Text(labels[i], modifier = artwork, style = MaterialTheme.typography.labelLarge, color = ink, maxLines = 1)
         }
     }
 }
