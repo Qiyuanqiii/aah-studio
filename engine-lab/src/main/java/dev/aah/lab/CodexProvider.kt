@@ -39,20 +39,11 @@ enum class ModelReasoningEffort(internal val wireValue: String?) {
 internal val HttpUrl.isOfficialDeepSeek: Boolean
     get() = isHttps && host == "api.deepseek.com" && port == 443
 
-class ProviderSettings private constructor(
+class ProviderSettings(
     val base: String, val model: String, val key: String,
-    val reasoningEffort: ModelReasoningEffort, val maxOutputTokens: Int?,
-    internal val chatGpt: ChatGptConnection?,
+    val reasoningEffort: ModelReasoningEffort = defaultReasoningEffort(base),
+    val maxOutputTokens: Int? = defaultMaxOutputTokens(base),
 ) {
-    constructor(base: String, model: String, key: String,
-        reasoningEffort: ModelReasoningEffort = defaultReasoningEffort(base),
-        maxOutputTokens: Int? = defaultMaxOutputTokens(base),
-    ) : this(base, model, key, reasoningEffort, maxOutputTokens, null)
-
-    // Plan credentials are resolved only in the HTTPS transport, never as a reusable API key.
-    internal constructor(plan: ChatGptConnection) :
-        this(PLAN_RESOURCE, plan.model, "", ModelReasoningEffort.DEFAULT, null, plan)
-
     internal val responsesUrl = requireNotNull(base.trimEnd('/').toHttpUrlOrNull()) {
         "Base URL 须为 HTTPS 服务地址"
     }.also {
@@ -63,7 +54,7 @@ class ProviderSettings private constructor(
 
     init {
         require(model.isNotBlank() && model.none(Char::isISOControl) &&
-            (chatGpt != null || key.isNotEmpty() && key.all { it.code in 33..126 })
+            key.isNotEmpty() && key.all { it.code in 33..126 }
         ) { "请检查模型名和 API Key" }
         require(maxOutputTokens == null || maxOutputTokens > 0) { "单次输出 token 须为正整数" }
     }
@@ -89,15 +80,11 @@ class CodexProvider @JvmOverloads internal constructor(
     upstream: OkHttpClient.Builder,
     private val requestLimit: Int = mode.modelRequests,
     private val reserveRequest: () -> Boolean = { true },
-    // The device comparison harness counts one report per positive total_tokens.
     private val usage: (Long) -> Unit = {},
-    private val usageDetails: ((ResponsesUsage) -> Unit)? = null,
-    private val nanoTime: () -> Long = System::nanoTime,
 ) : AutoCloseable {
     constructor(settings: ProviderSettings, allowed: Set<String>, mode: TaskMode = TaskMode.CODE, onError: (String) -> Unit = {}) :
         this(settings, allowed, mode, onError, OkHttpClient.Builder())
 
-    internal val usesChatGptPlan get() = settings.chatGpt != null
     val token: String = UUID.randomUUID().toString()
     val endpoint: String
         get() = synchronized(lock) {
@@ -106,13 +93,6 @@ class CodexProvider @JvmOverloads internal constructor(
         }
     val requestCount: Int
         get() = synchronized(lock) { requests }
-    // Only Flash treats in-history developer updates as system context. Pro maps them to user.
-    internal val replayProjectCheckpoints: Boolean
-        get() = settings.responsesUrl.isOfficialDeepSeek && when (settings.model) {
-            "deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp" -> true
-            else -> false
-        }
-
     internal val remainingRequests: Int
         get() = synchronized(lock) { (requestLimit - requests).coerceAtLeast(0) }
     internal val lastFailure: RelayFailure?
@@ -244,13 +224,13 @@ class CodexProvider @JvmOverloads internal constructor(
             throw AahRequestFailure(recordFailure(failure.reason).status)
         }
         return try {
-            val call = newCall(body, inputBytes)
+            val call = newCall(body)
             // EngineSession runs on IO. Interrupt a blocked read immediately on pause/cancel.
             suspendCancellableCoroutine { continuation ->
                 continuation.invokeOnCancellation { call.cancel() }
                 continuation.resumeWith(runCatching {
                     exchange(call, offered) { source, names ->
-                        readResponsesEvents(source, names, MAX_RESPONSE_BYTES, usage, usageDetails, nanoTime) {}
+                        readResponsesEvents(source, names, MAX_RESPONSE_BYTES, usage) {}
                     }
                 })
             }
@@ -267,22 +247,22 @@ class CodexProvider @JvmOverloads internal constructor(
 
     private fun newCall(payload: JSONObject) = newCall(payload.toString().toByteArray(Charsets.UTF_8))
 
-    private fun newCall(body: ByteArray, inputBytes: Int? = null): Call {
+    private fun newCall(body: ByteArray): Call {
         val request = Request.Builder().url(settings.responsesUrl)
-        try {
-            request.configureModelRequest(settings, body, allowed)
-        } catch (failure: PlanFailure) {
-            failure.localRepack(inputBytes)?.let { throw it }
-            val detail = failure.message.orEmpty()
-            if (failure.tooLarge) throw ModelFailure(RelayFailure(RelayFailureKind.LOCAL_REQUEST, 413, detail))
-            throw ModelFailure(RelayFailure(RelayFailureKind.UPSTREAM_AUTH, 422, detail))
-        } catch (_: IllegalArgumentException) {
-            throw ModelFailure(RelayFailure(RelayFailureKind.LOCAL_REQUEST, 422, "ChatGPT 方案不支持本次请求"))
-        }
+            .header("Authorization", "Bearer ${settings.key}")
+            .header("Accept", "text/event-stream")
+            .post(object : RequestBody() {
+                override fun contentType() = JSON
+                override fun contentLength() = body.size.toLong()
+                // Prevent OkHttp from replaying the POST outside the relay budget.
+                override fun isOneShot() = true
+                override fun writeTo(sink: BufferedSink) { sink.write(body) }
+            })
+            .build()
         return synchronized(lock) {
             if (closed) throw ModelFailure(RelayFailure(RelayFailureKind.LOCAL_REQUEST, 409, "中继已关闭"))
             if (requests >= requestLimit || !reserveRequest()) null
-            else http.newCall(request.build()).also {
+            else http.newCall(request).also {
                 calls.add(it)
                 requests++
             }
@@ -300,12 +280,7 @@ class CodexProvider @JvmOverloads internal constructor(
                     SystemClock.elapsedRealtime() + it
                 }
                 if (!upstream.isSuccessful) {
-                    val failure = RelayFailure.upstream(upstream.code)
-                    if (settings.chatGpt == null) throw ModelFailure(failure)
-                    val code = try { parsePlanError(upstream.peekBody(16_384).string()) } catch (_: IOException) { null }
-                    val planFailure = planResponseFailure(upstream.code, code)
-                    settings.chatGpt.recordFailure(planFailure)
-                    throw ModelFailure(failure.copy(detail = planFailure.message.orEmpty()))
+                    throw ModelFailure(RelayFailure.upstream(upstream.code))
                 }
                 val responseBody = upstream.body ?: invalidResponse("模型服务未返回响应体")
                 val mime = responseBody.contentType()
@@ -315,9 +290,6 @@ class CodexProvider @JvmOverloads internal constructor(
                 reading = true
                 consume(responseBody.source(), offered).also { clearLastFailure() }
             }
-        } catch (failure: PlanFailure) {
-            settings.chatGpt?.recordFailure(failure)
-            throw ModelFailure(RelayFailure(RelayFailureKind.UPSTREAM_REJECTED, 422, failure.message.orEmpty()))
         } catch (failure: ResponsesStreamException) {
             throw ModelFailure(RelayFailure.stream(failure.issue))
         } catch (_: SSLPeerUnverifiedException) {
@@ -359,7 +331,7 @@ class CodexProvider @JvmOverloads internal constructor(
         val reasoning = payload.optJSONObject("reasoning") ?: JSONObject()
         reasoning.put("effort", settings.reasoningEffort.wireValue)
         if (reasoning.length() == 0) payload.remove("reasoning") else payload.put("reasoning", reasoning)
-        return if (settings.chatGpt == null) names else PlanTools(names)
+        return names
     }
 
     private fun localError(code: Int, message: String) =
@@ -400,7 +372,7 @@ class CodexProvider @JvmOverloads internal constructor(
                     // Android keeps the open descriptors after unlinking. Even an app stop leaves no response file.
                     responseStorage { Files.delete(staging.toPath()) }
                     val output = writer.buffered()
-                    readResponsesEvents(source, offered, MAX_RESPONSE_BYTES, usage, usageDetails, nanoTime) { line ->
+                    readResponsesEvents(source, offered, MAX_RESPONSE_BYTES, usage) { line ->
                         responseStorage {
                             output.write(line.toByteArray(Charsets.UTF_8))
                             output.write('\n'.code)
@@ -437,42 +409,10 @@ class CodexProvider @JvmOverloads internal constructor(
         addHeader("Cache-Control", "no-store")
     }
 
-    internal companion object {
+    private companion object {
         val JSON = "application/json".toMediaType()
         const val MAX_RESPONSE_BYTES = 256L * 1024 * 1024
     }
-}
-
-// Only the in-process engine has the original input size and can repack before
-// reserving quota. The loopback relay and remote HTTP errors must never replay.
-internal fun PlanFailure.localRepack(inputBytes: Int?): AahRequestFailure? {
-    val wire = actualBytes ?: return null
-    if (inputBytes == null) return null
-    return AahRequestFailure(413, message.orEmpty(), localInputLimit = MAX_MODEL_REQUEST_BYTES - (wire - inputBytes))
-}
-
-internal fun Request.Builder.configureModelRequest(settings: ProviderSettings, body: ByteArray, allowed: Set<String>) {
-    val plan = settings.chatGpt
-    val wire = if (plan == null) body else {
-        val input = Json.parseToJsonElement(body.toString(Charsets.UTF_8)) as? JsonObject ?: throw IllegalArgumentException()
-        chatGptRequest(input, plan.model, allowed).toByteArray(Charsets.UTF_8).also {
-            // Adding a namespace may grow an otherwise valid envelope. Bound the final wire bytes independently.
-            if (it.size > MAX_MODEL_REQUEST_BYTES)
-                throw PlanFailure("ChatGPT 模型请求超过 512 KiB，未发送", actualBytes = it.size)
-        }
-    }
-    url(settings.responsesUrl)
-    val credential = if (plan == null) settings.key else plan.authorization(settings.responsesUrl)
-    if (plan != null) header("User-Agent", "AAHStudio/0.1.0 (Android)")
-    header("Authorization", "Bearer $credential")
-    header("Accept", "text/event-stream")
-    post(object : RequestBody() {
-        override fun contentType() = CodexProvider.JSON
-        override fun contentLength() = wire.size.toLong()
-        // Prevent OkHttp from replaying the POST outside the relay budget.
-        override fun isOneShot() = true
-        override fun writeTo(sink: BufferedSink) { sink.write(wire) }
-    })
 }
 
 // Timeouts are advertised in whole seconds. Allow one second for transit and scheduling.
@@ -559,29 +499,9 @@ internal enum class ResponsesStreamIssue(val detail: String) {
 internal class ResponsesStreamException(val issue: ResponsesStreamIssue, cause: Throwable? = null) : IOException(issue.detail, cause)
 
 private const val MAX_SSE_EVENT_BYTES = 8L * 1024 * 1024
-// A single buffered burst followed by a delayed terminal event is not a decode sample.
-private const val MIN_OUTPUT_SPAN_NANOS = 50_000_000L
 
-internal fun readResponsesEvents(
-    source: BufferedSource,
-    offered: Set<String>,
-    byteLimit: Long,
-    usage: (Long) -> Unit = {},
-    usageDetails: ((ResponsesUsage) -> Unit)? = null,
-    nanoTime: () -> Long = System::nanoTime,
-    writeLine: (String) -> Unit,
-): JsonArray {
-    fun reportUnsuccessfulUsage(response: JsonObject?, status: String) {
-        if (response == null || (response["status"] != null && response.string("status") != status)) return
-        val report = (response["usage"] as? JsonObject).responsesUsage(null)
-        if (report.totalTokens == null && report.cachedTokens == null) return
-        report.totalTokens?.let(usage)
-        usageDetails?.invoke(report.copy(completed = false))
-    }
-
+internal fun readResponsesEvents(source: BufferedSource, offered: Set<String>, byteLimit: Long, usage: (Long) -> Unit = {}, writeLine: (String) -> Unit): JsonArray {
     var data: StringBuilder? = null
-    var firstOutput: Long? = null
-    var lastOutput = 0L
     var remaining = byteLimit
     var eventRemaining = MAX_SSE_EVENT_BYTES
     while (remaining > 0 && eventRemaining > 0) {
@@ -596,7 +516,7 @@ internal fun readResponsesEvents(
         source.skip(1)
         remaining -= bytes + 1
         eventRemaining -= bytes + 1
-        if (offered !is PlanTools) writeLine(line)
+        writeLine(line)
         if (line.startsWith("data:")) {
             val value = line.removePrefix("data:").removePrefix(" ")
             data = data?.append('\n')?.append(value) ?: StringBuilder(value)
@@ -605,19 +525,8 @@ internal fun readResponsesEvents(
         eventRemaining = MAX_SSE_EVENT_BYTES
         val frame = data ?: continue
         data = null
-        val received = if (usageDetails != null) nanoTime() else 0L
         val event = try {
-            val parsed = Json.parseToJsonElement(frame.toString()) as? JsonObject ?: invalidEvent()
-            if (offered !is PlanTools) parsed else {
-                // The plan adapter rejects failed events before forwarding any provider text.
-                if (parsed.string("type") == "response.failed")
-                    reportUnsuccessfulUsage(parsed["response"] as? JsonObject, "failed")
-                offered.localEvent(parsed).also {
-                    // Rust gets only verified, flat local tool names, just like the Kotlin engine.
-                    writeLine("data: $it")
-                    writeLine("")
-                }
-            }
+            Json.parseToJsonElement(frame.toString()) as? JsonObject ?: invalidEvent()
         } catch (_: SerializationException) {
             invalidEvent()
         }
@@ -626,29 +535,17 @@ internal fun readResponsesEvents(
             checkOutputItem(event["item"] as? JsonObject ?: invalidEvent(), offered)
         }
         when (type) {
-            "response.output_text.delta", "response.reasoning_text.delta",
-            "response.reasoning_summary_text.delta", "response.function_call_arguments.delta" -> {
-                if (usageDetails != null && !event.string("delta").isNullOrEmpty()) {
-                    if (firstOutput == null) firstOutput = received
-                    lastOutput = received
-                }
-            }
             "response.completed" -> {
                 val response = event["response"] as? JsonObject ?: invalidEvent()
                 if (response["status"] != null && response.string("status") != "completed") invalidEvent()
                 val output = response["output"] as? JsonArray ?: invalidEvent()
                 output.forEach { checkOutputItem(it as? JsonObject ?: invalidEvent(), offered) }
-                val decodeNanos = firstOutput?.takeIf {
-                    lastOutput - it >= MIN_OUTPUT_SPAN_NANOS && received - lastOutput >= 0L
-                }?.let { received - it }
-                val report = (response["usage"] as? JsonObject).responsesUsage(decodeNanos)
-                report.totalTokens?.let(usage)
-                usageDetails?.invoke(report)
+                val tokens = (response["usage"] as? JsonObject)?.get("total_tokens") as? JsonPrimitive
+                tokens?.content?.toLongOrNull()?.takeIf { it > 0 }?.let(usage)
                 return output
             }
             "response.incomplete" -> {
                 val response = event["response"] as? JsonObject
-                reportUnsuccessfulUsage(response, "incomplete")
                 val details = response?.get("incomplete_details") as? JsonObject
                 val issue = when (details?.string("reason")) {
                     "max_output_tokens" -> ResponsesStreamIssue.OUTPUT_LIMIT
@@ -657,11 +554,7 @@ internal fun readResponsesEvents(
                 }
                 throw ResponsesStreamException(issue)
             }
-            "response.failed" -> {
-                reportUnsuccessfulUsage(event["response"] as? JsonObject, "failed")
-                throw ResponsesStreamException(ResponsesStreamIssue.FAILED_EVENT)
-            }
-            "error" -> throw ResponsesStreamException(ResponsesStreamIssue.FAILED_EVENT)
+            "response.failed", "error" -> throw ResponsesStreamException(ResponsesStreamIssue.FAILED_EVENT)
         }
     }
     throw ResponsesStreamException(ResponsesStreamIssue.BYTE_LIMIT)

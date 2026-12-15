@@ -1,7 +1,6 @@
 package dev.aah.lab
 
 import android.content.Context
-import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -11,47 +10,12 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.jsonObject
 import org.json.JSONObject
 
-private const val MODEL_PREFERENCES = "encrypted_model_settings"
-private const val EXPLICIT_API_KEY = "explicit_api_key_selection"
-
 class ModelVault(context: Context) {
-    private val storage = EncryptedStudioSettings(context, MODEL_PREFERENCES, "dev.aah.model_settings.v1")
-    private val selection = context.applicationContext.getSharedPreferences(MODEL_PREFERENCES, Context.MODE_PRIVATE)
-
-    internal val plans = ChatGptAccounts(object : PlanStore {
-        private val encrypted = EncryptedStudioSettings(context, "encrypted_chatgpt_accounts", "dev.aah.chatgpt.v1")
-        override fun read(): JsonObject? = encrypted.load()?.let { Json.parseToJsonElement(it.toString()).jsonObject }
-        override fun write(state: JsonObject) = encrypted.save(JSONObject(state.toString()))
-
-        override val apiKeySelected get() = selection.getBoolean(EXPLICIT_API_KEY, false)
-
-        override fun selectApiKey(settings: ProviderSettings) {
-            storage.save(JSONObject().apply {
-                put("base", settings.base)
-                put("model", settings.model)
-                put("key", settings.key)
-                put("reasoningEffort", settings.reasoningEffort.name)
-                put("maxOutputTokens", settings.maxOutputTokens ?: JSONObject.NULL)
-            }) { putBoolean(EXPLICIT_API_KEY, true) }
-        }
-
-        override fun clearApiKeySelection() {
-            check(selection.edit().remove(EXPLICIT_API_KEY).commit())
-        }
-    })
+    private val storage = EncryptedStudioSettings(context, "encrypted_model_settings", "dev.aah.model_settings.v1")
 
     fun load(): ProviderSettings? = try {
-        plans.load(BuildConfig.LOCAL_CHATGPT, ::loadApiKey)
-    } catch (_: Exception) {
-        throw IOException("无法读取加密连接配置，请重新保存设置")
-    }
-
-    internal fun loadApiKey(): ProviderSettings? = try {
         storage.load()?.let { json ->
             val base = json.getString("base")
             val model = json.getString("model")
@@ -72,12 +36,13 @@ class ModelVault(context: Context) {
 
     fun save(settings: ProviderSettings) {
         try {
-            settings.chatGpt?.let {
-                check(BuildConfig.LOCAL_CHATGPT)
-                plans.select(it)
-                return
-            }
-            plans.useApiKey(settings)
+            storage.save(JSONObject().apply {
+                put("base", settings.base)
+                put("model", settings.model)
+                put("key", settings.key)
+                put("reasoningEffort", settings.reasoningEffort.name)
+                put("maxOutputTokens", settings.maxOutputTokens ?: JSONObject.NULL)
+            })
         } catch (_: Exception) {
             throw IOException("无法保存加密模型配置")
         }
@@ -103,9 +68,7 @@ internal class EncryptedStudioSettings(context: Context, preferences: String, pr
         }
     }
 
-    fun save(settings: JSONObject) = save(settings) {}
-
-    fun save(settings: JSONObject, extra: SharedPreferences.Editor.() -> Unit) = synchronized(lock) {
+    fun save(settings: JSONObject) = synchronized(lock) {
         val key = readKey() ?: generateKey()
         val cipher = Cipher.getInstance(transformation).apply { init(Cipher.ENCRYPT_MODE, key) }
         val data = settings.toString().toByteArray(Charsets.UTF_8)
@@ -116,7 +79,7 @@ internal class EncryptedStudioSettings(context: Context, preferences: String, pr
         }
         check(cipher.iv.size == ivSize)
         val value = Base64.encodeToString(cipher.iv + encrypted, Base64.NO_WRAP)
-        check(storage.edit().putString(entry, value).apply(extra).commit())
+        check(storage.edit().putString(entry, value).commit())
     }
 
     private fun readKey(): SecretKey? = KeyStore.getInstance(provider).run {

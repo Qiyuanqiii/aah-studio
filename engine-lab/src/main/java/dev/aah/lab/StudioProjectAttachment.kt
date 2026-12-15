@@ -69,9 +69,14 @@ internal class StudioProjectAttachment private constructor(
     }
 
     // Check the entire immutable snapshot before model approval, not just each individual page.
-    fun checkCredential(key: String) {
-        if (key.isNotEmpty() && files().any { key in it.name || key in it.bytes.toString(Charsets.UTF_8) })
-            throw StudioAttachmentException("附件含当前服务凭据，请移除敏感信息后重选")
+    fun checkCredential(key: String, extensions: StudioExtensionSettings? = null) {
+        val credentials = listOf(key, extensions?.mcpToken.orEmpty()).filter { it.isNotEmpty() }
+        if (credentials.isEmpty()) return
+        for (file in files()) {
+            val body = file.bytes.toString(Charsets.UTF_8)
+            if (credentials.any { it in file.name || it in body })
+                throw StudioAttachmentException("附件含当前服务凭据，请移除敏感信息后重选")
+        }
     }
 
     fun list(offset: Int): String {

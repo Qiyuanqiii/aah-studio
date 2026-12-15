@@ -73,11 +73,7 @@ internal class AahRequestHistory(restored: List<JsonObject>) {
         }
     }
 
-    data class Window(val items: List<JsonObject>, val notice: String)
-
-    // Measuring the mandatory envelope may take several passes. Only the final
-    // window may be projected or acquire a pending developer checkpoint.
-    fun fit(limit: Int, log: (String) -> Unit, assemble: (List<JsonObject>, String) -> JsonObject): Window {
+    fun request(limit: Int, log: (String) -> Unit, assemble: (List<JsonObject>, String) -> JsonObject): JsonObject {
         var extra = blocks.sumOf { it.bytes }
         var hint = if (shortened) notice() else ""
         fun available() = limit - assemble(blocks.filter { it.required }.flatMap { it.items }, hint).wireBytes()
@@ -116,8 +112,8 @@ internal class AahRequestHistory(restored: List<JsonObject>) {
             if (!shortened) log("已在本地精简模型上下文，保留任务和工具执行记录")
             shortened = true
         }
-        return Window(blocks.flatMap { it.items }, hint)
+        return assemble(blocks.flatMap { it.items }, hint)
     }
 }
 
-internal fun JsonObject.wireBytes() = toString().toByteArray(Charsets.UTF_8).size
+private fun JsonObject.wireBytes() = toString().toByteArray(Charsets.UTF_8).size

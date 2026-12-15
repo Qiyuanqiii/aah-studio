@@ -252,6 +252,23 @@ class StudioProjectAttachmentTest {
         assertTrue(temp.root.listFiles()!!.isEmpty())
     }
 
+    @Test fun checksConfiguredMcpAndModelCredentialsBeforeReadingAnyPage() {
+        val marker = "synthetic-local-mcp-marker"
+        val settings = StudioExtensionSettings(mcpEndpoint = "https://fixture.invalid/mcp", mcpToken = marker)
+        val model = "synthetic-local-model-marker"
+        val acrossPages = text("x".repeat(2040) + marker)
+        val archived = snapshot("notes.zip", archive(mapOf("notes/$marker.md" to "ordinary text")))
+        for (attachment in listOf(acrossPages, archived, text(model))) {
+            val error = assertThrows(StudioAttachmentException::class.java) {
+                attachment.checkCredential(model, settings)
+            }
+            assertFalse(marker in error.message.orEmpty())
+            assertFalse(model in error.message.orEmpty())
+        }
+        acrossPages.checkCredential(model, StudioExtensionSettings())
+        text("ordinary text").checkCredential(model, settings)
+    }
+
     @Test fun projectPermissionErrorsSuggestReopeningWithoutLeakingProviderDetails() {
         val error = assertThrows(StudioAttachmentException::class.java) {
             safeAttachment { throw ProjectAccessException("provider details") }
