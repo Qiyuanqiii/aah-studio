@@ -734,6 +734,20 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
     private fun requireGitDirectory(): Entry = child(rootId, ".git")?.takeIf { it.directory }
         ?: throw ProjectAccessException("所选目录中没有可读取的 .git 目录")
 
+    fun gitPush(): ProjectGitPushResult = access(refreshModules = false) {
+        fun Entry.gitEntry() = GitStatusEntry(id, name, directory, size)
+        val git = ProjectGitPush(
+            cacheDirectory = appContext.cacheDir,
+            list = { directory -> children(directory.id).map { it.gitEntry() } },
+            open = { file ->
+                resolver.openInputStream(documentUri(file.id))
+                    ?: throw ProjectAccessException("无法读取 Git 工作区文件 ${file.name}")
+            },
+            checkCancelled = ::checkInterrupted,
+        )
+        git.push(requireRootDirectory().gitEntry(), ProjectGitCredentials(appContext).load())
+    }
+
     /** Git metadata is outside the project file scope and the change journal; only a commit may write it. */
     private fun writeGitMetadata(git: Entry, path: String, bytes: ByteArray) {
         val parts = path.split('/')

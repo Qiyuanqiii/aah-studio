@@ -5,6 +5,7 @@ import org.eclipse.jgit.api.errors.GitAPIException
 import org.eclipse.jgit.dircache.DirCache
 import org.eclipse.jgit.dircache.DirCacheEntry
 import org.eclipse.jgit.dircache.DirCacheIterator
+import org.eclipse.jgit.errors.DirCacheNameConflictException
 import org.eclipse.jgit.lib.Config
 import org.eclipse.jgit.lib.Constants
 import org.eclipse.jgit.lib.CoreConfig
@@ -173,6 +174,13 @@ internal class ProjectGitWrite(
             val builder = dirCache.builder()
             for (entry in entries.values) builder.add(entry)
             if (!builder.commit()) throw ProjectAccessException("无法写入 Git 索引")
+        } catch (error: DirCacheNameConflictException) {
+            dirCache.unlock()
+            // JGit reports this as a bare IllegalStateException, which would reach the caller as an unclassified failure.
+            throw ProjectAccessException(
+                "Git 索引中存在同名冲突的路径 ${error.path1} 与 ${error.path2}，无法安全提交；请先在外部 Git 客户端中解决该冲突",
+                error,
+            )
         } catch (error: Exception) {
             dirCache.unlock()
             throw error

@@ -178,6 +178,20 @@ internal class AndroidProjectTools(
         }.toString()
     }
 
+    /** 回执只带分支、远端名与去掉内嵌账号密码后的地址；令牌与密钥材料不进入回执。 */
+    override fun gitPush(): String {
+        val result = tree.gitPush()
+        report("已推送 ${result.branch} 到 ${result.remote} · ${result.status}")
+        return buildJsonObject {
+            put("branch", result.branch)
+            put("remote", result.remote)
+            put("remote_url", result.url)
+            put("destination", result.destination)
+            put("commit", result.commit)
+            put("status", result.status)
+        }.toString()
+    }
+
     override suspend fun runScript(script: String, path: String): String {
         if (path.isEmpty() && isGitStatusCommand(script)) {
             return withContext(Dispatchers.IO) {
