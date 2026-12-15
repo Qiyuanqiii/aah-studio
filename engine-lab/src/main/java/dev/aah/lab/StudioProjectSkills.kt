@@ -21,7 +21,12 @@ internal data class StudioSkillCatalog(val skills: List<StudioSkill>, val after:
 
 internal fun validStudioSkillName(name: String) = name.length in 1..64 && skillName.matches(name)
 
-internal fun studioSkillDescription(content: String, name: String): String? {
+internal data class StudioSkillMetadata(val name: String, val description: String)
+
+internal fun studioSkillDescription(content: String, name: String): String? =
+    studioSkillMetadata(content)?.takeIf { it.name == name }?.description
+
+internal fun studioSkillMetadata(content: String): StudioSkillMetadata? {
     val lines = content.removePrefix("\uFEFF").lines()
     if (lines.firstOrNull() != "---") return null
     val end = (1 until lines.size).firstOrNull { lines[it] == "---" || lines[it] == "..." } ?: return null
@@ -36,9 +41,10 @@ internal fun studioSkillDescription(content: String, name: String): String? {
     } catch (_: YAMLException) {
         null
     } ?: return null
-    if (metadata["name"] != name) return null
-    return (metadata["description"] as? String)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 1024 }
-        ?.replace(whitespace, " ")
+    val name = metadata["name"] as? String ?: return null
+    val description = (metadata["description"] as? String)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 1024 }
+        ?.replace(whitespace, " ") ?: return null
+    return StudioSkillMetadata(name, description)
 }
 
 internal fun studioSkillTools(tree: AndroidProjectTree?) = studioSkillTools(
