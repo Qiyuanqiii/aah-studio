@@ -33,6 +33,7 @@ internal fun ProjectFileRow(
     val name = file.path.substringAfterLast('/')
     val symbol = when {
         file.directory -> StudioSymbol.Folder
+        file.path.hasOfflinePreview -> StudioSymbol.Eye
         name.endsWith(".kt") || name.endsWith(".java") || name.endsWith(".kts") -> StudioSymbol.Code
         else -> StudioSymbol.File
     }
@@ -101,7 +102,7 @@ private fun ProjectEditor(
     var allowCreate by remember { mutableStateOf(false) }
     var creating by remember { mutableStateOf(false) }
     var initialPrefix by remember { mutableStateOf("") }
-    var showingSvg by remember { mutableStateOf(false) }
+    var showingPreview by remember { mutableStateOf(false) }
     var path by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var savedCode by remember { mutableStateOf("") }
@@ -117,8 +118,9 @@ private fun ProjectEditor(
     val busy = loading || saving
     val canEdit = writable && editable
     val directFile = !creating && path == initialPath
-    val canPreviewSvg = !creating && path.endsWith(".svg", ignoreCase = true) &&
-        previewStarts.size == 1 && previewNext == null
+    val previewKind = OfflinePreviewKind.fromPath(path)
+    val canPreview = !creating && previewKind != null && previewStarts.size == 1 && previewNext == null
+    val previewActive = showingPreview && canPreview
 
     suspend fun refreshFiles(target: String = directory, after: String = "") {
         loading = true
@@ -150,7 +152,7 @@ private fun ProjectEditor(
             previewNext = document.page.next
             path = file
             creating = false
-            showingSvg = file.endsWith(".svg", ignoreCase = true) && positions == null && document.page.next == null
+            showingPreview = file.hasOfflinePreview && positions == null && document.page.next == null
             opened = true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -174,7 +176,7 @@ private fun ProjectEditor(
         path = prefix
         code = ""
         savedCode = ""
-        showingSvg = false
+        showingPreview = false
         previewStarts = listOf(ProjectTextPosition())
         previewNext = null
         error = ""
@@ -239,7 +241,7 @@ private fun ProjectEditor(
         title = when {
             !opened -> "工程文件"
             creating -> "新建文件"
-            showingSvg && canPreviewSvg -> "SVG 预览"
+            previewActive -> "${previewKind?.name.orEmpty()} 预览"
             canEdit -> "编辑文件"
             else -> "只读文件"
         },
@@ -286,12 +288,10 @@ private fun ProjectEditor(
                             maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                     }
                 }
-                if (canPreviewSvg) {
-                    StudioIconButton(if (showingSvg) StudioSymbol.Code else StudioSymbol.Eye,
-                        if (showingSvg) "查看源码" else "预览 SVG", enabled = !busy,
-                        onClick = { showingSvg = !showingSvg })
+                if (canPreview) {
+                    StudioFilePreviewModes(path, previewActive, { showingPreview = it }, enabled = !busy, compact = true)
                 }
-                if (canEdit && !showingSvg) {
+                if (canEdit && !previewActive) {
                     val saved = !creating && code == savedCode
                     StudioButton(
                         enabled = !busy && !saved && (!creating || path.isNotBlank() && !path.endsWith('/')),
@@ -309,12 +309,13 @@ private fun ProjectEditor(
             }
             if (!writable && editable) Text("任务占用工程，暂时只读", Modifier.padding(bottom = 6.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (!creating && previewKind != null && !canPreview) StudioPreviewPagedNotice(Modifier.padding(bottom = 6.dp))
+            if (previewActive && code != savedCode) Text("预览的是未保存的改动", Modifier.padding(bottom = 6.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             key(path, previewStarts.last()) {
-                StudioSwitch(showingSvg && canPreviewSvg, "preview and code", Modifier.fillMaxWidth().weight(1f),
-                    order = { if (it) 0 else 1 }) { preview ->
-                    if (preview) StudioSvgPreview(code, Modifier.fillMaxSize())
-                    else StudioCodeField(path, code, onChange = { code = it }, editable = canEdit,
-                        enabled = opened && !showingSvg && (!loading || saving), firstLine = previewStarts.last().line,
+                StudioFilePreviewBody(path, code, canPreview, previewActive, Modifier.fillMaxWidth().weight(1f)) {
+                    StudioCodeField(path, code, onChange = { code = it }, editable = canEdit,
+                        enabled = opened && !previewActive && (!loading || saving), firstLine = previewStarts.last().line,
                         modifier = Modifier.fillMaxSize())
                 }
             }
