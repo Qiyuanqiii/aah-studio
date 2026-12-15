@@ -110,6 +110,7 @@ internal fun StudioSession(
                     }
                     if (title.isNotBlank()) key(title, record?.changeId) { StudioPrompt(title) }
                     StudioTestsOnlyStatus(record?.run)
+                    StudioTaskProjectSummary(record)
                     StudioTaskResult(title, output, reply, running, record)
                     progress()
                     if (!blank && projectUri != null && !running) {
@@ -259,6 +260,10 @@ private fun StudioExecutionRecord(trace: String, running: Boolean, record: Studi
     val failed = phase == RunPhase.FAILED || recent.startsWith("任务失败") || recent.startsWith("任务未获批准")
     var reading by rememberSaveable { mutableStateOf(false) }
     val status = phase?.title ?: if (running) "运行中" else "执行记录"
+    val stepId = record?.run?.stepProjectId
+    val stepProject = record?.projects?.let { projects ->
+        (listOf(projects.primary) + projects.secondary).firstOrNull { it.id == stepId }
+    }
     val detail = when {
         running -> record?.run?.step?.takeIf { it.isNotBlank() } ?: recent
         phase != null && phase != RunPhase.DONE -> record.displayTaskNote(recent)
@@ -275,6 +280,12 @@ private fun StudioExecutionRecord(trace: String, running: Boolean, record: Studi
             else StudioSymbol.Terminal, Modifier.size(18.dp), if (failed) colors.error else colors.primary)
         Column(Modifier.weight(1f)) {
             Text(status, style = MaterialTheme.typography.labelLarge, color = if (failed) colors.error else colors.onSurface)
+            if (stepProject != null) {
+                val role = if (stepProject.id == record?.projects?.primary?.id) "主工程" else "次工程"
+                Text("步骤工程 · $role · ${stepProject.studioTaskLabel()}",
+                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium, maxLines = 2,
+                    overflow = TextOverflow.Ellipsis)
+            }
             if (detail.isNotBlank() && detail != status) Text(detail, color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium, maxLines = if (failed) 4 else 2, overflow = TextOverflow.Ellipsis)
         }

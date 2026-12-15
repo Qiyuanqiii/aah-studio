@@ -27,14 +27,16 @@ import kotlinx.coroutines.runInterruptible
 @Composable
 internal fun DeskFiles(project: ProjectSession, enabled: Boolean, select: () -> Unit,
                       open: (String?) -> Unit, forget: () -> Unit,
-                      createProject: () -> Unit, onReview: () -> Unit, importSkill: () -> Unit, refreshKey: Int = 0) {
+                      createProject: () -> Unit, onReview: () -> Unit, importSkill: () -> Unit, refreshKey: Int = 0,
+                      onTaskProjects: (() -> Unit)? = null) {
     val uri = project.uri
     if (uri == null) {
         DeskOpenProject(enabled, select, createProject)
         return
     }
     key(uri) {
-        DeskProjectDirectory(uri, enabled, select, open, forget, createProject, onReview, importSkill, refreshKey)
+        DeskProjectDirectory(uri, enabled, select, open, forget, createProject, onReview, importSkill, refreshKey,
+            onTaskProjects)
     }
 }
 
@@ -49,6 +51,7 @@ private fun DeskProjectDirectory(
     onReview: () -> Unit,
     importSkill: () -> Unit,
     refreshKey: Int,
+    onTaskProjects: (() -> Unit)?,
 ) {
     val context = LocalContext.current
     var directory by rememberSaveable { mutableStateOf("") }
@@ -151,6 +154,8 @@ private fun DeskProjectDirectory(
                 contentPadding = PaddingValues(vertical = 4.dp),
             ) {
                 if (directory.isEmpty()) item {
+                    if (onTaskProjects != null) ToolRow(STUDIO_PROJECT_ROSTER, StudioSymbol.Layers, onTaskProjects,
+                        "管理主工程和可写的次工程", enabled)
                     ToolRow("导入技能", StudioSymbol.Download, importSkill, "SKILL.md 或 ZIP 压缩包", enabled)
                 }
                 if (!loading && error.isBlank() && files.files.isEmpty() && files.after == null) {

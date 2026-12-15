@@ -65,6 +65,8 @@ internal data class StudioRun(
     val latestMainTokensPerSecond: Double? = null,
     val testsOnly: Boolean = false,
     val projectInstallStarted: Boolean = false,
+    val stepProjectId: String? = null,
+    val touchedProjectIds: Set<String> = emptySet(),
 ) {
 
     val remaining get() = minutes * 60000L - elapsed
@@ -98,6 +100,8 @@ internal data class StudioRun(
         latestMainTokensPerSecond?.let { put("latestMainTokensPerSecond", it) }
         if (testsOnly) put("testsOnly", true)
         if (projectInstallStarted) put("projectInstallStarted", true)
+        stepProjectId?.let { put("stepProjectId", it) }
+        if (touchedProjectIds.isNotEmpty()) put("touchedProjectIds", JsonArray(touchedProjectIds.map(::JsonPrimitive)))
         put("repairs", repairs)
         put("reason", reason)
         put("step", step)
@@ -130,6 +134,10 @@ internal data class StudioRun(
                 ?.takeUnless { it.isString }?.doubleOrNull?.takeIf { it.isFinite() && it > 0 },
             testsOnly = (value["testsOnly"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: false,
             projectInstallStarted = (value["projectInstallStarted"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: false,
+            stepProjectId = (value["stepProjectId"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+            touchedProjectIds = (value["touchedProjectIds"] as? JsonArray).orEmpty()
+                .mapNotNull { (it as? JsonPrimitive)?.takeIf { item -> item.isString }?.content }
+                .distinct().take(MAX_SECONDARY_PROJECTS + 1).toSet(),
             repairs = value.getValue("repairs").jsonPrimitive.int,
             reason = value.getValue("reason").jsonPrimitive.content,
             step = value.getValue("step").jsonPrimitive.content,
@@ -167,17 +175,22 @@ internal fun checkPendingWrite(before: String?, after: String, actual: String?):
 internal fun StudioTaskRecord.retryRecord(): StudioTaskRecord {
     require(status == StudioTaskStatus.FAILED && !hasTurnAttachments)
     val former = requireNotNull(run)
+    val crossDuplicateFacts = projects?.let { listOf(it.primary) + it.secondary }.orEmpty().flatMap {
+        listOf(crossProjectFact(it.id, "revision"), crossProjectFact(it.id, "lastJobBeforeEdit"))
+    }.toSet()
     check(former.pending.isEmpty()) { "仍有未核对的操作" }
     val retry = StudioRun(former.kind, former.project, ApprovalMode.REQUEST,
         former.limit, former.minutes, former.rounds, attempt = former.attempt, child = former.child,
         executed = former.executed, log = former.log.takeLast(1800), engine = former.engine,
         testsOnly = former.testsOnly, projectInstallStarted = former.projectInstallStarted,
         // Carry only duplicate guards, never a previous task's test or delivery evidence.
-        evidence = JsonObject(former.evidence.filterKeys { it == "lastJobBeforeConfirmedEdit" || it.startsWith("gradleLaunch:") }),
+        evidence = JsonObject(former.evidence.filterKeys {
+            it == "lastJobBeforeConfirmedEdit" || it.startsWith("gradleLaunch:") || it in crossDuplicateFacts
+        }),
     ).withFacts("retryOf" to changeId)
         .note(STUDIO_RETRY_NOTE)
     return StudioTaskRecord(scope, task, run = retry, sessionId = sessionId, previousChangeId = changeId,
-        sessionTitle = sessionTitle, history = history, memory = memory, gradleJobs = gradleJobs)
+        sessionTitle = sessionTitle, history = history, memory = memory, gradleJobs = gradleJobs, projects = projects)
 }
 
 internal fun StudioTaskRecord.acceptsControl(id: String?, attempt: Int): Boolean =

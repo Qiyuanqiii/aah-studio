@@ -239,6 +239,7 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
             run?.approval?.studioTitle?.takeIf { engine != null })
         if (details.isNotEmpty())
             Text(details.joinToString(" · "), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        StudioTaskProjectSummary(item)
         StudioTestsOnlyStatus(run)
         if (reason.isNotBlank() && !item.phase.ended) Text(reason)
         val resume = !missingAttachments && item.phase.group == 1 &&

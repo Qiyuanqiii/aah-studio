@@ -15,10 +15,14 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
+import java.util.Collections
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+private const val CROSS_REGISTRY = "cross_project_grants_1"
+private const val CROSS_STORAGE = "com.android.externalstorage.documents"
 
 internal data class ProjectGrants(val project: String?, val workspace: String?) {
     val projectUsesWorkspace: Boolean
@@ -52,6 +56,9 @@ internal class ProjectSession(
     private val resolver = app.contentResolver
     private val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
     private val selecting = Mutex()
+    @Volatile private var crossRegistry = if (pinned == null) StudioProjectRegistry.fromJson(prefs.getString(CROSS_REGISTRY, null))
+        else StudioProjectRegistry()
+    private var shownCrossRegistry by mutableStateOf(crossRegistry)
     // Directory removal supersedes any provider validation still in flight.
     private var selection = 0L
     private var directories by mutableStateOf(
@@ -75,8 +82,220 @@ internal class ProjectSession(
     val name: String get() = directories.projectName
     val workspaceUri: Uri? get() = directories.workspace
     val workspaceName: String get() = directories.workspaceName
+    val secondaryProjects: List<StudioProjectRoot> get() = shownCrossRegistry.group(uri?.toString())?.secondary.orEmpty()
     var apk: ProjectApk? by mutableStateOf<ProjectApk?>(if (pinned == null) restoreApk() else owner?.apk?.takeIf { owner.uri == uri })
         private set
+
+
+    /** Only the explicit secondary-directory picker may call this. Switching primary never adds a root. */
+    suspend fun addSecondary(value: Uri, expectedPrimary: Uri? = uri): StudioProjectRoot =
+        withContext(Dispatchers.Main.immediate) {
+            check(pinned == null && owner == null) { "只能在工程页添加副工程" }
+            val primaryUri = requireNotNull(expectedPrimary) { "请先选择主工程" }
+            if (primaryUri != uri) throw ProjectAccessException("主工程已切换，请重新选择副工程")
+            val request = ++selection
+            selecting.withLock {
+                requireCurrent(request)
+                val primary = crossRoot(primaryUri)
+                val selected = crossRoot(value, direct = true)
+                if (primary.key == selected.key) throw ProjectAccessException("副工程不能与主工程是同一目录")
+                val prior = crossRegistry.group(primaryUri.toString())
+                val previous = prior?.secondary.orEmpty()
+                val existing = previous.singleOrNull { it.id == studioProjectId(selected.key) }
+                if (existing != null && existing.uri != value.toString()) {
+                    throw ProjectAccessException("已通过另一个目录授权选择该副工程")
+                }
+                if (existing == null && previous.size >= MAX_SECONDARY_PROJECTS) {
+                    throw ProjectAccessException("每个主工程最多添加 $MAX_SECONDARY_PROJECTS 个副工程")
+                }
+                val held = persistedCrossGrant(selected)?.modes() ?: 0
+                val missing = flags and held.inv()
+                if (!hasCrossPermission(selected.grant)) {
+                    throw ProjectAccessException("副工程需要系统授予读取和写入权限，请选择可写目录")
+                }
+                var acquired = 0
+                var saved = false
+                try {
+                    if (missing != 0) {
+                        resolver.takePersistableUriPermission(selected.grant, missing)
+                        acquired = missing
+                    }
+                    val (primaryTime, selectedTime, label) = withContext(Dispatchers.IO) {
+                        val primaryTime = checkCrossGrant(primary)
+                        AndroidProjectTree(app, primary.uri).checkWorkspaceAccess()
+                        val selectedTime = checkCrossGrant(selected)
+                        AndroidProjectTree(app, selected.uri).checkWorkspaceAccess()
+                        requireSeparateRoots(primary, selected)
+                        for (other in previous) {
+                            if (other.id != existing?.id) {
+                                val registered = crossRoot(Uri.parse(other.uri))
+                                checkCrossGrant(registered, other)
+                                requireSeparateRoots(registered, selected)
+                            }
+                        }
+                        Triple(primaryTime, selectedTime, SelectedDocument.displayName(resolver, selected.document))
+                    }
+                    requireCurrent(request)
+                    if (checkCrossGrant(primary) != primaryTime || checkCrossGrant(selected) != selectedTime) {
+                        throw ProjectAccessException("目录授权已变化，请重新选择")
+                    }
+                    val primaryRecord = prior?.primary?.takeIf { it.matchesPersistedTime(primaryTime) }
+                        ?: StudioProjectRoot.newGrant(primary.key, name, primaryUri.toString(), primaryTime)
+                    val secondary = existing?.takeIf { it.matchesPersistedTime(selectedTime) }
+                        ?: StudioProjectRoot.newGrant(selected.key, label, value.toString(), selectedTime)
+                    val roots = if (existing == null) previous + secondary
+                        else previous.map { if (it.id == existing.id) secondary else it }
+                    val group = StudioTaskProjects(primaryRecord, Collections.unmodifiableList(roots))
+                    saveCrossRegistry(crossRegistry.updated(group, selected.grant.toString(), acquired))
+                    saved = true
+                    secondary
+                } catch (failure: SecurityException) {
+                    throw ProjectAccessException("系统没有提供可持久保存的副工程读写授权，请重新选择", failure)
+                } finally {
+                    // Never release permission bits that this picker did not acquire.
+                    if (!saved && acquired != 0) release(selected.grant, acquired)
+                }
+            }
+        }
+
+    @MainThread
+    fun removeSecondary(id: String, expectedPrimary: Uri? = uri) {
+        check(pinned == null && owner == null) { "只能在工程页移除副工程" }
+        if (expectedPrimary == null || expectedPrimary != uri) {
+            throw ProjectAccessException("主工程已切换，请重新选择要移除的副工程")
+        }
+        val group = crossRegistry.group(expectedPrimary.toString()) ?: return
+        if (group.secondary.none { it.id == id }) return
+        selection++
+        val next = group.copy(secondary = Collections.unmodifiableList(group.secondary.filterNot { it.id == id }))
+        saveCrossRegistry(crossRegistry.updated(next))
+    }
+
+    /** No provider traversal in the UI submission path; the worker repeats and deepens these checks. */
+    @MainThread
+    fun freezeTaskProjects(primary: Uri): StudioTaskProjects? {
+        val group = crossRegistry.group(primary.toString())?.takeIf { it.secondary.isNotEmpty() } ?: return null
+        if (uri != primary || pinned != null) throw ProjectAccessException("主工程已切换，请重新提交")
+        for (root in listOf(group.primary) + group.secondary) {
+            checkCrossGrant(crossRoot(Uri.parse(root.uri)), root)
+        }
+        return group
+    }
+
+    /** Run on IO at actual dispatch, not only when the dialog/engine first opens. */
+    fun validateTaskProject(snapshot: StudioTaskProjects, projectId: String): StudioProjectRoot {
+        owner?.let { return it.validateTaskProject(snapshot, projectId) }
+        val expected = crossRegistry.expected(snapshot, projectId)
+        val primary = crossRoot(Uri.parse(snapshot.primary.uri))
+        val target = crossRoot(Uri.parse(expected.uri))
+        checkCrossGrant(primary, snapshot.primary)
+        if (expected.id != snapshot.primary.id) {
+            checkCrossGrant(target, expected)
+            requireSeparateRoots(primary, target)
+        }
+        // Active pairs in the frozen task stay disjoint, even when dispatching to the primary.
+        // Revoked or independently reauthorized roots are not valid participants in this task.
+        val current = crossRegistry.group(snapshot.primary.uri)?.secondary.orEmpty()
+        for (sibling in snapshot.secondary) {
+            if (sibling.id == expected.id || current.none { it.sameGrant(sibling) }) continue
+            val siblingRoot = crossRoot(Uri.parse(sibling.uri))
+            val permissions = persistedCrossGrant(siblingRoot) ?: continue
+            if (permissions.modes() != flags || !sibling.matchesPersistedTime(permissions.persistedTime) ||
+                !hasCrossPermission(siblingRoot.grant)) continue
+            requireSeparateRoots(siblingRoot, target)
+        }
+        AndroidProjectTree(app, target.uri).checkWorkspaceAccess()
+        checkCrossGrant(primary, snapshot.primary)
+        checkCrossGrant(target, expected)
+        return crossRegistry.expected(snapshot, projectId)
+    }
+
+    private data class LocalCrossRoot(val uri: Uri, val grant: Uri, val document: Uri, val key: String)
+
+    private fun crossRoot(value: Uri, direct: Boolean = false): LocalCrossRoot {
+        val parts = value.pathSegments
+        val validShape = parts.firstOrNull() == "tree" && (parts.size == 2 ||
+            !direct && parts.size == 4 && parts[2] == "document")
+        if (!validShape || value.scheme != ContentResolver.SCHEME_CONTENT ||
+            value.authority != CROSS_STORAGE || value.encodedQuery != null || value.encodedFragment != null) {
+            throw ProjectAccessException("跨工程仅支持系统文件中的内部存储或 SD 卡；请选择独立目录")
+        }
+        val provider = app.packageManager.resolveContentProvider(CROSS_STORAGE, PackageManager.MATCH_SYSTEM_ONLY)
+        if (provider == null) throw ProjectAccessException("当前设备无法确认系统本地目录提供程序")
+        val treeId = DocumentsContract.getTreeDocumentId(value)
+        val fileId = if (parts.size == 4) DocumentsContract.getDocumentId(value) else treeId
+        val grant = DocumentsContract.buildTreeDocumentUri(CROSS_STORAGE, treeId)
+        val document = DocumentsContract.buildDocumentUriUsingTree(grant, fileId)
+        if (value != (if (parts.size == 4) document else grant)) {
+            throw ProjectAccessException("请通过系统目录选择器重新授权此工程")
+        }
+        return LocalCrossRoot(value, grant, document, ProjectChangeJournal.projectKey(value))
+    }
+
+    private fun persistedCrossGrant(root: LocalCrossRoot) =
+        resolver.persistedUriPermissions.singleOrNull { it.uri == root.grant }
+
+    private fun hasCrossPermission(grant: Uri): Boolean =
+        app.checkUriPermission(grant, Process.myPid(), Process.myUid(), flags) == PackageManager.PERMISSION_GRANTED
+
+    private fun checkCrossGrant(root: LocalCrossRoot, expected: StudioProjectRoot? = null): Long {
+        val actual = persistedCrossGrant(root)
+        if (actual == null || !validStudioPersistedAccess(
+                actual.isReadPermission, actual.isWritePermission, hasCrossPermission(root.grant), actual.persistedTime,
+            )) {
+            throw ProjectAccessException("工程目录的持久读写授权已失效，请重新选择并发起任务")
+        }
+        if (expected != null && (expected.id != studioProjectId(root.key) ||
+                !expected.matchesPersistedTime(actual.persistedTime))) {
+            throw ProjectAccessException("工程目录已重新授权，请重新发起任务")
+        }
+        return actual.persistedTime
+    }
+
+    private fun requireSeparateRoots(first: LocalCrossRoot, second: LocalCrossRoot) {
+        // The AOSP system local-files provider compares canonical files, including storage aliases.
+        // That implementation accepts a root as its own descendant. Verify the provider can
+        // confirm each original root before interpreting negative cross-root answers.
+        val overlaps = try {
+            studioProjectRootsOverlap(first.document, second.document) { parent, child ->
+                DocumentsContract.isChildDocument(resolver, parent, child)
+            }
+        } catch (failure: ProjectAccessException) {
+            throw failure
+        } catch (failure: IOException) {
+            throw ProjectAccessException("系统无法确认两个工程目录是否独立", failure)
+        } catch (failure: RuntimeException) {
+            throw ProjectAccessException("系统无法确认两个工程目录是否独立", failure)
+        }
+        if (overlaps) throw ProjectAccessException("工程目录不能相同或互为父子目录，请选用彼此独立的目录")
+    }
+
+    private fun StudioProjectRegistry.registeredGrants(): Set<String> = groups.flatMap { group ->
+        (listOf(group.primary) + group.secondary).mapNotNull { Uri.parse(it.uri).treeGrant() }
+    }.toSet()
+
+    private fun saveCrossRegistry(next: StudioProjectRegistry, active: Directories = directories) {
+        val used = next.registeredGrants() + setOfNotNull(active.grants().project, active.grants().workspace)
+        val unused = next.ownedPermissions.filterKeys { it !in used }
+        val retained = next.copy(ownedPermissions = next.ownedPermissions - unused.keys)
+        if (retained != crossRegistry) {
+            if (!prefs.edit().putString(CROSS_REGISTRY, retained.toJson()).commit()) {
+                throw ProjectAccessException("未能保存跨工程授权变更，请重试")
+            }
+            crossRegistry = retained
+            shownCrossRegistry = retained
+        }
+        for ((uri, modes) in unused) release(Uri.parse(uri), modes)
+    }
+
+    private fun keepGrantForSingleProject(value: Uri) {
+        // An independent primary/workspace selection owns this grant from now on, just as it
+        // would without cross-project mode. Removing a cross-project link must not drop it.
+        val grant = value.treeGrant() ?: return
+        if (pinned == null && grant in crossRegistry.ownedPermissions) {
+            saveCrossRegistry(crossRegistry.copy(ownedPermissions = crossRegistry.ownedPermissions - grant))
+        }
+    }
 
     suspend fun select(value: Uri) = selectDirectory(value, workspace = false)
 
@@ -103,6 +322,7 @@ internal class ProjectSession(
                     SelectedDocument.displayName(resolver, doc)
                 }
                 requireCurrent(request)
+                keepGrantForSingleProject(value)
                 updateDirectories(
                     if (workspace) directories.copy(workspace = value, workspaceName = label)
                     else directories.copy(project = value, projectName = label)
@@ -138,17 +358,28 @@ internal class ProjectSession(
 
     @MainThread fun forget() {
         selection++
-        updateDirectories(directories.copy(project = null, projectName = ""), discardApk = true, discardGrant = true)
+        val next = directories.copy(project = null, projectName = "")
+        if (pinned == null) {
+            val remaining = crossRegistry.groups.filterNot { it.primary.uri == uri?.toString() }
+            saveCrossRegistry(crossRegistry.copy(groups = remaining), next)
+        }
+        updateDirectories(next, discardApk = true, discardGrant = true)
     }
 
     @MainThread fun forgetWorkspace() {
         selection++
+        val grant = workspaceUri?.treeGrant()
         val withoutWorkspace = directories.copy(workspace = null, workspaceName = "")
-        if (directories.grants().projectUsesWorkspace) {
-            updateDirectories(withoutWorkspace.copy(project = null, projectName = ""), discardApk = true, discardGrant = true)
-        } else {
-            updateDirectories(withoutWorkspace, discardGrant = true)
+        val childUsesWorkspace = directories.grants().projectUsesWorkspace
+        val next = if (childUsesWorkspace) withoutWorkspace.copy(project = null, projectName = "") else withoutWorkspace
+        if (pinned == null && grant != null) {
+            val remaining = crossRegistry.groups.filterNot { Uri.parse(it.primary.uri).treeGrant() == grant }.map { group ->
+                val secondary = group.secondary.filterNot { Uri.parse(it.uri).treeGrant() == grant }
+                group.copy(secondary = Collections.unmodifiableList(secondary))
+            }
+            saveCrossRegistry(crossRegistry.copy(groups = remaining), next)
         }
+        updateDirectories(next, discardApk = childUsesWorkspace, discardGrant = true)
     }
 
     suspend fun reopen(target: Uri, label: String) = withContext(Dispatchers.Main.immediate) {
@@ -160,6 +391,7 @@ internal class ProjectSession(
             }
             withContext(Dispatchers.IO) { AndroidProjectTree(app, target).checkAccess() }
             requireCurrent(request)
+            keepGrantForSingleProject(target)
             updateDirectories(directories.copy(project = target, projectName = label))
         }
     }
@@ -174,7 +406,7 @@ internal class ProjectSession(
             if (discardApk) apk = null
             return
         }
-        val unused = directories.grants().unusedAfter(next.grants())
+        val unused = directories.grants().unusedAfter(next.grants()) - crossRegistry.registeredGrants()
         val releases = if (unused.isEmpty() || !discardGrant) emptyList()
         else resolver.persistedUriPermissions.filter { it.uri.treeGrant() in unused }
         val editor = prefs.edit().putString("tree", next.project?.toString()).putString("name", next.projectName)

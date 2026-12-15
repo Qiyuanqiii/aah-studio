@@ -4,6 +4,7 @@ import android.Manifest
 import android.os.Bundle
 import android.net.Uri
 import android.util.Log
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.Settings as AndroidSettings
@@ -328,6 +329,48 @@ open class CodingActivity : ComponentActivity() {
                 val createWorkspace = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
                     selectDirectory(uri, workspace = true, create = true)
                 }
+                var showProjectRoster by rememberSaveable(currentProject) { mutableStateOf(false) }
+                var rosterFeedback by remember(currentProject) { mutableStateOf("") }
+                var rosterError by remember(currentProject) { mutableStateOf(false) }
+                var secondaryPickerOwner by rememberSaveable { mutableStateOf<String?>(null) }
+                val rosterHasUnfinishedTask = currentProject != null && records.any {
+                    it.scope.mode == TaskMode.PROJECT && it.scope.target == currentProject &&
+                        it.run?.kind == RunKind.MODEL && it.status == StudioTaskStatus.RUNNING
+                }
+                val canEditProjectRoster = controlsEnabled && currentProject != null && pendingApproval == null &&
+                    !rosterHasUnfinishedTask
+                val chooseSecondary = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+                    val owner = secondaryPickerOwner
+                    secondaryPickerOwner = null
+                    if (uri != null && owner != null) {
+                        if (project.uri?.toString() != owner || !canEditProjectRoster) {
+                            notice = "主工程或任务状态已变更，请重新打开任务工程后选择"
+                        } else {
+                            selectingDirectory = true
+                            rosterFeedback = ""
+                            scope.launch {
+                                try {
+                                    val added = project.addSecondary(uri, expectedPrimary = Uri.parse(owner))
+                                    rosterError = false
+                                    rosterFeedback = "已添加次工程 · ${added.studioTaskLabel()}"
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (failure: Exception) {
+                                    rosterError = true
+                                    rosterFeedback = failure.message ?: "无法添加可写次工程，请检查目录授权"
+                                } finally {
+                                    selectingDirectory = false
+                                }
+                            }
+                        }
+                    }
+                }
+                fun openProjectRoster() {
+                    if (controlsEnabled && currentProject != null) {
+                        hideKeyboard()
+                        showProjectRoster = true
+                    }
+                }
                 fun showInstaller() {
                     try { startActivity(project.installIntent()) }
                     catch (e: Exception) { notice = e.message ?: "无法打开系统安装器" }
@@ -550,6 +593,7 @@ open class CodingActivity : ComponentActivity() {
                     report = { notice = it })
                 val tools = buildList {
                     if (mode == TaskMode.PROJECT && project.uri != null) {
+                        add(StudioProjectAction(StudioSymbol.Layers, STUDIO_PROJECT_ROSTER, run = ::openProjectRoster))
                         if (!wide) {
                             add(StudioProjectAction(StudioSymbol.Files, "工程文件") { openProjectFile(null) })
                             add(StudioProjectAction(StudioSymbol.Build, "构建 APK", run = ::localBuild))
@@ -717,7 +761,8 @@ open class CodingActivity : ComponentActivity() {
                                 DeskTab.SESSION -> session()
                                 DeskTab.FILES -> DeskFiles(project, controlsEnabled, select = { chooseTree.launch(project.uri) },
                                     open = ::openProjectFile, forget = { forgetWorkspace = false },
-                                    createProject = ::beginProject, onReview = review, importSkill = importSkill, refreshKey = fileRevision)
+                                    createProject = ::beginProject, onReview = review, importSkill = importSkill, refreshKey = fileRevision,
+                                    onTaskProjects = ::openProjectRoster)
                                 DeskTab.BUILD -> DeskBuild(project, controlsEnabled, buildScreenshot,
                                     select = { chooseTree.launch(project.uri) }, build = ::localBuild,
                                     install = ::install, export = ::export, verify = ::prepareUiCheck,
@@ -745,7 +790,7 @@ open class CodingActivity : ComponentActivity() {
                                     chooseWorkspace = { chooseWorkspace.launch(project.workspaceUri) },
                                     forget = { forgetWorkspace = it }, editor = { openProjectFile(null) },
                                     build = ::localBuild, onArtifact = ::openArtifactActions,
-                                    privateWorkspace = { showMode(TaskMode.CODE) })
+                                    privateWorkspace = { showMode(TaskMode.CODE) }, onTaskProjects = ::openProjectRoster)
                             } else session()
                         }
                     }
@@ -803,6 +848,43 @@ open class CodingActivity : ComponentActivity() {
                             else CodingWorkspace(this@CodingActivity, directory, report = {})
                         tool.runScript(script, path)
                     }, close = { editScript = false })
+                }
+                if (showProjectRoster && currentProject != null && pendingApproval == null && agentPrompt == null) {
+                    StudioProjectRosterDialog(
+                        project.name, project.secondaryProjects, onClose = { showProjectRoster = false },
+                        onAdd = {
+                            if (canEditProjectRoster && secondaryPickerOwner == null) {
+                                secondaryPickerOwner = currentProject
+                                try {
+                                    chooseSecondary.launch(null)
+                                } catch (_: ActivityNotFoundException) {
+                                    secondaryPickerOwner = null
+                                    rosterError = true
+                                    rosterFeedback = "找不到系统文件选择器"
+                                }
+                            }
+                        },
+                        primaryOwner = project.uri,
+                        onRemove = { id, owner ->
+                            if (canEditProjectRoster && owner != null && project.uri == owner) {
+                                try {
+                                    project.removeSecondary(id, expectedPrimary = owner)
+                                    rosterFeedback = ""
+                                } catch (failure: Exception) {
+                                    rosterError = true
+                                    rosterFeedback = failure.message ?: "无法移除次工程授权"
+                                }
+                            }
+                        },
+                        onChoosePrimary = {
+                            showProjectRoster = false
+                            chooseTree.launch(project.uri)
+                        },
+                        editable = canEditProjectRoster && secondaryPickerOwner == null,
+                        choosePrimaryEnabled = controlsEnabled && secondaryPickerOwner == null,
+                        blockedByTask = rosterHasUnfinishedTask,
+                        feedback = rosterFeedback, feedbackIsError = rosterError,
+                    )
                 }
                 forgetWorkspace?.let { workspace ->
                     AlertDialog(onDismissRequest = { forgetWorkspace = null }, title = { Text(if (workspace) "移除工作区授权？" else "移除工程授权？") },

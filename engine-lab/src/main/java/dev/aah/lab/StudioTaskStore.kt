@@ -59,7 +59,13 @@ internal fun StudioTaskRecord.checkConversationProvider(provider: ProviderSettin
 
 internal enum class StudioTaskStatus { RUNNING, COMPLETED, CANCELLED, FAILED, INTERRUPTED }
 
-internal data class StudioGradleJobRef(val jobId: String, val project: String, val changeId: String)
+internal data class StudioGradleJobRef @JvmOverloads constructor(
+    val jobId: String, val project: String, val changeId: String,
+    val projectId: String? = null, val grantGeneration: String? = null,
+) {
+    fun belongsTo(root: StudioProjectRoot) =
+        project == root.uri && projectId == root.id && grantGeneration == root.grantGeneration
+}
 
 internal data class StudioTaskSummary(
     val sessionId: String,
@@ -88,12 +94,17 @@ internal data class StudioTaskRecord(
     val hasTurnAttachments: Boolean = false,
     val endNote: String? = null,
     val run: StudioRun? = null,
+    val projects: StudioTaskProjects? = null,
 ) {
+    init {
+        require(projects == null || (scope.mode == TaskMode.PROJECT && scope.target == projects.primary.uri &&
+            projects.secondary.isNotEmpty())) { "任务主工程与冻结授权不一致" }
+    }
     val hasAgentInteraction: Boolean get() = agentProgress.question?.changeId == changeId ||
         agentProgress.plan?.changeId == changeId
 
     fun canRestart(currentScope: StudioTaskScope?) = status == StudioTaskStatus.RUNNING &&
-        scope == currentScope && !restarted && sideEffect == null && !hasAgentInteraction && !hasTurnAttachments
+        projects == null && scope == currentScope && !restarted && sideEffect == null && !hasAgentInteraction && !hasTurnAttachments
 
     fun modelHistory(): List<JsonObject> {
         val messages = listOfNotNull(memory.context()?.let { conversationMessage("user", it) }) +
@@ -203,6 +214,7 @@ internal class StudioTaskStore(private val file: File) {
             check(if (record.restarted) sameTurn?.canRestart(record.scope) == true else sameTurn == null) { "任务已开始或无法恢复" }
         }
         if (sameTurn != null) {
+            check(sameTurn.projects == record.projects) { "本任务的工程授权不能更换" }
             check(sameTurn.status == StudioTaskStatus.RUNNING || sameTurn.status == record.status) { "任务已结束" }
             check(sameTurn.scope == record.scope || sameTurn.scope.createdProject(record.scope, record.status)) { "会话授权已变更" }
         }
@@ -232,8 +244,11 @@ internal class StudioTaskStore(private val file: File) {
         val state = read()
         val record = checkNotNull(state.scoped(scope, sessionId)) { "Gradle 任务的会话已变更" }
         check(record.status == StudioTaskStatus.RUNNING && record.changeId == job.changeId) { "Gradle 任务的会话已结束或变更" }
-        check(job.jobId.isNotBlank() && job.project.isNotBlank() &&
-            (scope.mode == TaskMode.NEW_PROJECT || scope.mode == TaskMode.PROJECT && scope.target == job.project)) { "Gradle 任务的工程授权已变更" }
+        val root = record.projects?.let { snapshot -> job.projectId?.let(snapshot::lookup) }
+        val matches = if (record.projects == null) job.projectId == null && job.grantGeneration == null &&
+            (scope.mode == TaskMode.NEW_PROJECT || scope.mode == TaskMode.PROJECT && scope.target == job.project)
+            else root != null && job.belongsTo(root)
+        check(job.jobId.isNotBlank() && job.project.isNotBlank() && matches) { "Gradle 任务的工程授权已变更" }
         val previous = record.gradleJobs.firstOrNull { it.jobId == job.jobId }
         check(previous == null || previous == job) { "Gradle 任务标识已被使用" }
         if (previous == job) return@synchronized record
@@ -317,6 +332,8 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
         if (!started || current.changeId != changeId || run.attempt != attempt || !current.canRequestTestsOnly)
             return StudioTestScopeResult.NOT_RUNNING
         if (run.testsOnly) return StudioTestScopeResult.ALREADY_APPLIED
+        val crossTests = current.projects?.let { listOf(it.primary) + it.secondary }.orEmpty()
+            .flatMap { root -> listOf("tests", "testAttempt", "checkedGradle").map { crossProjectFact(root.id, it) to null } }.toTypedArray()
         update {
             it.copy(
                 agentProgress = it.agentProgress.copy(
@@ -328,7 +345,7 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
                 run = run.copy(testsOnly = true, projectInstallStarted = run.projectInstallStarted || run.fact("installed") != null)
                     .withFacts("block" to null, "asked" to null, "awaitRetest" to null,
                         "tests" to null, "liveTestReceipt" to null, "liveTestAttempt" to null, "liveTestFromBuild" to null)
-                    .note(TEST_ONLY_SCOPE_NOTICE),
+                    .withFacts(*crossTests).note(TEST_ONLY_SCOPE_NOTICE),
             )
         }
         return StudioTestScopeResult.APPLIED
@@ -408,9 +425,10 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
         }
     }
 
-    @Synchronized fun recordGradleJob(jobId: String, project: String) {
+    @Synchronized fun recordGradleJob(jobId: String, project: String, root: StudioProjectRoot? = null) {
         ensureRunning()
-        current.value = store.recordGradleJob(record.scope, record.sessionId, StudioGradleJobRef(jobId, project, record.changeId))
+        current.value = store.recordGradleJob(record.scope, record.sessionId,
+            StudioGradleJobRef(jobId, project, record.changeId, root?.id, root?.grantGeneration))
         publish(record)
     }
 
@@ -485,6 +503,7 @@ private fun StudioTaskRecord.toJson() = buildJsonObject {
     put("changeId", changeId)
     put("status", status.name)
     run?.let { put("run", it.json()) }
+    projects?.let { put("projects", it.toJson()) }
     endNote?.let { put("endNote", it) }
     put("restarted", restarted)
     sideEffect?.let { put("sideEffect", it) }
@@ -499,6 +518,8 @@ private fun StudioTaskRecord.toJson() = buildJsonObject {
             put("jobId", job.jobId)
             put("project", job.project)
             put("changeId", job.changeId)
+            job.projectId?.let { put("projectId", it) }
+            job.grantGeneration?.let { put("grantGeneration", it) }
         }
     }))
 }
@@ -510,6 +531,7 @@ private fun JsonObject.toRecord(legacyId: String? = null, lastModified: Long = 0
     status = StudioTaskStatus.valueOf(requiredText("status")),
     endNote = text("endNote"),
     run = get("run")?.jsonObject?.let(StudioRun::read),
+    projects = get("projects")?.let { requireNotNull(StudioTaskProjects.fromJson(it.jsonObject)) { "冻结工程清单无效" } },
     restarted = getValue("restarted").jsonPrimitive.boolean,
     sideEffect = text("sideEffect"),
     history = getValue("history").jsonArray.map { it.jsonObject },
@@ -519,7 +541,8 @@ private fun JsonObject.toRecord(legacyId: String? = null, lastModified: Long = 0
     updatedAtMillis = get("updatedAtMillis")?.jsonPrimitive?.long ?: lastModified,
     gradleJobs = get("gradleJobs")?.jsonArray.orEmpty().map { item ->
         val job = item.jsonObject
-        StudioGradleJobRef(job.requiredText("jobId"), job.requiredText("project"), job.requiredText("changeId"))
+        StudioGradleJobRef(job.requiredText("jobId"), job.requiredText("project"), job.requiredText("changeId"),
+            job.text("projectId"), job.text("grantGeneration"))
     },
     sessionTitle = text("sessionTitle") ?: taskTitle(requiredText("task")),
     agentProgress = get("agentProgress")?.jsonObject?.toStudioAgentTaskProgress() ?: StudioAgentTaskProgress(),

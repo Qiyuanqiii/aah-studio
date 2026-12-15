@@ -20,6 +20,7 @@ internal fun StudioProjects(
     chooseProject: () -> Unit, chooseWorkspace: () -> Unit, forget: (Boolean) -> Unit,
     editor: () -> Unit, build: () -> Unit, onArtifact: () -> Unit,
     privateWorkspace: () -> Unit, onReview: () -> Unit, onGradle: (() -> Unit)?, importSkill: () -> Unit,
+    onTaskProjects: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val hasProject = project.uri != null
@@ -53,6 +54,8 @@ internal fun StudioProjects(
                 HorizontalDivider(color = colors.outlineVariant)
                 Column {
                     ToolRow("导入技能", StudioSymbol.Download, importSkill, "SKILL.md 或 ZIP 压缩包", enabled)
+                    if (onTaskProjects != null) ToolRow(STUDIO_PROJECT_ROSTER, StudioSymbol.Layers, onTaskProjects,
+                        "管理主工程和可写的次工程", enabled)
                     ToolRow("更换工程", StudioSymbol.FolderOpen, chooseProject, enabled = enabled)
                     ToolRow("新建工程", StudioSymbol.Plus, createProject, enabled = enabled)
                 }

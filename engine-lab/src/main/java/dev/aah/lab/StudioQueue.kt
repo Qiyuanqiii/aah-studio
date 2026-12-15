@@ -4,6 +4,7 @@ import android.app.*
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.*
 import androidx.lifecycle.Lifecycle
 import java.io.File
@@ -49,6 +50,7 @@ internal class StudioQueue private constructor(val app: Context) {
                     val run = item.run ?: StudioRun(RunKind.MODEL, item.target?.substringAfterLast("%2F") ?: "本机",
                         ApprovalMode.REQUEST, phase = RunPhase.ACTIVE, attempt = 1)
                     val resumed = when {
+                        item.projects != null -> run.copy(phase = RunPhase.REVIEW, reason = "多工程执行已中断，请核对各工程回执后手动继续")
                         item.hasTurnAttachments -> run.copy(phase = RunPhase.REVIEW, reason = "请在对话中重新选择附件并提交")
                         item.run?.phase == RunPhase.WAITING -> run.copy(reason = "待重新确认 · " + run.step)
                         else -> run.interrupted(item.canRestart(item.scope))
@@ -85,7 +87,12 @@ internal class StudioQueue private constructor(val app: Context) {
             require(item.run?.kind == RunKind.MODEL) { "工程附件仅用于当前模型任务" }
             file.checkSubmission(item.scope, project.uri?.toString(), files.values.mapNotNull { it.projectAttachment })
         }
-        val saved = store.start(if (attachments.isEmpty) item else item.copy(hasTurnAttachments = true))
+        val rooted = if (item.scope.mode == TaskMode.PROJECT && item.run?.kind == RunKind.MODEL &&
+            !item.restarted && item.run.fact("retryOf") == null && item.projects == null) {
+            val target = Uri.parse(requireNotNull(item.target))
+            item.copy(projects = project.freezeTaskProjects(target))
+        } else item
+        val saved = store.start(if (attachments.isEmpty) rooted else rooted.copy(hasTurnAttachments = true))
         if (!attachments.isEmpty) files[saved.changeId] = attachments
         register(saved)
         start()
