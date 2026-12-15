@@ -88,6 +88,9 @@ internal class StudioDevelopment(private val execution: StudioTaskExecution) {
     }
 
     fun result(name: String, success: Boolean, text: String) {
+        if (name == "test_project") return // The snapshot receipt is recorded under the project tool lock.
+        // A tool that was already in flight can settle, but does not start the old recovery plan.
+        if (state.testsOnly) return
         if (name == "install_project_apk" && !success)
             throw TaskHold(RunPhase.REVIEW, "安装未确认，已保留 APK · ${text.take(200)}")
         if (name == "gradle_job_status" && success) {
@@ -127,6 +130,7 @@ internal class StudioDevelopment(private val execution: StudioTaskExecution) {
 
     /** Only request a continuation if the model ended its turn before acting on a real failure. */
     fun continueRepair(): String? {
+        if (state.testsOnly) return null
         val failure = state.fact("problem")
         val missing = missingDelivery(state) ?: if (state.fact("awaitRetest") != null) "重新验收修复后的版本" else null
         if (failure == null && missing == null) return null
@@ -138,5 +142,14 @@ internal class StudioDevelopment(private val execution: StudioTaskExecution) {
             JsonPrimitive(reason.take(2200)) + ". Inspect affected files, fix the cause, re-run failed checks. " +
             "Never weaken tests. Rebuild after changes. Reinstall and repeat failed UI steps only when requested. " +
             "Do not repeat successful side effects. Stop on external blockers."
+    }
+
+    fun recordProjectTest(output: String, fromBuild: Boolean = false) {
+        val receipt = projectTestReceipt(output)
+        execution.checkpoint {
+            val updated = it.withFacts("liveTestReceipt" to receipt?.durableJson().orEmpty(),
+                "liveTestAttempt" to it.attempt.toString(), "liveTestFromBuild" to "true".takeIf { fromBuild })
+            updated.withFacts("tests" to receipt?.takeIf { result -> result.passed }?.headline)
+        }
     }
 }

@@ -24,6 +24,7 @@ internal class GuiVerifier(
     private val activity: androidx.activity.ComponentActivity,
     private val protectDangerous: Boolean = true,
     private val approvedLabels: List<String> = emptyList(),
+    private val checkScope: () -> Unit = {},
     private val selectedApk: () -> ProjectApk?,
 ) {
     private data class InstalledApk(val file: File, val updatedAt: Long)
@@ -81,6 +82,7 @@ internal class GuiVerifier(
             "目标应用没有可启动的入口"
         }
         check(intent.component?.packageName == packageName) { "目标应用没有可启动的入口" }
+        checkScope()
         run.launchAttempted = true
         activity.startActivity(intent)
         val window = awaitResult(45_000) {
@@ -163,6 +165,7 @@ internal class GuiVerifier(
                 }
                 if (dangerous) throw ToolApprovalDenied("审批已拦截危险控件，未执行点击")
             }
+            checkScope()
             run.clicks++
             run.snapshot = null
             run.clickedLabel = null

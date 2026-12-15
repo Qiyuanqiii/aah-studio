@@ -149,7 +149,7 @@ internal class GradleWorkerClient(
     }
 
     suspend fun startJob(tree: AndroidProjectTree, projectName: String, id: String, request: GradleJobRequest,
-        register: () -> Unit) = withContext(Dispatchers.IO) {
+        beforeLaunch: () -> Unit = {}, register: () -> Unit) = withContext(Dispatchers.IO) {
         requireWorkerBuild(tree, request.tasks)
         val archive = jobArchive(id)
         archive.parentFile?.mkdirs()
@@ -166,10 +166,11 @@ internal class GradleWorkerClient(
                 .putExtra("operation", request.operation)
                 .putStringArrayListExtra("tasks", ArrayList(request.tasks))
             if (request.testFilter.isNotEmpty()) intent.putExtra("testFilter", request.testFilter)
-            register()
             withContext(Dispatchers.Main.immediate) {
                 check(installed()) { "Gradle 构建器状态已变更，请重新预检" }
                 check(pending == null) { "上一次构建器页面尚未返回" }
+                beforeLaunch()
+                register()
                 pending = PendingBuild(tree.uri, archive.name, jobId = id)
                 try {
                     activity.grantUriPermission(worker, input, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -221,7 +222,8 @@ internal class GradleWorkerClient(
             ?.takeIf { it.getBoolean("found") }
     }
 
-    suspend fun build(tree: AndroidProjectTree, projectName: String, report: (String) -> Unit, capture: (File) -> Unit = {}): GradleApkResult = withContext(Dispatchers.IO) {
+    suspend fun build(tree: AndroidProjectTree, projectName: String, report: (String) -> Unit, capture: (File) -> Unit = {},
+        beforeLaunch: () -> Unit = {}): GradleApkResult = withContext(Dispatchers.IO) {
         requireWorkerBuild(tree)
         val archive = archiveFile("project-${UUID.randomUUID()}.zip")
         archive.parentFile?.mkdirs()
@@ -237,6 +239,7 @@ internal class GradleWorkerClient(
             val result = withContext(Dispatchers.Main.immediate) {
                 check(installed()) { "Gradle 构建器状态已变更，请重新预检" }
                 check(pending == null) { "上一项 Gradle 构建尚未返回" }
+                beforeLaunch()
                 val reply = CompletableDeferred<ActivityResult>()
                 pending = PendingBuild(tree.uri, archive.name, reply)
                 liveBuilds[archive.name] = reply

@@ -110,8 +110,13 @@ internal class StudioAgentInteractionController {
         waiting?.reply?.completeExceptionally(TaskHold(RunPhase.WAITING, "请重新确认提问或计划"))
     }
 
+    fun invalidateForTestScope(changeId: String) = synchronized(lock) {
+        waiting?.takeIf { it.prompt.changeId == changeId }?.reply?.completeExceptionally(StudioTaskScopeChanged())
+    }
+
     suspend fun restore(execution: StudioTaskExecution) {
         val record = execution.record
+        if (record.run?.testsOnly == true) return
         record.agentProgress.plan?.takeIf { it.changeId == record.changeId && it.review == StudioAgentPlanReview.PENDING }
             ?.let { awaitDecision(execution, it.copy(id = UUID.randomUUID().toString())) }
         record.agentProgress.question?.takeIf { it.changeId == record.changeId && it.answer == null }
@@ -153,6 +158,9 @@ internal class StudioAgentInteractionController {
                     }.toString()
                 }
             }
+        } catch (changed: StudioTaskScopeChanged) {
+            execution.checkpoint { if (it.phase == RunPhase.WAITING) it.copy(phase = RunPhase.ACTIVE, reason = "") else it }
+            throw changed
         } finally {
             synchronized(lock) {
                 waiting = null
@@ -172,6 +180,8 @@ internal class StudioAgentInteractionController {
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (changed: StudioTaskScopeChanged) {
+            throw changed
         } catch (failure: Exception) {
             throw ToolApprovalDenied("无法保存计划审核或提问回复").apply { initCause(failure) }
         }

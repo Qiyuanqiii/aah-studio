@@ -60,6 +60,7 @@ internal fun StudioSession(
     onSettings: () -> Unit,
     onRun: () -> Boolean,
     onCancel: () -> Unit,
+    onChangeRequirements: (() -> Unit)?,
     onArtifact: () -> Unit,
     onSource: (String?) -> Unit,
     onCreate: () -> Unit,
@@ -108,6 +109,7 @@ internal fun StudioSession(
                             onCreate, onOpen, onFiles = { onSource(null) }, onBuild, onWorkspace)
                     }
                     if (title.isNotBlank()) key(title, record?.changeId) { StudioPrompt(title) }
+                    StudioTestsOnlyStatus(record?.run)
                     StudioTaskResult(title, output, reply, running, record)
                     progress()
                     if (!blank && projectUri != null && !running) {
@@ -131,7 +133,7 @@ internal fun StudioSession(
                 }
                 if (!short) StudioUsageStrip(record)
                 StudioComposer(task, changeTask, mode, controlsEnabled, running, resources, tools, attachments,
-                    onRun, onCancel, model, engine, onSettings, short, blank, inputFocus,
+                    onRun, onCancel, onChangeRequirements, model, engine, onSettings, short, blank, inputFocus,
                     Modifier.padding(top = if (short) 0.dp else 6.dp,
                         bottom = if (short) 2.dp else if (wide) 16.dp else 6.dp))
             }
@@ -285,12 +287,17 @@ private fun StudioExecutionRecord(trace: String, running: Boolean, record: Studi
 }
 
 // Null puts attachments above the input. In very short windows preserve a single line of controls.
-internal fun compactAttachmentWidth(width: Dp, height: Dp, hasTools: Boolean): Dp? {
-    val available = width - if (hasTools) 144.dp else 96.dp // 48 dp each: add, optional tools, send
+internal fun compactAttachmentWidth(width: Dp, height: Dp, hasTools: Boolean, hasChangeRequirements: Boolean = false): Dp? {
+    // 48 dp each: add, send, optional tools, optional live requirements.
+    val available = width - (96 + (if (hasTools) 48 else 0) + (if (hasChangeRequirements) 48 else 0)).dp
     val budget = available - 112.dp
     if (budget < 96.dp && height >= 112.dp) return null
     return budget.coerceIn(48.dp, 132.dp)
 }
+
+// Leave one 48 dp target each for the draft and any inline attachment in a single-row composer.
+internal fun directCompactRequirementsAction(width: Dp, hasTools: Boolean): Boolean =
+    width >= (if (hasTools) 288.dp else 240.dp)
 
 @Composable
 private fun StudioComposer(
@@ -304,6 +311,7 @@ private fun StudioComposer(
     attachments: @Composable () -> Unit,
     onRun: () -> Boolean,
     onCancel: () -> Unit,
+    onChangeRequirements: (() -> Unit)?,
     model: String?,
     engine: AgentEngineKind,
     onSettings: () -> Unit,
@@ -364,7 +372,13 @@ private fun StudioComposer(
         },
     ) {
         BoxWithConstraints(Modifier.padding(horizontal = 6.dp, vertical = if (short) 2.dp else 5.dp)) {
-            val inline = if (short) compactAttachmentWidth(maxWidth, maxHeight, tools.isNotEmpty()) else null
+            val directChange = onChangeRequirements?.takeIf { !short || directCompactRequirementsAction(maxWidth, tools.isNotEmpty()) }
+            val actions = if (onChangeRequirements != null && directChange == null) {
+                listOf(StudioProjectAction(StudioSymbol.Edit, STUDIO_CHANGE_REQUIREMENTS, run = onChangeRequirements)) + tools
+            } else tools
+            val inline = if (short) compactAttachmentWidth(
+                maxWidth, maxHeight, actions.isNotEmpty(), hasChangeRequirements = directChange != null,
+            ) else null
             val width = maxWidth / LocalDensity.current.fontScale
             val toolbarHeight = if (short) 0.dp else 48.dp
             val attachmentScroll = rememberScrollState()
@@ -401,7 +415,8 @@ private fun StudioComposer(
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(onSend = { send() }),
                         )
-                        if (short) Spacer(Modifier.width(if (tools.isEmpty()) 48.dp else 96.dp))
+                        if (short) Spacer(Modifier.width((48 +
+                            (if (actions.isNotEmpty()) 48 else 0) + (if (directChange != null) 48 else 0)).dp))
                     }
                     // Both menu anchors stay attached when opening a sheet dismisses the IME.
                     val anchor = if (short) Alignment.Center else Alignment.BottomCenter
@@ -436,7 +451,7 @@ private fun StudioComposer(
                                     style = MaterialTheme.typography.labelLarge)
                             }
                         }
-                        if (tools.isNotEmpty()) StudioActionMenu(tools, controlsEnabled) { state, open ->
+                        if (actions.isNotEmpty()) StudioActionMenu(actions, controlsEnabled) { state, open ->
                             if (!short && width > 298.dp) {
                                 Row(state.heightIn(min = 48.dp)
                                     .studioControl(MaterialTheme.shapes.medium, enabled = controlsEnabled, onClick = open)
@@ -448,6 +463,20 @@ private fun StudioComposer(
                                 }
                             } else StudioIconButton(StudioSymbol.Terminal, "工具", tint = visual.composerMuted,
                                 enabled = controlsEnabled, onClick = open, modifier = state)
+                        }
+                        if (directChange != null) {
+                            if (!short && width >= 292.dp) {
+                                Row(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .semantics { contentDescription = STUDIO_CHANGE_REQUIREMENTS }
+                                    .studioControl(MaterialTheme.shapes.medium, onClick = directChange)
+                                    .padding(horizontal = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    StudioMark(StudioSymbol.Edit, Modifier.size(17.dp), colors.primary)
+                                    Text("改要求", color = colors.primary, style = MaterialTheme.typography.labelLarge)
+                                }
+                            } else StudioIconButton(StudioSymbol.Edit, STUDIO_CHANGE_REQUIREMENTS,
+                                tint = colors.primary, onClick = directChange)
                         }
                         sendButton()
                     }

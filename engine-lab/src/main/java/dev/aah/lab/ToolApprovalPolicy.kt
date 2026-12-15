@@ -36,7 +36,7 @@ internal object ToolApprovalPolicy {
             "list_database_tables", "count_database_rows", "read_database_rows",
             "create_directory", "create_project", "initialize_project" -> Review.RequestMode
 
-            "patch_source", "write_file", "replace_in_file", "apply_project_patch", "compile_test", "build_apk",
+            "patch_source", "write_file", "replace_in_file", "apply_project_patch", "compile_test", "build_apk", "test_project",
             "gradle_start_job", "gradle_cancel_job",
             "install_project_apk", "verify_project_ui", "project_parallel_research",
             "web_search", "web_fetch", "mcp_list_tools",

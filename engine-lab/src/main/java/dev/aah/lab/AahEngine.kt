@@ -17,11 +17,18 @@ internal class AahEngine(
         val context = currentCoroutineContext()
         context.ensureActive()
         val responses = AahResponses(turn)
+        val adjustment = UserAdjustmentDelivery(turn.currentUserAdjustment)
+        fun appendAdjustment(text: String) {
+            // Only append between complete batches; keep every tool call paired with its output.
+            responses.addUserInput(text)
+            adjustment.delivered(text)
+        }
         var retries = 0
         var continued = false
         turn.log("AAH 回合已开始")
         for (number in 1..turn.mode.modelRequests) {
             context.ensureActive()
+            adjustment.pending()?.let(::appendAdjustment)
             val output = try {
                 send(responses)
             } catch (failure: AahRequestFailure) {
@@ -75,6 +82,8 @@ internal class AahEngine(
             }
             val answer = batch.answer ?: continue
             context.ensureActive()
+            // A final response to an older request is not a response to the new user scope.
+            if (adjustment.pending() != null) continue
             val repair = turn.continueRepair?.invoke()
             if (repair == null) {
                 turn.log("AAH 回合已完成")

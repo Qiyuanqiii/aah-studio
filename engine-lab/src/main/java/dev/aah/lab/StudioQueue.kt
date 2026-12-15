@@ -127,6 +127,17 @@ internal class StudioQueue private constructor(val app: Context) {
 
     fun needsAttachments(item: StudioTaskRecord) = item.hasTurnAttachments && files[item.changeId] == null
 
+    // Both the activity and system installer handoff run on the main thread.
+    fun requestTestsOnly(changeId: String, attempt: Int): StudioTestScopeResult {
+        val task = active.value?.takeIf { it.record.changeId == changeId } ?: return StudioTestScopeResult.NOT_RUNNING
+        val result = task.requestTestsOnly(changeId, attempt)
+        if (result == StudioTestScopeResult.APPLIED) {
+            screen.get()?.invalidateApprovalForScopeChange(changeId, attempt)
+            interactions.invalidateForTestScope(changeId)
+        }
+        return result
+    }
+
     fun resume(id: String, strict: Boolean, extra: Boolean) {
         val task = jobs[id] ?: return
         if (task.record.phase.group != 1 || task == active.value) return
@@ -189,13 +200,12 @@ internal class StudioQueue private constructor(val app: Context) {
                 try {
                     withContext(Dispatchers.IO) {
                         if (run.remaining <= 0L) throw TaskHold(RunPhase.BUDGET, "有效运行时间已用完")
-                        val result = runner.runTask()
+                        val (reply, outcome, testsOnly) = runner.runTask()
                         ensureActive()
-                        task.checkpoint { it.copy(elapsed = elapsed(), step = result.second, reason = result.second) }
                         val target = task.record.target
                         val completed = if (target != null && record.scope.mode == TaskMode.NEW_PROJECT)
                             record.scope.copy(mode = TaskMode.PROJECT, target = target) else record.scope
-                        task.complete(result.first, completed)
+                        task.complete(reply, completed, testsOnly, outcome, elapsed())
                     }
                 } catch (failure: Exception) {
                     val message = runner.safe(failure.message ?: failure.javaClass.simpleName).take(STUDIO_FAILURE_LIMIT)

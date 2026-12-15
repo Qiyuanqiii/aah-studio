@@ -305,6 +305,43 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
         it.copy(run = transform(requireNotNull(it.run)))
     }
 
+    @Synchronized fun requestTestsOnly(changeId: String, attempt: Int): StudioTestScopeResult {
+        val current = record
+        val run = current.run ?: return StudioTestScopeResult.NOT_RUNNING
+        if (!started || current.changeId != changeId || run.attempt != attempt || !current.canRequestTestsOnly)
+            return StudioTestScopeResult.NOT_RUNNING
+        if (run.testsOnly) return StudioTestScopeResult.ALREADY_APPLIED
+        update {
+            it.copy(
+                agentProgress = it.agentProgress.copy(
+                    goal = "只跑测试，不安装",
+                    todos = emptyList(),
+                    plan = it.agentProgress.plan?.takeUnless { plan -> plan.changeId == changeId },
+                    question = it.agentProgress.question?.takeUnless { question -> question.changeId == changeId && question.answer == null },
+                ),
+                run = run.copy(testsOnly = true, projectInstallStarted = run.projectInstallStarted || run.fact("installed") != null)
+                    .withFacts("block" to null, "asked" to null, "awaitRetest" to null,
+                        "tests" to null, "liveTestReceipt" to null, "liveTestAttempt" to null, "liveTestFromBuild" to null)
+                    .note(TEST_ONLY_SCOPE_NOTICE),
+            )
+        }
+        return StudioTestScopeResult.APPLIED
+    }
+
+    @Synchronized fun enforceLiveToolScope(name: String, @Suppress("UNUSED_PARAMETER") args: JsonObject) {
+        val run = record.run ?: return
+        if (run.testsOnly && !allowedInTestScope(name)) throw StudioTaskScopeChanged()
+    }
+
+    /** Called on the main thread synchronously immediately before launching the APK install activity. */
+    @Synchronized fun admitProjectInstall() {
+        ensureRunning()
+        checkpoint {
+            if (it.testsOnly) throw StudioTaskScopeChanged()
+            it.copy(projectInstallStarted = true)
+        }
+    }
+
     @Synchronized fun claim(): Boolean {
         if (record.phase != RunPhase.QUEUED || !started) return false
         current.value = store.claim(record) ?: return false
@@ -322,7 +359,7 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
     @Synchronized fun beforeTool(name: String) {
         ensureRunning()
         val plan = record.agentProgress.plan
-        if (plan?.changeId == record.changeId && plan.review != StudioAgentPlanReview.APPROVED) {
+        if (record.run?.testsOnly != true && plan?.changeId == record.changeId && plan.review != StudioAgentPlanReview.APPROVED) {
             throw ToolApprovalDenied("当前计划尚未获准执行")
         }
         if (name !in recoveryReadTools && name !in localInteractionTools && name !in studioOrchestrationTools) update { current ->
@@ -346,7 +383,15 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
         }
     }
 
-    fun complete(reply: String, scope: StudioTaskScope) = update { it.complete(reply, scope) }
+    fun complete(reply: String, scope: StudioTaskScope, testsOnly: Boolean? = null,
+        outcome: String? = null, elapsed: Long? = null) = update {
+        if (testsOnly != null && it.run?.testsOnly != testsOnly)
+            throw TaskHold(RunPhase.REVIEW, "已更改为只跑测试，请继续当前任务；不会重新执行已完成的操作。")
+        val final = if (outcome != null && elapsed != null) it.copy(
+            run = it.run?.copy(elapsed = elapsed, step = outcome, reason = outcome),
+        ) else it
+        final.complete(reply, scope)
+    }
 
     @Synchronized fun finish(status: StudioTaskStatus, reason: String? = null) {
         val note = reason?.let { redactTaskText(it).take(280) }
@@ -365,6 +410,7 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
 
     @Synchronized fun updateAgentProgress(transform: (StudioAgentTaskProgress) -> StudioAgentTaskProgress) {
         ensureRunning()
+        if (record.run?.testsOnly == true) throw StudioTaskScopeChanged()
         update { it.copy(agentProgress = transform(it.agentProgress)) }
     }
 
@@ -386,6 +432,9 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
                 "version" to null, "apk" to null, "tests" to null, "files" to null,
                 "installed" to null, "installReceipt" to null, "launched" to null,
                 "verified" to null, "visual" to null, "uiReceipt" to null,
+                "liveTestReceipt" to null,
+                "liveTestAttempt" to null,
+                "liveTestFromBuild" to null,
                 "lastJobBeforeEdit" to lastJob?.jobId, "lastJobBeforeConfirmedEdit" to retest,
             ),
         )

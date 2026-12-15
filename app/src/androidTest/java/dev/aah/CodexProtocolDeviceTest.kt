@@ -12,6 +12,7 @@ import java.net.InetAddress
 import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -167,6 +168,88 @@ class CodexProtocolDeviceTest {
             assertEquals("completed", checkRepairTurn("http://127.0.0.1:" + server.port, token))
         }
         assertEquals(5, rounds.get())
+    }
+
+    @Test fun steersBeforeThePendingToolReceiptAndBlocksItsOldAction() = assertLiveAdjustment(atTool = true)
+
+    @Test fun continuesSameThreadWhenTheOldFinalAnswerRacesTheChange() = assertLiveAdjustment(atTool = false)
+
+    @Test fun steersAfterApprovalReturnsWithoutExecutingTheOldAction() =
+        assertLiveAdjustment(atTool = true, changeWhileApproving = true)
+
+    private fun assertLiveAdjustment(atTool: Boolean, changeWhileApproving: Boolean = false) {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("codexFixture") == "true")
+        runBlocking {
+            val app = InstrumentationRegistry.getInstrumentation().targetContext
+            val workspace = Files.createTempDirectory(app.filesDir.toPath(), "steer-fixture-").toFile()
+            try {
+                val token = UUID.randomUUID().toString()
+                val rounds = AtomicInteger()
+                val oldPrompt = "Original user asked to build the fixture."
+                val correction = "TEST_ONLY_USER_SCOPE: run tests only, do not build or install."
+                val stale = "OLD_ANSWER_FROM_BEFORE_CORRECTION"
+                val answer = "CORRECTION_PRESENT_IN_SAME_THREAD"
+                val updated = AtomicReference<String?>(null)
+                var builds = 0
+                val logs = mutableListOf<String>()
+                val tools = object : SampleTools {
+                    override suspend fun buildApk(): String {
+                        builds++
+                        return "This action should never start."
+                    }
+                }
+                MockWebServer().use { server ->
+                    server.dispatcher = object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse {
+                            if (request.path != "/responses" || request.method != "POST" ||
+                                request.getHeader("Authorization") != "Bearer $token") return MockResponse().setResponseCode(403)
+                            val round = rounds.incrementAndGet()
+                            val input = JSONObject(request.body.readUtf8()).getJSONArray("input")
+                            val items = (0 until input.length()).map(input::getJSONObject)
+                            fun userText(text: String) = items.any { item ->
+                                item.optString("role") == "user" &&
+                                    text in (item.optJSONArray("content")?.toString().orEmpty())
+                            }
+                            val item = when {
+                                round == 1 && userText(oldPrompt) && !userText(correction) -> {
+                                    if (!changeWhileApproving) updated.set(correction)
+                                    if (atTool) functionCall(1, "build_apk", JSONObject()) else assistant(stale)
+                                }
+                                round == 2 && userText(oldPrompt) && userText(correction) -> {
+                                    if (atTool && items.none { it.optString("type") == "function_call_output" &&
+                                            "Blocked by tests-only scope" in it.get("output").toString() })
+                                        return MockResponse().setResponseCode(400)
+                                    if (!atTool && stale !in input.toString())
+                                        return MockResponse().setResponseCode(400)
+                                    assistant(answer).put("id", "msg_revised")
+                                }
+                                else -> return MockResponse().setResponseCode(400)
+                            }
+                            return responseStream(round, item)
+                        }
+                    }
+                    server.start(InetAddress.getByName("127.0.0.1"), 0)
+                    val outcome = withTimeout(45_000) {
+                        EngineSession(app).run("http://127.0.0.1:${server.port}", token, tools, workspace,
+                            { logs.add(it) }, task = oldPrompt, mode = TaskMode.PROJECT,
+                            currentUserAdjustment = updated::get,
+                            admitTool = { name, _ ->
+                                check(name != "build_apk" || updated.get() == null) { "Blocked by tests-only scope" }
+                            }, authorizeTool = { name, _ ->
+                                if (changeWhileApproving && name == "build_apk") updated.set(correction)
+                            })
+                    }
+                    assertEquals("Events: ${logs.joinToString()}", answer, outcome.message)
+                    assertEquals(0, builds)
+                    assertEquals(2, rounds.get())
+                    assertEquals(1, logs.count { it == "Codex 线程已建立" })
+                    assertEquals(if (atTool) 1 else 2, logs.count { it == "Codex 回合已开始" })
+                    if (atTool) assertTrue(logs.contains("Codex 已收到当前任务的范围调整"))
+                }
+            } finally {
+                workspace.deleteRecursively()
+            }
+        }
     }
 
     @Test fun deniedPatchNeverReachesTheWorkspace() = assertDenied(TaskMode.CODE, "patch_source") {

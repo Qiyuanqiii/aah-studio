@@ -15,12 +15,13 @@ import org.eclipse.jdt.core.compiler.batch.BatchCompiler
 class DeviceCompiler(context: Context) {
     private val appContext = context.applicationContext
 
-    data class Result(
+    data class Result @JvmOverloads constructor(
         val stage: String,
         val passed: Boolean,
         val testsRun: Int,
         val failures: Int,
         val output: String,
+        val noTests: Boolean = false,
     )
 
     fun seedProject(workspace: File) {
@@ -209,7 +210,9 @@ class DeviceCompiler(context: Context) {
         )
         val compiledTests = classFiles(classes).toList()
         val names = compiledTests.filter { it.name.endsWith("Test") && '$' !in it.file.name }.map { it.name }.sorted()
-        require(names.isNotEmpty()) { "No JUnit classes named *Test were found under app/src/test." }
+        if (names.isEmpty()) return Result(
+            "test", false, 0, 0, "No JUnit classes named *Test were found under app/src/test.", noTests = true,
+        )
         require(names.size <= TestIpc.MAX_CLASSES && names.all {
             it.length <= TestIpc.MAX_CLASS_NAME && TestIpc.className.matches(it)
         }) { "Use at most ${TestIpc.MAX_CLASSES} valid JUnit test class names." }

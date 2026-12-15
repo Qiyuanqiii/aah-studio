@@ -2,6 +2,7 @@ package dev.aah.lab
 
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -31,5 +32,18 @@ class StudioComposerLayoutTest {
         assertEquals(132.dp, compactAttachmentWidth(640.dp, 144.dp, hasTools = true))
         assertEquals(104.dp, compactAttachmentWidth(360.dp, 144.dp, hasTools = true))
         assertEquals(132.dp, compactAttachmentWidth(360.dp, 144.dp, hasTools = false))
+    }
+
+    @Test fun changingRequirementsKeepsInputAndStopReachableInShortWindows() {
+        for (width in 240..740) for (hasTools in listOf(false, true)) {
+            val direct = directCompactRequirementsAction(width.dp, hasTools)
+            val hasMenu = hasTools || !direct
+            val chips = requireNotNull(compactAttachmentWidth(width.dp, 72.dp, hasMenu, direct))
+            val buttons = 2 + (if (hasMenu) 1 else 0) + (if (direct) 1 else 0)
+            assertTrue(chips >= 48.dp)
+            assertTrue(width.dp - (48 * buttons).dp - chips >= 48.dp)
+        }
+        assertFalse(directCompactRequirementsAction(287.dp, hasTools = true))
+        assertTrue(directCompactRequirementsAction(288.dp, hasTools = true))
     }
 }

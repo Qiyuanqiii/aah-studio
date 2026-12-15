@@ -56,6 +56,7 @@ internal fun StringBuilder.appendCodingToolGuidance(mode: TaskMode, tools: Set<S
         if ("gradle_job_log" in tools) append("Read diagnostics via gradle_job_log. ")
         if ("present" in tools) append("Verify delivered files, then use present with their paths in files. Archiving does not prove rendering. ")
     }
+    if ("test_project" in tools) append("Use test_project for built-in JUnit without APK creation or installation. For a Gradle Wrapper project, use a targeted test job. ")
     if ("install_project_apk" in tools) append("Only on request, use install_project_apk for this task's built APK. Wait for confirmation. ")
     if ("verify_project_ui" in tools) append("Only on request, use verify_project_ui on the confirmed installation. Distinguish UI steps from visual evidence. ")
     if (LIST_ATTACHMENT_ENTRIES in tools && READ_ATTACHMENT_TEXT in tools) {
