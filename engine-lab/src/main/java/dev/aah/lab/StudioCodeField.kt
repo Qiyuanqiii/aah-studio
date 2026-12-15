@@ -168,18 +168,21 @@ internal fun indentCode(value: TextFieldValue, remove: Boolean): TextFieldValue 
     val lines = text.substring(first, end).split('\n')
     var delta = 0
     var firstDelta = 0
+    var lastLineStart = first
     val result = lines.mapIndexed { index, line ->
         val next = when {
             !remove -> "    $line"
             line.startsWith('\t') -> line.drop(1)
             else -> line.drop(line.take(4).takeWhile { it == ' ' }.length)
         }
+        if (index == lines.lastIndex) lastLineStart = end - line.length + delta
         delta += next.length - line.length
         if (index == 0) firstDelta = delta
         next
     }.joinToString("\n")
     val from = maxOf(first, value.selection.min + firstDelta)
-    val to = maxOf(from, value.selection.max + delta)
+    // An end inside removed indentation stays at the start of that line.
+    val to = maxOf(from, lastLineStart, value.selection.max + delta)
     return TextFieldValue(text.replaceRange(first, end, result),
         if (value.selection.reversed) TextRange(to, from) else TextRange(from, to))
 }
