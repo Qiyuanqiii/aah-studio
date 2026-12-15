@@ -32,6 +32,38 @@ public class ProjectSkillImportDeviceTest {
     @Rule public final TemporaryFolder files = new TemporaryFolder(
         InstrumentationRegistry.getInstrumentation().getTargetContext().getCacheDir());
 
+    @Test public void emptyRootRejectsPreviewAndStaleConfirmationWithoutBlockingInitialization() throws IOException {
+        String fixture = InstrumentationRegistry.getArguments().getString("emptySkillImportFixtureTree");
+        assumeTrue("Provide the tree URI of a disposable empty QA directory", fixture != null);
+        Context app = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        Uri uri = Uri.parse(fixture);
+        StudioSkillImport skill = StudioSkillImport.Companion.read(new ByteArrayInputStream(
+            "---\nname: qa-empty\ndescription: local note\n---\n示例".getBytes(StandardCharsets.UTF_8)), files.getRoot());
+        ProjectChangeJournal journal = new ProjectChangeJournal(files.newFolder("history"));
+        AndroidProjectTree reader = new AndroidProjectTree(app, uri);
+        String key = reader.getJournalKey();
+        AndroidProjectTree writer = new AndroidProjectTree(app, uri, journal.edit(key, "import", "QA"));
+        assertTrue(assertThrows(IOException.class, () -> reader.checkSkillImport(skill))
+            .getMessage().contains("先初始化工程"));
+        assertTrue(journal.history(key).isEmpty());
+        AndroidProjectTree creator = new AndroidProjectTree(app, uri, journal.edit(key, "init", "QA"));
+        try {
+            creator.initializeProject("dev.aah.empty", "QA");
+            reader.checkSkillImport(skill);
+        } finally {
+            if (!journal.history(key).isEmpty()) {
+                ProjectChangeJournal.UndoResult result = reader.undoChanges(journal, "init");
+                assertNull(result.getFailure());
+                assertTrue(result.getConflicts().isEmpty());
+            }
+        }
+        // The directory became empty again after a valid preview.
+        assertTrue(assertThrows(IOException.class, () -> writer.importStudioSkill(skill))
+            .getMessage().contains("先初始化工程"));
+        assertEquals(1, journal.history(key).size());
+        assertTrue(journal.history(key).get(0).getUndone());
+    }
+
     @Test public void previewImportDiscoverAndUndoInGrantedFixture() throws IOException {
         String fixture = InstrumentationRegistry.getArguments().getString("skillImportFixtureTree");
         assumeTrue("Provide the tree URI of a disposable writable QA project", fixture != null);

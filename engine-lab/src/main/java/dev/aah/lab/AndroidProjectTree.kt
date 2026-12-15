@@ -317,6 +317,9 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
 
     fun checkSkillImport(skill: StudioSkillImport) = access(write = true, refreshModules = false) {
         requireRootDirectory()
+        // Undo preserves shared skill directories, but initialization requires a completely empty root.
+        val emptyRoot = scanChildren(rootId) { !it.moveToNext() }
+        if (emptyRoot) throw ProjectAccessException("当前目录为空，请先初始化工程再导入技能")
         require(validStudioSkillName(skill.name) && isValidPath(skill.path) && ProjectRepositoryContext.allowsFile(skill.path))
         for (root in projectSkillRoots) {
             val folder = "$root/skills/" + skill.name
