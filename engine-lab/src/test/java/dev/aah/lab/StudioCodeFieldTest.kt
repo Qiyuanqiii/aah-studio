@@ -2,6 +2,8 @@ package dev.aah.lab
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
@@ -9,6 +11,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StudioCodeFieldTest {
+    @Test fun outdentKeepsEndInItsLineInEitherSelectionDirection() {
+        val text = "header\n    A🚀\n    B\nfooter"
+        val unindented = "header\nA🚀\nB\nfooter"
+        val ranges = listOf(
+            TextRange(11, 17) to TextRange(7, 11),
+            TextRange(17, 11) to TextRange(11, 7),
+        )
+        for ((before, after) in ranges) {
+            assertEquals(TextFieldValue(unindented, after), indentCode(TextFieldValue(text, before), remove = true))
+        }
+    }
+
+    @Test fun outdentPreservesHalfOpenLineBoundaries() {
+        val text = "    A\n    B"
+        assertEquals(TextFieldValue("A\n    B", TextRange(0, 2)),
+            indentCode(TextFieldValue(text, TextRange(4, 6)), remove = true))
+        assertEquals(TextFieldValue("A\nB", TextRange(0, 2)),
+            indentCode(TextFieldValue(text, TextRange(4, 10)), remove = true))
+        assertEquals(TextFieldValue("A\nB", TextRange(0, 3)),
+            indentCode(TextFieldValue(text, TextRange(4, 11)), remove = true))
+    }
+
     @Test fun sparseIndexPreservesUtf16PositionsAtBlockAndNewlineBoundaries() {
         val testTexts = listOf("", "字🚀\r\n\r\n\n\tmore\r",
             ("x".repeat(511) + "\n").repeat(4), "x".repeat(510) + "🚀\r\n" + "\n".repeat(1024),
