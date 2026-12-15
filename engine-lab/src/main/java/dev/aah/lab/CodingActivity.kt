@@ -328,12 +328,18 @@ open class CodingActivity : ComponentActivity() {
                 val createWorkspace = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
                     selectDirectory(uri, workspace = true, create = true)
                 }
-                fun showInstaller() {
-                    try { startActivity(project.installIntent()) }
-                    catch (e: Exception) { notice = e.message ?: "无法打开系统安装器" }
+                fun installArtifact() {
+                    val artifact = project.apk ?: return
+                    scope.launch {
+                        try {
+                            installation.install(project, artifact)
+                            notice = "已安装并核验 · ${artifact.applicationId}"
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { notice = e.message ?: "安装失败" }
+                    }
                 }
                 val allowInstall = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-                    if (packageManager.canRequestPackageInstalls() && project.apk != null) showInstaller()
+                    if (packageManager.canRequestPackageInstalls() && project.apk != null) installArtifact()
                     else notice = "系统尚未允许此应用安装 APK"
                 }
                 val saveApk = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")) { target ->
@@ -509,7 +515,7 @@ open class CodingActivity : ComponentActivity() {
                 }
 
                 fun install() {
-                    if (packageManager.canRequestPackageInstalls()) showInstaller()
+                    if (packageManager.canRequestPackageInstalls()) installArtifact()
                     else allowInstall.launch(Intent(AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:" + packageName)))
                 }

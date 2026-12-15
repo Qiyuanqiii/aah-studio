@@ -294,11 +294,15 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
             withContext(Dispatchers.IO) { library.export(context, v, file, uri) }
         }
     }
-    val installation = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+    val installation = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         perform {
             val matches = withContext(Dispatchers.IO) { v.installed(context) }
             installed = matches
-            if (matches) "已核验所选版本" else "安装未确认，已保留此版本"
+            when {
+                matches -> "已核验所选版本"
+                result.resultCode == android.app.Activity.RESULT_CANCELED -> "系统安装页已取消或被拒绝，未检测到本版"
+                else -> "安装未确认，已保留此版本"
+            }
         }
     }
     fun startInstall() = perform {
