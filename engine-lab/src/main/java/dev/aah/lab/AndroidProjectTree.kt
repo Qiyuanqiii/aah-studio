@@ -509,8 +509,7 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         require(oldText.isNotEmpty()) { "请提供要替换的原文" }
         val file = requireDocument(path)
         val before = readText(file, path)
-        val offset = before.indexOf(oldText)
-        require(offset >= 0 && offset == before.lastIndexOf(oldText)) { "原文必须在 $path 中唯一匹配" }
+        val offset = uniqueProjectMatch(path, before, oldText)
         val after = before.replaceRange(offset, offset + oldText.length, newText)
         if (protectFileClearing) checkFileClearing(path, before, after)
         save(path, file, before, after, textBytes(after, path))

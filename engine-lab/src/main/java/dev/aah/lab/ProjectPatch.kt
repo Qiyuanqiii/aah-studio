@@ -41,6 +41,7 @@ internal data class ProjectPatchResult(
                 put("may_have_changed", failure.mayHaveChanged)
             })
             put("remaining", JsonArray(remaining.map(::JsonPrimitive)))
+            if (status == "partial") put("next_step", "先回读已写入和可能变化的文件，只重试未完成的改动，然后重新验证。")
         }
     }.toString()
 }

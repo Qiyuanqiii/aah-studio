@@ -54,18 +54,23 @@ internal class ProjectGradleTools(
         return checkNotNull(worker.cancelJob(id)) { "构建器未找到此作业" }.asToolResult(id)
     }
 
-    suspend fun currentJobsOutcome(): String? {
-        val record = execution.record
-        val jobId = record.gradleJobs.lastOrNull { it.project == uri && it.changeId == record.changeId }?.jobId ?: return null
-        val status = worker.jobStatus(jobId) ?: throw TaskHold(RunPhase.REVIEW, "Gradle 作业待确认 · $jobId")
-        val outcome = "Gradle 作业${status.label}" + (status.counts?.let { " · $it" } ?: "")
-        if (status.state != "succeeded") throw TaskHold(RunPhase.REVIEW, "$outcome · ${status.message.take(180)}")
-        return outcome
-    }
+    suspend fun currentJobsOutcome(): String? = execution.record.currentGradleOutcome(uri) { worker.jobStatus(it) }
 
     private suspend fun requireJob(id: String) {
         checkedGradleJobId(id)
         check(execution.record.gradleJobs.any { it.project == uri && it.jobId == id }) { "作业不属于当前工程会话" }
         runInterruptible { tree.checkAccess() }
     }
+}
+
+internal suspend fun StudioTaskRecord.currentGradleOutcome(
+    uri: String, lookup: suspend (String) -> GradleJobStatus?,
+): String? {
+    val jobId = gradleJobs.lastOrNull { it.project == uri && it.changeId == changeId }?.jobId ?: return null
+    // Old jobs must neither satisfy verification nor block a later, independently verified build.
+    if (!isCurrentGradleJob(jobId)) return "修改前提交的 Gradle 作业不计入当前验证"
+    val status = lookup(jobId) ?: throw TaskHold(RunPhase.REVIEW, "Gradle 作业待确认 · $jobId")
+    val outcome = "Gradle 作业${status.label}" + (status.counts?.let { " · $it" } ?: "")
+    if (status.state != "succeeded") throw TaskHold(RunPhase.REVIEW, "$outcome · ${status.message.take(180)}")
+    return outcome
 }

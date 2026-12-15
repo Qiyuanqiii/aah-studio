@@ -154,7 +154,10 @@ internal fun StudioTaskRecord.retryRecord(): StudioTaskRecord {
     check(former.pending.isEmpty()) { "仍有未核对的操作" }
     val retry = StudioRun(former.kind, former.project, ApprovalMode.REQUEST,
         former.limit, former.minutes, former.rounds, attempt = former.attempt, child = former.child,
-        executed = former.executed, log = former.log.takeLast(1800), engine = former.engine).withFacts("retryOf" to changeId)
+        executed = former.executed, log = former.log.takeLast(1800), engine = former.engine,
+        // Carry only duplicate guards, never a previous task's test or delivery evidence.
+        evidence = JsonObject(former.evidence.filterKeys { it == "lastJobBeforeConfirmedEdit" || it.startsWith("gradleLaunch:") }),
+    ).withFacts("retryOf" to changeId)
         .note(STUDIO_RETRY_NOTE)
     return StudioTaskRecord(scope, task, run = retry, sessionId = sessionId, previousChangeId = changeId,
         sessionTitle = sessionTitle, history = history, memory = memory, gradleJobs = gradleJobs)

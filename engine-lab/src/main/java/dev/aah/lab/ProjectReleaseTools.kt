@@ -253,7 +253,8 @@ internal class ProjectReleaseTools(
         }
         val jobId = args.text("test_job_id")
         val tests = jobId?.let { id ->
-            check(execution.record.gradleJobs.any { it.jobId == id && it.changeId == execution.record.changeId && it.project == tree.uri.toString() }) { "测试作业不属于当前会话" }
+            val task = execution.record
+            check(task.target == tree.uri.toString() && task.isCurrentGradleJob(id)) { "请使用本次任务最后一次修改后提交的测试作业" }
             val result = checkNotNull(queue.host().gradleWorker.jobStatus(id)) { "找不到测试作业" }
             check(result.terminal && result.counts != null) { "该作业没有已完成的测试统计" }
             Json.parseToJsonElement(result.asToolResult(id))

@@ -70,6 +70,14 @@ internal class GradleJobStatus(private val result: Bundle) {
 
 internal data class GradleJobLog(val text: String, val nextOffset: Long, val logSize: Long)
 
+/** Counts come from the worker's test reports, never from a line printed by the build. */
+internal fun passedGradleTests(count: (String) -> Long?): String? {
+    val tests = count("tests") ?: return null
+    val skipped = count("skipped") ?: return null
+    if (skipped < 0 || tests <= skipped || count("failures") != 0L || count("errors") != 0L) return null
+    return "JUnit · $tests 项测试 · 0 失败 · 0 错误 · $skipped 跳过"
+}
+
 internal fun checkedGradleJobId(id: String): String {
     require(id.length == 36 && UUID.fromString(id).toString() == id) { "Gradle 作业 ID 无效" }
     return id

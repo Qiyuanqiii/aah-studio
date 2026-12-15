@@ -22,6 +22,7 @@ internal class StudioRunner(
     private val gradleWorker get() = queue.host().gradleWorker
     private val extensionSettings by lazy { StudioExtensionVault(this).load() }
     private val development = StudioDevelopment(execution)
+    private val ledger = StudioToolLedger(execution, development, ::boundary, ::safe) { gradleWorker.jobStatus(it)?.state }
     private val state get() = requireNotNull(execution.record.run)
     private val engine = EngineSession(this, state.engine) { state.let { it.limit - it.requests } }
     private var key = ""
@@ -250,7 +251,7 @@ internal class StudioRunner(
                 authorizeModelTool(approvals, name, args, toolScope)
                 if (path != null && tree?.fileStamp(path) != before)
                     throw TaskHold(RunPhase.REVIEW, "审批期间文件发生变化 · $path")
-                before(name, args, before ?: "absent", replacement)
+                ledger.before(name, args, before ?: "absent", replacement)
             }
             val toolOutcomes = ConcurrentHashMap<String, Boolean>()
             val reportToolResult: (String, JsonObject, JsonObject) -> Unit = { name, args, result ->
@@ -264,7 +265,7 @@ internal class StudioRunner(
                     toolOutcomes[name] = result["success"] == JsonPrimitive(true) && status in expected
                     line("$name · ${status ?: "未核验"}")
                 }
-                after(name, args, result)
+                ledger.after(name, args, result)
             }
             val scopedExtensions = buildList {
                 addAll(interactions.tools(execution))
@@ -287,7 +288,8 @@ internal class StudioRunner(
             }
             val delegated = EngineSession.toolNames(mode, enableProjectScripts = scripts, enableGradleJobs = gradleTools != null) +
                 scopedExtensions.map(AgentExtensionTool::name)
-            val coordinator = if (mode.androidProject || mode == TaskMode.CODE) ProjectToolCoordinator() else null
+            val coordinator = if (mode.androidProject || mode == TaskMode.CODE)
+                ledger.coordinator() else null
             val parentGate = coordinator?.actor()
             val orchestration = if (coordinator != null && parentGate != null) {
                 val childCount = AtomicInteger()
@@ -581,47 +583,9 @@ internal class StudioRunner(
         return StudioApprovalPrompt("允许$action？", "本次批准适用于当前工具调用。", details)
     }
 
-    private fun JsonObject.approvalString(key: String) = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
-
     private fun approvalDetail(value: String) = displayText(value.filterNot {
         it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt()
     }).take(160)
-
-
-    private fun actionId(name: String, args: JsonObject) = operationId(name, args, state.fact("apk"))
-
-    private fun before(name: String, args: JsonObject, stamp: String, replacement: String?) {
-        boundary()
-        development.before(name, args)
-        execution.beforeTool(name)
-        if (name in recoveryReadTools || name in localInteractionTools || name in studioOrchestrationTools) return
-        val id = actionId(name, args)
-        if (id in state.pending || name in irreversible && id in state.executed)
-            throw TaskHold(RunPhase.REVIEW, "已拦截重复操作 · $name，请核对已有回执")
-        val path = args.approvalString("path")
-        val content = if (name == "write_file") args.approvalString("content") else replacement
-        val evidence = if (path != null && content != null) "$name ${studioDigest(content)} $path" else name
-        execution.checkpoint {
-            val next = if (content == null) it else it.withFacts("before:$id" to stamp)
-            next.copy(pending = next.pending + (id to evidence), step = "正在执行 $name")
-        }
-    }
-
-    private fun after(name: String, args: JsonObject, result: JsonObject) {
-        val id = actionId(name, args)
-        val success = result["success"] == JsonPrimitive(true)
-        execution.toolResult(name, args, result)
-        if (id in state.pending) execution.checkpoint {
-            val status = if (success) "已执行" else "未通过"
-            val receipt = "$name · $status"
-            it.withFacts("before:$id" to null).copy(pending = it.pending - id, executed = if (name in irreversible &&
-                (success || name != "verify_project_ui"))
-                it.executed + (id to receipt) else it.executed).note(receipt)
-        }
-        val output = (result["contentItems"] as? JsonArray)?.firstOrNull() as? JsonObject
-        development.result(name, success, safe(output?.approvalString("text").orEmpty()))
-        boundary()
-    }
 
     private suspend fun reconcile() {
         val record = execution.record
@@ -633,13 +597,14 @@ internal class StudioRunner(
             val parts = description.split(' ', limit = 3)
             if (parts.first() in setOf("write_file", "replace_in_file") && parts.size == 3 && externalProject.uri != null) {
                 val stamp = AndroidProjectTree(this, externalProject.uri!!).fileStamp(parts[2])
-                val check = checkPendingWrite(state.fact("before:$id"), parts[1], stamp)
+                val prior = state.fact("before:$id")
+                val check = checkPendingWrite(prior, parts[1], stamp)
                 if (check != WriteOutcome.UNKNOWN) {
                     val done = check == WriteOutcome.CONFIRMED
                     val result = if (done) "回读已确认写入 ${parts[2]}" else "回读无变更，重新审批后可执行 ${parts[2]}"
+                    if (done && prior != parts[1]) execution.invalidateSourceEvidence(confirmed = prior != null)
                     execution.checkpoint { it.withFacts("before:$id" to null).copy(pending = it.pending - id,
                         executed = if (done) it.executed + (id to result) else it.executed).note(result) }
-                    if (done) development.result(parts.first(), true, result)
                     continue
                 }
             }
@@ -665,6 +630,105 @@ internal class StudioRunner(
             }
             line("原操作结果待核对，不自动重放 · ${parts.first()}")
         }
+    }
+}
+
+private fun JsonObject.approvalString(key: String) = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+/** Durable operation checks shared by model, child and workflow tool calls. */
+internal class StudioToolLedger(
+    private val execution: StudioTaskExecution,
+    private val development: StudioDevelopment,
+    private val boundary: () -> Unit,
+    private val safe: (String) -> String,
+    private val gradleState: suspend (String) -> String?,
+) {
+    private val state get() = requireNotNull(execution.record.run)
+
+    fun coordinator() = ProjectToolCoordinator(execution::invalidateSourceEvidence) { name, args ->
+        // Compare the same digests used for interrupted writes, not localized tool output.
+        val id = actionId(name, args)
+        val stamp = state.fact("before:$id")
+        stamp != null && stamp == state.pending[id]?.split(' ', limit = 3)?.getOrNull(1)
+    }
+
+    private fun actionId(name: String, args: JsonObject) = operationId(name, args, state.fact("apk"))
+
+    // The operation ID stays stable across edits so a pending or unconfirmed launch never
+    // becomes replayable. Only a known, completed launch from before an actual edit qualifies.
+    private suspend fun canResubmitGradle(id: String): Boolean {
+        val job = state.fact("gradleLaunch:$id") ?: return false
+        val boundary = state.fact("lastJobBeforeConfirmedEdit") ?: return false
+        val record = execution.record
+        val jobs = record.gradleJobs
+        val submitted = jobs.indexOfFirst { it.jobId == job && it.project == record.target }
+        if (submitted !in 0..jobs.indexOfFirst { it.jobId == boundary }) return false
+        return try {
+            gradleState(job) in setOf("succeeded", "failed")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun submittedJob(id: String, output: String): String? {
+        val response = try {
+            Json.parseToJsonElement(output) as? JsonObject
+        } catch (_: IllegalArgumentException) {
+            null
+        } ?: return null
+        if (response.approvalString("state") != "submitted") return null
+        val job = response.approvalString("job_id") ?: return null
+        val record = execution.record
+        val submitted = record.gradleJobs.indexOfFirst {
+            it.jobId == job && it.project == record.target && it.changeId == record.changeId
+        }
+        if (submitted < 0) return null
+        val previous = state.fact("before:$id") ?: return job
+        return job.takeIf { record.gradleJobs.indexOfFirst { it.jobId == previous } in 0 until submitted }
+    }
+
+    suspend fun before(name: String, args: JsonObject, stamp: String, replacement: String?) {
+        boundary()
+        development.before(name, args)
+        execution.beforeTool(name)
+        if (name in recoveryReadTools || name in localInteractionTools || name in studioOrchestrationTools) return
+        val id = actionId(name, args)
+        if (id in state.pending || name in irreversible && id in state.executed &&
+            !(name == "gradle_start_job" && canResubmitGradle(id)))
+            throw TaskHold(RunPhase.REVIEW, "已拦截重复操作 · $name，请核对已有回执")
+        val path = args.approvalString("path")
+        val content = if (name == "write_file") args.approvalString("content") else replacement
+        val evidence = if (path != null && content != null) "$name ${studioDigest(content)} $path" else name
+        execution.checkpoint {
+            val next = when {
+                name == "gradle_start_job" -> it.withFacts("before:$id" to execution.record.gradleJobs.lastOrNull()?.jobId)
+                content != null -> it.withFacts("before:$id" to stamp)
+                else -> it
+            }
+            next.copy(pending = next.pending + (id to evidence), step = "正在执行 $name")
+        }
+    }
+
+    fun after(name: String, args: JsonObject, result: JsonObject) {
+        val id = actionId(name, args)
+        val success = result["success"] == JsonPrimitive(true)
+        val item = (result["contentItems"] as? JsonArray)?.firstOrNull() as? JsonObject
+        val output = item?.approvalString("text").orEmpty()
+        execution.toolResult(name, args, result)
+        if (id in state.pending) execution.checkpoint {
+            val status = if (success) "已执行" else "未通过"
+            val receipt = "$name · $status"
+            val next = if (name == "gradle_start_job") {
+                it.withFacts("gradleLaunch:$id" to if (success) submittedJob(id, output) else null)
+            } else it
+            next.withFacts("before:$id" to null).copy(pending = it.pending - id, executed = if (name in irreversible &&
+                (success || name != "verify_project_ui"))
+                it.executed + (id to receipt) else it.executed).note(receipt)
+        }
+        development.result(name, success, safe(output))
+        boundary()
     }
 
     private val irreversible = setOf("write_file", "replace_in_file", "patch_source", "apply_project_patch",

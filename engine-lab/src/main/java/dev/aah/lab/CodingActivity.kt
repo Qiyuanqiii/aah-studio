@@ -838,14 +838,13 @@ open class CodingActivity : ComponentActivity() {
                 check(externalProject.uri == projectUri) { "所选工程已变更" }
                 withContext(Dispatchers.IO) {
                     runInterruptible { AndroidProjectTree(applicationContext, projectUri).checkAccess() }
-                    val (apk, diagnostics) = gradleWorker.readResult(result, ::line)
+                    val (apk, diagnostics, testReport) = gradleWorker.readResult(result, ::line)
                     unpublishedApk = apk
                     val identity = inspectProjectArtifact(applicationContext, apk)
                     val input = if (archive.isFile) SourceInput.read(archive, listOf(
                         ModelVault(applicationContext).load()?.key.orEmpty(), StudioExtensionVault(applicationContext).load().mcpToken)) else null
                     check(externalProject.uri == projectUri) { "所选工程已变更" }
-                    queue.library.saveApk(externalProject, null, input, apk, identity,
-                        diagnostics.lineSequence().firstOrNull { it.startsWith("JUnit · ") })
+                    queue.library.saveApk(externalProject, null, input, apk, identity, testReport)
                     if (diagnostics.isNotBlank()) line(diagnostics)
                 }
                 check(externalProject.uri == projectUri) { "所选工程已变更" }
