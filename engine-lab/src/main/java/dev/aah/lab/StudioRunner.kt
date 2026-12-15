@@ -100,13 +100,16 @@ internal class StudioRunner(
         val uri = requireNotNull(externalProject.uri)
         val changes = changeJournal.edit(ProjectChangeJournal.projectKey(uri), task.changeId, task.task)
         return AndroidProjectTools(this, AndroidProjectTree(this, uri, changes), ::line,
-            protectFileClearing = protectFileClearing, onArtifact = ::artifact).also { tools ->
-            compiler = tools
-            tools.captureInput = ::capture
-            if (packageManager.checkSignatures(packageName, "dev.aah.gradleworker") == android.content.pm.PackageManager.SIGNATURE_MATCH)
-                tools.gradleBuild = { tree ->
-                    withContext(Dispatchers.Main.immediate) { queue.foreground() }.gradleWorker.build(tree, externalProject.name, ::line, ::capture)
-                }
+            protectFileClearing = protectFileClearing, onArtifact = ::artifact).also(::attachCompiler)
+    }
+
+    private fun attachCompiler(tools: AndroidProjectTools) {
+        compiler = tools
+        tools.captureInput = ::capture
+        // Route by the project's current Wrapper, never by whether a worker happens to be installed.
+        tools.gradleBuild = { tree ->
+            withContext(Dispatchers.Main.immediate) { queue.foreground() }.gradleWorker
+                .build(tree, externalProject.name, ::line, ::capture)
         }
     }
 
@@ -129,7 +132,7 @@ internal class StudioRunner(
                 created
             },
             protectFileClearing = protectFileClearing, onArtifact = ::artifact,
-        ).also { compiler = it; it.captureInput = ::capture }
+        ).also(::attachCompiler)
     }
 
     suspend fun runTask(): Pair<String, String> {
@@ -139,15 +142,26 @@ internal class StudioRunner(
         val mode = if (state.child.isNotBlank()) TaskMode.PROJECT else record.scope.mode
         val scope = state.project
         val workspaceUri = externalProject.workspaceUri
-        if (mode.androidProject) {
+        val projectTree = if (mode.androidProject) {
             val tree = AndroidProjectTree(this, Uri.parse(requireNotNull(record.target)))
-            if (mode == TaskMode.NEW_PROJECT) tree.checkWorkspaceAccess() else tree.checkAccess()
-        }
+            if (mode == TaskMode.NEW_PROJECT) {
+                tree.checkWorkspaceAccess()
+                null
+            } else tree.also { it.checkAccess() }
+        } else null
         val archived = state.fact("version")
         val digest = state.fact("apk")
         if (archived != null && digest != null && state.attempt > 1) {
             externalProject.recoverArtifact(library, archived, digest)
             if (state.kind == RunKind.BUILD) return "已核验本次归档 APK" to "已构建 APK"
+        }
+        // Before loading model settings, collecting approvals or paying for a summary.
+        val buildCheck = projectTree?.let {
+            runInterruptible { it.buildPreflight(record.dependencyTasks()) { gradleWorker } }
+        }
+        if (buildCheck != null) record.checkBuildPrerequisites(buildCheck) { note ->
+            development.facts("preflight" to note)
+            line(note)
         }
         if (state.kind == RunKind.BUILD) {
             val summary = projectTools().buildApk()
@@ -192,14 +206,10 @@ internal class StudioRunner(
                 TaskMode.CODE -> CodingWorkspace(this@StudioRunner, directory, protectFileClearing = protectWrites, report = ::line)
                 else -> error("工作区类型不可用")
             }
-            val projectTree = if (mode == TaskMode.PROJECT) {
-                AndroidProjectTree(this@StudioRunner, Uri.parse(requireNotNull(record.target)))
-            } else null
             val available = filesDir.usableSpace
-            val wrapper = projectTree?.hasGradleWrapper() == true
+            val wrapper = buildCheck != null && buildCheck != ProjectBuildPreflight.builtIn
             val route = when {
-                wrapper && !gradleWorker.installed() -> "缺少同签名 Gradle 构建器"
-                wrapper -> "Gradle Worker"
+                wrapper -> "Gradle Worker · " + requireNotNull(buildCheck).title
                 projectTree?.hasAppModule() == true -> "内置 Kotlin / Java / Compose"
                 mode.androidProject -> "可创建工程或交付文件"
                 else -> "Kotlin / Java"
@@ -214,7 +224,7 @@ internal class StudioRunner(
                     redactTaskText(page.content) + if (page.next == null) "" else "\n[AGENTS.md excerpt]"
                 }
             }
-            val gradleTools = if (projectTree != null && gradleWorker.supportsJobs() && runInterruptible { projectTree.hasGradleWrapper() }) {
+            val gradleTools = if (projectTree != null && wrapper && gradleWorker.supportsJobs()) {
                 ProjectGradleTools(baseTools as AndroidProjectTools, projectTree, scope, execution, gradleWorker, ::line)
             } else null
             val tools = gradleTools ?: baseTools
@@ -233,9 +243,14 @@ internal class StudioRunner(
             val deviceNames = deviceTools.map(AgentExtensionTool::name).toSet()
             val authorize: suspend (String, JsonObject) -> Unit = { name, args ->
                 boundary()
-                if (name == "build_apk") {
-                    if (wrapper && !gradleWorker.installed()) throw TaskHold(RunPhase.REVIEW, "请安装同签名 Gradle 构建器")
-                    if (filesDir.usableSpace < 32 * 1048576L) throw TaskHold(RunPhase.REVIEW, "剩余空间不足 32 MiB，请释放空间")
+                if (name == "build_apk" || name == "gradle_start_job") {
+                    // The user or a prior authorized edit may have changed the build route.
+                    val selected = if (name == "gradle_start_job") {
+                        (args["tasks"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content }
+                    } else null
+                    projectTree?.let { runInterruptible { it.buildPreflight(selected) { gradleWorker } }.requireBuild() }
+                    if (name == "build_apk" && filesDir.usableSpace < 32 * 1048576L)
+                        throw TaskHold(RunPhase.REVIEW, "剩余空间不足 32 MiB，请释放空间")
                 }
                 deviceScreen.returnForNextTool()
                 if (name in deviceNames && name !in setOf("device_status", "read_current_screen", "click_screen") ||
