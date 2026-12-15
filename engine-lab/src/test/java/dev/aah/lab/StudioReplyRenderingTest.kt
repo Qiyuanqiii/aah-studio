@@ -23,6 +23,19 @@ class StudioReplyRenderingTest {
         assertEquals(listOf(ReplyBlock("", true)), replyBlocks("```\r\n\r\n```"))
     }
 
+    @Test fun shorterFencesStayLiteralInsideLongerCodeBlock() {
+        val content = "```kt\n**literal**\n```"
+        assertEquals(listOf(ReplyBlock(content, true)), replyBlocks("````md\n$content\n````"))
+    }
+
+    @Test fun equalOrLongerFencesCloseOnlyWithWhitespaceAfterBackticks() {
+        val content = "  ``` \tmore text\n````kotlin"
+        for (closingFence in listOf("```", "````")) {
+            assertEquals(listOf(ReplyBlock(content, true), ReplyBlock("after", false)),
+                replyBlocks("```text\n$content\n\t$closingFence \t\u3000\nafter"))
+        }
+    }
+
     @Test fun bulletRewritesKeepInlineStyleRangesAndUnicodeOffsets() {
         val source = "\t* **你好👋** `id🙂` (src/main/Foo.kt)\n - src/test/Fixture.java\n**尾声**"
         val styled = replyStyles(replyBlocks(source).single().content, literal)
