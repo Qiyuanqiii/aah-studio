@@ -23,7 +23,10 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 
 private const val MAX_SCRIPT_BYTES = 8 * 1024
-private const val MAX_INPUT_BYTES = 48 * 1024
+internal const val PROJECT_SCRIPT_INPUT_BYTES = 48 * 1024
+internal const val PROJECT_SCRIPT_INPUT_TOO_LARGE =
+    "脚本输入文件超过 48 KiB，未运行脚本。缩短命令无效。请改用 search_project 定位标记、" +
+        "read_project_lines 按 first_line 和 first_column 读取所需片段，不必通读或重写。"
 internal const val MAX_SHELL_OUTPUT_CHARS = 4096
 private const val TIMEOUT_MS = 8_000L
 private val projectSandboxLock = Mutex()
@@ -33,12 +36,17 @@ private var abandonedConnection: CompletableDeferred<Unit>? = null
 suspend fun runProjectScript(context: Context, script: String, input: String): String {
     require(script.isNotBlank() && script.length <= MAX_SCRIPT_BYTES &&
         script.toByteArray(Charsets.UTF_8).size <= MAX_SCRIPT_BYTES) { "脚本须为 1 至 8192 字节的 UTF-8 文本" }
-    require(input.length <= MAX_INPUT_BYTES && input.toByteArray(Charsets.UTF_8).size <= MAX_INPUT_BYTES) {
-        "脚本输入不能超过 48 KiB"
-    }
+    requireProjectScriptInput(input)
     return withTimeoutOrNull(TIMEOUT_MS) {
         withContext(Dispatchers.IO) { evaluateProjectScript(context.applicationContext, script, input) }
     } ?: shellResult(124, error = "脚本执行超时。")
+}
+
+// Never evaluate a script on a prefix: even a successful check could miss the end of the file.
+internal fun requireProjectScriptInput(input: String) {
+    require(input.length <= PROJECT_SCRIPT_INPUT_BYTES && input.toByteArray(Charsets.UTF_8).size <= PROJECT_SCRIPT_INPUT_BYTES) {
+        PROJECT_SCRIPT_INPUT_TOO_LARGE
+    }
 }
 
 @SuppressLint("RequiresFeature") // Check process, promises, heap, and streaming IPC before using them.
