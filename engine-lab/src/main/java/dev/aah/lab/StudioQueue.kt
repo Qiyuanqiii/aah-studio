@@ -108,7 +108,20 @@ internal class StudioQueue private constructor(val app: Context) {
     }
 
     @Synchronized
+    fun takeFirstRunBuild(): Boolean =
+        active.value == null && next() == null && StudioFirstRunBuildSlot.acquire()
+
+    @Synchronized
+    fun finishFirstRunBuild() {
+        StudioFirstRunBuildSlot.release()
+        scope.launch {
+            if (screen.get()?.lifecycle?.currentState == Lifecycle.State.RESUMED) start()
+        }
+    }
+
+    @Synchronized
     fun submit(item: StudioTaskRecord, attachments: StudioTurnAttachments = StudioTurnAttachments()): StudioTaskRecord {
+        check(!StudioFirstRunBuildSlot.occupied) { app.getString(R.string.studio_first_run_submission_busy) }
         attachments.projectAttachment?.let { file ->
             require(item.run?.kind == RunKind.MODEL) { "工程附件仅用于当前模型任务" }
             file.checkSubmission(item.scope, project.uri?.toString(), files.values.mapNotNull { it.projectAttachment })
@@ -122,8 +135,9 @@ internal class StudioQueue private constructor(val app: Context) {
 
     fun next() = jobs.values.filter { it.record.phase == RunPhase.QUEUED }.minByOrNull { it.record.run!!.queued }
 
+    @Synchronized
     fun start() {
-        if (next() == null || active.value != null) return
+        if (StudioFirstRunBuildSlot.occupied || next() == null || active.value != null) return
         try {
             foreground()
             app.startForegroundService(Intent(app, StudioTaskService::class.java))
@@ -171,7 +185,12 @@ internal class StudioQueue private constructor(val app: Context) {
         return result
     }
 
+    @Synchronized
     fun resume(id: String, strict: Boolean, extra: Boolean) {
+        if (StudioFirstRunBuildSlot.occupied) {
+            error.value = app.getString(R.string.studio_first_run_submission_busy)
+            return
+        }
         val task = jobs[id] ?: return
         if (task.record.phase.group != 1 || task == active.value) return
         task.checkpoint { run ->
@@ -215,14 +234,22 @@ internal class StudioQueue private constructor(val app: Context) {
         }
     }
 
+    @Synchronized
+    private fun claimNext(): StudioTaskExecution? {
+        while (!StudioFirstRunBuildSlot.occupied && active.value == null) {
+            val task = next() ?: return null
+            if (task.claim()) {
+                active.value = task
+                return task
+            }
+            if (jobs.remove(task.record.changeId, task)) files.remove(task.record.changeId)?.projectAttachment?.release()
+        }
+        return null
+    }
+
     suspend fun drain(show: (StudioTaskRecord) -> Unit) {
         while (true) {
-            val task = next() ?: return
-            if (!task.claim()) {
-                if (jobs.remove(task.record.changeId, task)) files.remove(task.record.changeId)?.projectAttachment?.release()
-                continue
-            }
-            active.value = task
+            val task = claimNext() ?: return
             val record = task.record
             val run = requireNotNull(record.run)
             show(record)

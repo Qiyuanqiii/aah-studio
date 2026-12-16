@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="studio_first_run_title">Offline counter sample</string>
+  <string name="studio_first_run_subtitle">Build and try your first app without a model or API key</string>
+  <string name="studio_first_run_intro">Choose a local folder. The grant is temporary and does not replace your default workspace. AAH creates a separate, editable counter project, runs its JUnit tests, and builds an APK. It does not go online, overwrite your project, or install anything automatically.</string>
+  <string name="studio_first_run_choose">Choose a local folder and build</string>
+  <string name="studio_first_run_choosing">Waiting for the Android file picker</string>
+  <string name="studio_first_run_starting">Checking workspace access</string>
+  <string name="studio_first_run_creating">Creating a separate sample project</string>
+  <string name="studio_first_run_building">Building on this device and running JUnit. The first build may take a few minutes.</string>
+  <string name="studio_first_run_verifying">Verifying and archiving the APK and test report</string>
+  <string name="studio_first_run_stopping">Stopping this build</string>
+  <string name="studio_first_run_stop">Stop build</string>
+  <string name="studio_first_run_stopped">Build stopped. Files already created remain in the workspace; any completed version is in Works.</string>
+  <string name="studio_first_run_failed">The sample did not finish building. Nothing was installed automatically.</string>
+  <string name="studio_first_run_ready">Both JUnit tests passed and the APK was verified.</string>
+  <string name="studio_first_run_installed">Android installed and verified this APK.</string>
+  <string name="studio_first_run_try">After installing and opening the sample, tap “加 1” twice to see the count change from 0 to 1 to 2.</string>
+  <string name="studio_first_run_install">Install sample APK</string>
+  <string name="studio_first_run_launch">Open counter</string>
+  <string name="studio_first_run_open_project">Reauthorize and open sample project</string>
+  <string name="studio_first_run_package">Package</string>
+  <string name="studio_first_run_certificate">Signing certificate SHA-256</string>
+  <string name="studio_first_run_archived">The source, JUnit report, and APK are saved in Works.</string>
+  <string name="studio_first_run_picker_error">Could not open the Android file picker.</string>
+  <string name="studio_first_run_local_only">Choose a folder on this device. The offline sample cannot use cloud storage.</string>
+  <string name="studio_first_run_wait">Finish the current task or authorization before continuing.</string>
+  <string name="studio_first_run_action_error">Could not complete this step. Try again or check this build in Works.</string>
+  <string name="studio_first_run_submission_busy">Wait for the offline sample build to finish before starting another task.</string>
+</resources>

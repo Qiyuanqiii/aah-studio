@@ -12,6 +12,8 @@ import java.io.StringWriter
 import java.nio.file.Files
 import org.eclipse.jdt.core.compiler.batch.BatchCompiler
 
+data class BundledCounterCompilation(val dex: List<File>, val tests: DeviceCompiler.Result)
+
 class DeviceCompiler(context: Context) {
     private val appContext = context.applicationContext
 
@@ -119,6 +121,50 @@ class DeviceCompiler(context: Context) {
         return ComposeCompilation(projectDex, tests, runtimeEntries)
     }
 
+    /**
+     * The built-in first-run counter is a fixed Android platform Activity plus one pure Kotlin
+     * source and two Java JUnit assertions. The caller must verify the exact packaged template.
+     */
+    fun compileBundledCounter(
+        appDirectory: File,
+        workDirectory: File,
+        androidJar: File,
+        generatedSources: List<File>,
+        minSdk: Int,
+    ): BundledCounterCompilation {
+        val appRoot = workspaceRoot(appDirectory)
+        val work = workspaceRoot(workDirectory)
+        require(minSdk == 30 && androidJar.canonicalFile.parentFile == work && androidJar.isFile)
+        require(generatedSources.size == 1 && generatedSources.all {
+            it.name == "R.java" && it.isFile && it.canonicalFile.toPath().startsWith(work.toPath())
+        }) { "Bundled counter needs its generated Android R.java." }
+        val build = Files.createTempDirectory(work.toPath(), "counter-classes-").toFile()
+        val main = composeSources(appRoot, "main")
+        val tests = composeSources(appRoot, "test")
+        require(main.kotlin.map(File::getName) == listOf("Counter.kt") &&
+            main.java.map(File::getName) == listOf("MainActivity.java") &&
+            tests.kotlin.isEmpty() && tests.java.map(File::getName) == listOf("CounterTest.java")) {
+            "Unexpected sources in the bundled counter."
+        }
+        val javaApi = copyAsset(build, "java-api.jar")
+        val toolchain = KotlinToolchain(appContext)
+        val stdlib = toolchain.standardLibrary()
+        // K2 sees only the tiny, pure counter; the Android Activity and generated R are
+        // compiled by the existing ECJ path once Kotlin has produced the counter class.
+        val kotlin = compileSourceFiles(SourceFiles(emptyList(), main.kotlin), File(build, "main-kotlin"),
+            javaApi, listOf(stdlib), toolchain)
+        val java = compileSourceFiles(SourceFiles(main.java + generatedSources, emptyList()), File(build, "main-java"),
+            androidJar, kotlin + stdlib, null)
+        val mainClasses = kotlin + java
+        val dex = dexCompose(classFiles(mainClasses).map { it.file }.toList() + stdlib,
+            emptyList(), androidJar, minSdk, File(build, "app-dex"))
+        val junit = listOf(copyAsset(build, "junit-api.jar"), copyAsset(build, "hamcrest-api.jar"))
+        val testClasspath = mainClasses + stdlib + junit
+        val testClasses = compileSourceFiles(tests, File(build, "test-java"), javaApi, testClasspath, null)
+        val result = runAndroidTests(testClasses, build, androidJar, testClasspath, dex, minSdk)
+        return BundledCounterCompilation(dex, result)
+    }
+
     private fun orderJavaLibraries(dependencies: ComposeBuildDependencies): List<JavaLibraryModule> {
         val modules = dependencies.javaLibraries.associateBy(JavaLibraryModule::name)
         require(modules.size == dependencies.javaLibraries.size) { "Java 库模块重复声明" }
@@ -208,6 +254,13 @@ class DeviceCompiler(context: Context) {
             sources, File(build, "test-classes"), sdk.androidJar, classpath + mainClasses + junit,
             toolchain, compose = true, friendPaths = mainClasses,
         )
+        return runAndroidTests(classes, build, sdk.androidJar, dexClasspath + mainClasses + junit,
+            projectDex + sdk.dependencyDex, minSdk)
+    }
+
+    private fun runAndroidTests(
+        classes: List<File>, build: File, androidJar: File, dexClasspath: List<File>, runtimeDex: List<File>, minSdk: Int,
+    ): Result {
         val compiledTests = classFiles(classes).toList()
         val names = compiledTests.filter { it.name.endsWith("Test") && '$' !in it.file.name }.map { it.name }.sorted()
         if (names.isEmpty()) return Result(
@@ -217,13 +270,13 @@ class DeviceCompiler(context: Context) {
             it.length <= TestIpc.MAX_CLASS_NAME && TestIpc.className.matches(it)
         }) { "Use at most ${TestIpc.MAX_CLASSES} valid JUnit test class names." }
         val dex = dexCompose(
-            compiledTests.map { it.file }, dexClasspath + mainClasses + junit, sdk.androidJar, minSdk, File(build, "test-dex"),
+            compiledTests.map { it.file }, dexClasspath, androidJar, minSdk, File(build, "test-dex"),
         ).single()
         require(dex.length() in 1..TestIpc.MAX_DEX_BYTES.toLong()) {
             "The compiled tests exceed the isolated runner's ${TestIpc.MAX_DEX_BYTES / 1024} KiB DEX limit."
         }
         checkInterrupted()
-        return IsolatedTestClient(appContext).run(dex.readBytes(), names, projectDex + sdk.dependencyDex)
+        return IsolatedTestClient(appContext).run(dex.readBytes(), names, runtimeDex)
     }
 
     private fun dexCompose(program: List<File>, classpath: List<File>, androidJar: File, minSdk: Int, output: File): List<File> {

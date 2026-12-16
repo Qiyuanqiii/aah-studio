@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="studio_first_run_title">离线计数器样例</string>
+  <string name="studio_first_run_subtitle">无须模型或 API Key，构建并试用你的第一个应用</string>
+  <string name="studio_first_run_intro">选择手机上的本地目录。AAH 仅为本次构建取得临时授权，不修改默认工作区，会新建一个可编辑的计数器工程、运行真实 JUnit 并构建 APK。全程不联网，不覆盖当前工程，也不会自动安装。</string>
+  <string name="studio_first_run_choose">选择本地目录并构建</string>
+  <string name="studio_first_run_choosing">等待 Android 文件选择器</string>
+  <string name="studio_first_run_starting">正在核对工作区授权</string>
+  <string name="studio_first_run_creating">正在创建独立样例工程</string>
+  <string name="studio_first_run_building">正在本机构建并运行 JUnit。首次可能需要几分钟。</string>
+  <string name="studio_first_run_verifying">正在核验并归档 APK 与测试回执</string>
+  <string name="studio_first_run_stopping">正在停止本次构建</string>
+  <string name="studio_first_run_stop">停止构建</string>
+  <string name="studio_first_run_stopped">已停止本次构建。已创建的文件仍在工作区，已完成的版本可在作品库查看。</string>
+  <string name="studio_first_run_failed">样例未构建完成，没有自动安装应用。</string>
+  <string name="studio_first_run_ready">两个 JUnit 测试已通过，APK 已核验。</string>
+  <string name="studio_first_run_installed">Android 已安装并核验本次 APK。</string>
+  <string name="studio_first_run_try">安装并打开样例后，点两次「加 1」，观察计数 0 → 1 → 2。</string>
+  <string name="studio_first_run_install">安装样例 APK</string>
+  <string name="studio_first_run_launch">打开计数器</string>
+  <string name="studio_first_run_open_project">重新授权并打开样例工程</string>
+  <string name="studio_first_run_package">包名</string>
+  <string name="studio_first_run_certificate">签名证书 SHA-256</string>
+  <string name="studio_first_run_archived">本次源码、JUnit 回执与 APK 已保存在作品库。</string>
+  <string name="studio_first_run_picker_error">系统文件选择器无法打开。</string>
+  <string name="studio_first_run_local_only">请选择手机上的本地目录。离线样例不使用云盘。</string>
+  <string name="studio_first_run_wait">请先完成当前任务或授权操作。</string>
+  <string name="studio_first_run_action_error">没能完成这一步。请重试，或在作品库核对本次构建。</string>
+  <string name="studio_first_run_submission_busy">请等离线样例构建结束，再提交新任务。</string>
+</resources>

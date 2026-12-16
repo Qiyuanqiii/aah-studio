@@ -27,14 +27,20 @@ import kotlinx.coroutines.runInterruptible
 @Composable
 internal fun DeskFiles(project: ProjectSession, enabled: Boolean, select: () -> Unit,
                       open: (String?) -> Unit, forget: () -> Unit,
-                      createProject: () -> Unit, onReview: () -> Unit, importSkill: () -> Unit, refreshKey: Int = 0) {
+                      createProject: () -> Unit, onReview: () -> Unit, importSkill: () -> Unit, refreshKey: Int = 0,
+                      offlineSample: @Composable () -> Unit = {}) {
     val uri = project.uri
     if (uri == null) {
-        DeskOpenProject(enabled, select, createProject)
+        DeskOpenProject(enabled, select, createProject, offlineSample)
         return
     }
-    key(uri) {
-        DeskProjectDirectory(uri, enabled, select, open, forget, createProject, onReview, importSkill, refreshKey)
+    Column(Modifier.fillMaxSize()) {
+        offlineSample()
+        Box(Modifier.weight(1f)) {
+            key(uri) {
+                DeskProjectDirectory(uri, enabled, select, open, forget, createProject, onReview, importSkill, refreshKey)
+            }
+        }
     }
 }
 
@@ -184,10 +190,15 @@ private fun DeskProjectDirectory(
 }
 
 @Composable
-private fun DeskOpenProject(enabled: Boolean, select: () -> Unit, create: () -> Unit) {
+private fun DeskOpenProject(
+    enabled: Boolean, select: () -> Unit, create: () -> Unit, offlineSample: @Composable () -> Unit = {},
+) {
     Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
         contentAlignment = Alignment.TopCenter) {
-        ProjectEntryActions(enabled, select, create)
+        Column(Modifier.widthIn(max = 476.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            offlineSample()
+            ProjectEntryActions(enabled, select, create)
+        }
     }
 }
 

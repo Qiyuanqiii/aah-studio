@@ -7,6 +7,7 @@ import android.util.Log
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.provider.DocumentsContract
 import android.provider.Settings as AndroidSettings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -34,6 +35,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.lifecycleScope
 import java.io.File
 import kotlinx.coroutines.*
+import kotlinx.serialization.json.JsonPrimitive
 
 open class CodingActivity : ComponentActivity() {
     private companion object {
@@ -41,6 +43,7 @@ open class CodingActivity : ComponentActivity() {
         const val PENDING_GRADLE_BUILD = "pending-gradle-build"
     }
     private val saf by viewModels<StudioSafModel>()
+    private val firstRun by viewModels<StudioFirstRunModel>()
     private val queue by lazy { StudioQueue.get(this) }
     private var center by mutableStateOf<String?>(null)
     private val notifyPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -328,6 +331,50 @@ open class CodingActivity : ComponentActivity() {
                 }
                 val createWorkspace = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
                     selectDirectory(uri, workspace = true, create = true)
+                }
+                val firstRunWorkspace = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+                    firstRun.onWorkspaceChosen(applicationContext, queue, uri)
+                }
+                fun firstRunWorkspaceAvailable() = controlsEnabled && queue.active.value == null &&
+                    queue.next() == null && !StudioFirstRunBuildSlot.occupied && pendingApproval == null && interactions.pending.value == null
+                fun pickFirstRunWorkspace() {
+                    if (!firstRunWorkspaceAvailable() || !approvalActivityResumed() || !firstRun.beginPicker()) return
+                    try { firstRunWorkspace.launch(project.workspaceUri?.takeIf {
+                        it.authority == "com.android.externalstorage.documents"
+                    }) } catch (_: ActivityNotFoundException) { firstRun.pickerUnavailable() }
+                }
+                val openFirstRunProject = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { authorized ->
+                    if (!firstRun.action) return@rememberLauncherForActivityResult
+                    val sample = firstRun.result
+                    val child = sample?.projectUri
+                    if (authorized == null) {
+                        firstRun.endAction()
+                        return@rememberLauncherForActivityResult
+                    }
+                    if (child == null || !firstRunProjectMatches(authorized, child)) {
+                        firstRun.actionFailed()
+                        firstRun.endAction()
+                        return@rememberLauncherForActivityResult
+                    }
+                    scope.launch {
+                        var opened = false
+                        try {
+                            check(firstRunWorkspaceAvailable())
+                            if (project.uri != authorized) project.select(authorized)
+                            mode = TaskMode.PROJECT
+                            deskTab = DeskTab.FILES
+                            notice = ""
+                            opened = true
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { firstRun.actionFailed() }
+                        finally {
+                            firstRun.endAction()
+                            if (opened) firstRun.close()
+                        }
+                    }
+                }
+                val firstRunEntry: @Composable () -> Unit = {
+                    StudioFirstRunEntry(controlsEnabled, firstRun::show)
                 }
                 fun installArtifact() {
                     val artifact = project.apk ?: return
@@ -751,7 +798,8 @@ open class CodingActivity : ComponentActivity() {
                                 DeskTab.SESSION -> session()
                                 DeskTab.FILES -> DeskFiles(project, controlsEnabled, select = { chooseTree.launch(project.uri) },
                                     open = ::openProjectFile, forget = { forgetWorkspace = false },
-                                    createProject = ::beginProject, onReview = review, importSkill = importSkill, refreshKey = fileRevision)
+                                    createProject = ::beginProject, onReview = review, importSkill = importSkill,
+                                    refreshKey = fileRevision, offlineSample = firstRunEntry)
                                 DeskTab.BUILD -> DeskBuild(project, controlsEnabled, buildScreenshot,
                                     select = { chooseTree.launch(project.uri) }, build = ::localBuild,
                                     buildSigned = ::buildManuallySigned, install = ::install, export = ::export, verify = ::prepareUiCheck,
@@ -779,7 +827,7 @@ open class CodingActivity : ComponentActivity() {
                                     chooseWorkspace = { chooseWorkspace.launch(project.workspaceUri) },
                                     forget = { forgetWorkspace = it }, editor = { openProjectFile(null) },
                                     build = ::localBuild, buildSigned = ::buildManuallySigned, onArtifact = ::openArtifactActions,
-                                    privateWorkspace = { showMode(TaskMode.CODE) })
+                                    privateWorkspace = { showMode(TaskMode.CODE) }, offlineSample = firstRunEntry)
                             } else session()
                         }
                     }
@@ -787,6 +835,57 @@ open class CodingActivity : ComponentActivity() {
                         val inChat = deskTab == DeskTab.SESSION
                         SnackbarHost(snackbar, Modifier.padding(bottom = if (panel == null && inChat) 112.dp else 8.dp))
                     }
+                }
+                if (firstRun.visible) {
+                    StudioFirstRunDialog(firstRun, canChoose = controlsEnabled && activeTask == null &&
+                        records.none { it.phase == RunPhase.QUEUED } && pendingApproval == null && agentPrompt == null,
+                        onChoose = ::pickFirstRunWorkspace,
+                        onOpenProject = open@{
+                            val child = firstRun.result?.projectUri ?: return@open
+                            if (!firstRunWorkspaceAvailable() || !firstRun.beginAction()) return@open
+                            try {
+                                // This is a new grant for exactly the sample directory, not the shared workspace.
+                                openFirstRunProject.launch(DocumentsContract.buildDocumentUri(
+                                    requireNotNull(child.authority), DocumentsContract.getDocumentId(child)))
+                            } catch (_: ActivityNotFoundException) {
+                                firstRun.actionFailed()
+                                firstRun.endAction()
+                            }
+                        },
+                        onInstall = install@{
+                            val sample = firstRun.result?.takeIf(FirstRunSampleResult::verifiedSample) ?: return@install
+                            val identity = checkNotNull(sample.identity)
+                            if (!approvalActivityResumed() || pendingApproval != null || !firstRun.beginAction()) return@install
+                            scope.launch {
+                                try {
+                                    val archived = firstRunArchivedApk(queue.library, sample)
+                                    val receipt = installation.installArchived(archived, identity.sha256, identity.signer)
+                                    check(receipt["status"] == JsonPrimitive("installed") &&
+                                        receipt["package"] == JsonPrimitive(identity.applicationId) &&
+                                        receipt["sha256"] == JsonPrimitive(identity.sha256))
+                                    firstRun.installed(true)
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { firstRun.actionFailed() }
+                                finally { firstRun.endAction() }
+                            }
+                        },
+                        onLaunch = launch@{
+                            val identity = firstRun.result?.takeIf(FirstRunSampleResult::verifiedSample)?.identity ?: return@launch
+                            if (!firstRun.installed || !approvalActivityResumed() || !firstRun.beginAction()) return@launch
+                            scope.launch {
+                                try {
+                                    // A newer or different APK must never stand in for the verified sample.
+                                    check(installedProjectUid(applicationContext, identity) != null)
+                                    check(approvalActivityResumed())
+                                    startActivity(checkNotNull(packageManager.getLaunchIntentForPackage(identity.applicationId)))
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) {
+                                    firstRun.installed(false)
+                                    firstRun.actionFailed()
+                                } finally { firstRun.endAction() }
+                            }
+                        },
+                    )
                 }
                 if (showArtifactActions) project.apk?.let { artifact ->
                     StudioArtifactSheet(artifact, controlsEnabled, buildScreenshot, ::install, ::export,
@@ -1040,6 +1139,7 @@ open class CodingActivity : ComponentActivity() {
                 limits.getInt("minutes", 30), limits.getInt("repairs", 3),
                 engine = if (kind == RunKind.MODEL) defaultEngine else AgentEngineKind.CODEX, releaseBuild = releaseBuild)
             try {
+                check(!StudioFirstRunBuildSlot.occupied) { getString(R.string.studio_first_run_submission_busy) }
                 queue.submit(record.copy(run = run, hasTurnAttachments = !attachments.isEmpty), attachments)
             } catch (failure: Exception) {
                 // register() publishes this fresh turn ID before attempting to start the service.

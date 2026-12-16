@@ -97,8 +97,19 @@ def prepare(args):
                     shutil.copyfileobj(source, destination)
         with package.open("rb") as source:
             fingerprint = hashlib.file_digest(source, "sha256").hexdigest()
+        # Retain the existing full SDK ZIP format/revision. The signed APK also carries a
+        # byte range and SHA-256 so the native counter need not inflate any Compose member.
+        with ZipFile(package) as archive:
+            entries = archive.infolist()
+            index = next(i for i, entry in enumerate(entries) if entry.filename == "android.jar")
+            platform = entries[index]
+            end = entries[index + 1].header_offset if index + 1 < len(entries) else archive.start_dir
+        with (image / "android.jar").open("rb") as source:
+            platform_digest = hashlib.file_digest(source, "sha256").hexdigest()
+        native_platform = f"{fingerprint} {platform.header_offset} {end - platform.header_offset} {platform.file_size} {platform_digest}"
         package.replace(output / "sdk.zip")
         (output / "sdk.sha256").write_text(fingerprint + "\n", encoding="ascii")
+        (output / "counter-platform.txt").write_text(native_platform + "\n", encoding="ascii")
 
 
 if __name__ == "__main__":

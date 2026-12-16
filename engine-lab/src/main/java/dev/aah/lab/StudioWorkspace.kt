@@ -21,6 +21,7 @@ internal fun StudioProjects(
     editor: () -> Unit, build: () -> Unit, onArtifact: () -> Unit,
     privateWorkspace: () -> Unit, onReview: () -> Unit, onGradle: (() -> Unit)?, importSkill: () -> Unit,
     buildSigned: (() -> Unit)? = null,
+    offlineSample: @Composable () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val hasProject = project.uri != null
@@ -31,6 +32,7 @@ internal fun StudioProjects(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (!hasProject) offlineSample()
             if (hasProject) {
                 PhoneProjectCard(
                     title = project.name.ifBlank { "Android 工程" },
@@ -62,6 +64,7 @@ internal fun StudioProjects(
                 ProjectEntryActions(enabled, chooseProject, createProject)
             }
             HorizontalDivider(color = colors.outlineVariant)
+            if (hasProject) offlineSample()
             Column {
                 ToolRow("私有工作区", StudioSymbol.Brackets, privateWorkspace, "Kotlin / Java", enabled)
                 ToolRow(if (hasWorkspace) "更换工作区" else "选择工作区", StudioSymbol.Workspace, chooseWorkspace,

@@ -1,5 +1,8 @@
 package dev.aah.lab
 
+import android.view.WindowInsets as PlatformWindowInsets
+import android.view.WindowManager
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -22,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -45,8 +49,27 @@ internal fun ToolDialogFrame(
     backEnabled: Boolean = true,
     onRequestDismiss: () -> Unit = onDismiss,
     fullScreen: Boolean = false,
+    reserveHostSystemBars: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    // A fullscreen Compose Dialog on API 30 can report consumed or zero insets even when
+    // the host Activity is still visibly behind the system bars. Preserve its physical safe area.
+    val hostBarFloor = if (reserveHostSystemBars) {
+        val activityView = LocalView.current
+        val configuration = LocalConfiguration.current
+        remember(activityView, configuration) {
+            val at = PlatformWindowInsets.Type.systemBars() or PlatformWindowInsets.Type.displayCutout()
+            val decor = activityView.rootWindowInsets?.getInsetsIgnoringVisibility(at)
+            val metrics = activityView.context.getSystemService(WindowManager::class.java)
+                ?.currentWindowMetrics?.windowInsets?.getInsetsIgnoringVisibility(at)
+            WindowInsets(
+                left = maxOf(decor?.left ?: 0, metrics?.left ?: 0),
+                top = maxOf(decor?.top ?: 0, metrics?.top ?: 0),
+                right = maxOf(decor?.right ?: 0, metrics?.right ?: 0),
+                bottom = maxOf(decor?.bottom ?: 0, metrics?.bottom ?: 0),
+            )
+        }
+    } else null
     Dialog(
         onDismissRequest = onRequestDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -61,9 +84,11 @@ internal fun ToolDialogFrame(
             val view = LocalView.current
             val window = (view.parent as? DialogWindowProvider)?.window
             StudioSystemBars(window, floating)
+            val safeArea = if (hostBarFloor == null) Modifier.safeDrawingPadding()
+                else Modifier.windowInsetsPadding(WindowInsets.safeDrawing.union(hostBarFloor))
             Box(
                 Modifier.fillMaxSize().then(if (floating) Modifier else Modifier.background(colors.surface))
-                    .safeDrawingPadding().then(if (floating) Modifier.padding(
+                    .then(safeArea).then(if (floating) Modifier.padding(
                         horizontal = 24.dp, vertical = if (short) 6.dp else 24.dp) else Modifier),
                 contentAlignment = Alignment.Center,
             ) {
