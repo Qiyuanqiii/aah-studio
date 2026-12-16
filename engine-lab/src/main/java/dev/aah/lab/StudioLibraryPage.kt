@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,7 +36,7 @@ import kotlinx.serialization.json.JsonPrimitive
 @Composable
 internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -> Unit,
     onProject: (StudioTaskRecord?) -> Unit, onTask: (String) -> Unit, selectVersion: (String) -> Unit,
-    startWorkEnabled: Boolean, startWork: () -> Unit) {
+    startWorkEnabled: Boolean, startWork: () -> Unit, localeOperations: StudioUiLocaleOperations) {
     val library = queue.library
     val app = LocalContext.current
     val focus = LocalFocusManager.current
@@ -53,13 +54,15 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
     fun perform(action: suspend () -> String?) {
         if (busy) return
         busy = true
+        val release = localeOperations.hold()
         scope.launch {
             val result = try { action() }
             catch (e: CancellationException) { throw e }
+            catch (refused: ProjectInstallRefused) { app.localizedInstallFailure(refused) }
             catch (e: Exception) { e.message ?: "操作失败" }
             finally { busy = false }
             if (!result.isNullOrBlank()) snackbar.showSnackbar(result)
-        }
+        }.invokeOnCompletion { release() }
     }
     LaunchedEffect(revision, records.firstOrNull()?.phase, records.firstOrNull()?.run?.evidence) {
         loadError = ""
@@ -85,7 +88,7 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
         val wide = maxWidth >= 744.dp && entries.isNotEmpty()
         val detail = !wide && version != null
         val current = version ?: filtered.firstOrNull()?.takeIf { wide && selected.isEmpty() }
-        StudioPageFrame(if (detail) "作品详情" else StudioPage.LIBRARY.title, { if (detail) selectVersion("") else close() }, detail = detail, actions = {
+        StudioPageFrame(if (detail) stringResource(R.string.studio_ui_library_detail) else StudioPage.LIBRARY.localizedPageTitle(), { if (detail) selectVersion("") else close() }, detail = detail, actions = {
             if (entries.isNotEmpty()) TextButton(onClick = { focus.clearFocus(); storage = true }, enabled = !busy) {
                 Text(if (detail) "存储" else "存储空间")
             }
@@ -101,9 +104,9 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
                     if (versions != null && entries.isEmpty() && loadError.isEmpty()) {
                         if (selected.isEmpty()) {
                             StudioEmptyState(StudioSymbol.Package, "暂无作品",
-                                if (queue.project.uri == null) "新建工程" else "前往构建", startWork, enabled = startWorkEnabled)
+                                if (queue.project.uri == null) stringResource(R.string.studio_ui_new_project) else stringResource(R.string.studio_ui_library_open_build), startWork, enabled = startWorkEnabled)
                         } else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("未找到原版本", color = colors.onSurfaceVariant)
+                            Text(stringResource(R.string.studio_ui_library_no_old_version), color = colors.onSurfaceVariant)
                         }
                     } else if (entries.isNotEmpty()) {
                         StudioListDetail(wide, 304.dp, current, "work detail", keyOf = { it.project }, list = {
@@ -124,7 +127,7 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
                                         })
                                     }, shape = MaterialTheme.shapes.medium)
                                 if (selected.isNotEmpty() && version == null)
-                                    Text("未找到原版本", Modifier.padding(12.dp), color = colors.error)
+                                    Text(stringResource(R.string.studio_ui_library_no_old_version), Modifier.padding(12.dp), color = colors.error)
                                 if (filtered.isEmpty()) {
                                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                         Text("没有匹配的作品", color = colors.onSurfaceVariant, modifier = Modifier.padding(12.dp))
@@ -147,7 +150,7 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
                                 val task = records.find { it.changeId == entry.change }
                                 VersionPane(entry, history, queue, task, busy, revision,
                                     select = selectVersion, perform = ::perform, refresh = { revision++ },
-                                    onProject = onProject, onTask = onTask)
+                                    onProject = onProject, onTask = onTask, localeOperations = localeOperations)
                             }
                         }
                     }
@@ -255,7 +258,8 @@ private fun StudioVersion.checkSource(input: SourceInput, latest: StudioVersion?
 @Composable
 private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: StudioQueue,
     task: StudioTaskRecord?, busy: Boolean, revision: Int, select: (String) -> Unit,
-    perform: (suspend () -> String?) -> Unit, refresh: () -> Unit, onProject: (StudioTaskRecord?) -> Unit, onTask: (String) -> Unit) {
+    perform: (suspend () -> String?) -> Unit, refresh: () -> Unit, onProject: (StudioTaskRecord?) -> Unit,
+    onTask: (String) -> Unit, localeOperations: StudioUiLocaleOperations) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val project = queue.project
@@ -278,20 +282,27 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
     val grant = target.originalGrant()
     val canRead = context.contentResolver.persistedUriPermissions.any { it.isReadPermission && it.uri == grant }
     var local by remember(v.id, latest?.id, canRead, revision) { mutableStateOf<SourceCheck?>(null) }
+    val regrantPicker = rememberStudioUiLocalePicker(localeOperations)
+    val exportPicker = rememberStudioUiLocalePicker(localeOperations)
     val regrant = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { picked ->
-        if (picked != null) perform {
-            check(picked == grant) { "授权目录与作品原目录不符" }
-            if (target == grant) project.select(grant) else project.selectWorkspace(grant)
-            project.reopen(target, v.name)
-            refresh()
-            "目录已重新授权"
-        }
+        try {
+            if (picked != null) perform {
+                check(picked == grant) { "授权目录与作品原目录不符" }
+                if (target == grant) project.select(grant) else project.selectWorkspace(grant)
+                project.reopen(target, v.name)
+                refresh()
+                context.getString(R.string.studio_ui_grant_restored)
+            }
+        } finally { regrantPicker.finish() }
     }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
         val file = exportPath
-        if (uri != null && file != null) perform {
-            withContext(Dispatchers.IO) { library.export(context, v, file, uri) }
-        }
+        exportPath = null
+        try {
+            if (uri != null && file != null) perform {
+                withContext(Dispatchers.IO) { library.export(context, v, file, uri) }
+            }
+        } finally { exportPicker.finish() }
     }
     val active by queue.active.collectAsState()
     val editable = active?.record?.target != v.project && !busy
@@ -324,7 +335,7 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
         )
         check(receipt["status"] == JsonPrimitive("installed"))
         installed = true
-        "已安装并核验所选版本"
+        context.getString(R.string.studio_ui_install_version_verified)
     }
     fun launch() = perform {
         installed = withContext(Dispatchers.IO) {
@@ -364,7 +375,7 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
             if (versions.size > 1) TextButton(onClick = { view = VersionView.HISTORY }, enabled = !busy) {
-                Text("历史版本")
+                Text(stringResource(R.string.studio_ui_library_version_history))
             }
         }
         path?.let { file ->
@@ -392,20 +403,27 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
                 if (file == apkFile) {
                     if (installed == true) {
                         StudioButton(onClick = ::launch, enabled = !busy) { Text("运行") }
-                        OutlinedButton(onClick = ::install, enabled = !busy) { Text("重新安装") }
+                        OutlinedButton(onClick = ::install, enabled = !busy) { Text(stringResource(R.string.studio_ui_library_archived_install)) }
                     } else {
-                        StudioButton(onClick = ::install, enabled = !busy) { Text("安装") }
+                        StudioButton(onClick = ::install, enabled = !busy) { Text(stringResource(R.string.studio_ui_install)) }
                     }
                 } else StudioButton(onClick = { view = VersionView.PREVIEW }) { Text("预览") }
                 TextButton(onClick = { perform {
-                    exportPath = file
-                    save.launch(file.substringAfterLast('/'))
+                    if (exportPicker.begin()) {
+                        exportPath = file
+                        try { save.launch(file.substringAfterLast('/')) }
+                        catch (failure: Exception) {
+                            exportPath = null
+                            exportPicker.finish()
+                            throw failure
+                        }
+                    }
                     null
-                } }, enabled = !busy) { Text("导出") }
+                } }, enabled = !busy) { Text(stringResource(R.string.studio_ui_export)) }
                 TextButton(onClick = { perform {
                     context.startActivity(withContext(Dispatchers.IO) { library.share(context, v, file) })
                     null
-                } }, enabled = !busy) { Text("分享") }
+                } }, enabled = !busy) { Text(stringResource(R.string.studio_ui_library_share)) }
             }
             if (file.isSvg()) {
                 ArchiveFile(library, v, file, Modifier.fillMaxWidth().height(174.dp))
@@ -418,20 +436,25 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
             onProject(task)
             null
         } }, local?.status, enabled = !busy)
-        else ToolRow("重新授权原工程目录", StudioSymbol.FolderOpen, { perform { regrant.launch(grant); null } },
-            Uri.decode(grant.lastPathSegment.orEmpty()), enabled = !busy)
+        else ToolRow(stringResource(R.string.studio_ui_grant_reauthorize_original), StudioSymbol.FolderOpen, { perform {
+            if (regrantPicker.begin()) {
+                try { regrant.launch(grant) }
+                catch (failure: Exception) { regrantPicker.finish(); throw failure }
+            }
+            null
+        } }, Uri.decode(grant.lastPathSegment.orEmpty()), enabled = !busy)
         if (task != null) ToolRow("查看来源任务", StudioSymbol.History, { onTask(task.changeId) }, enabled = !busy)
         if (apkFile != null || v.evidence.isNotEmpty()) ToolRow("测试与验收", StudioSymbol.Check, { view = VersionView.EVIDENCE },
             if (v.tests.isBlank() && v.evidence.isEmpty()) "未记录测试或验收结果" else null)
         ToolRow("版本信息与校验值", StudioSymbol.Shield, { view = VersionView.INFO })
         if (v.omitted.isNotBlank()) Text("无法完整恢复，${v.omitted}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         if (source.isNotEmpty()) {
-            ToolRow(if (canCompare) "源码与版本对比" else "查看源码", if (canCompare) StudioSymbol.Git else StudioSymbol.Code,
+            ToolRow(if (canCompare) stringResource(R.string.studio_ui_library_source_versions) else stringResource(R.string.studio_ui_library_source), if (canCompare) StudioSymbol.Git else StudioSymbol.Code,
                 { view = VersionView.COMPARE }, "${source.size} 个文件")
             if (v.restorable) {
-                ToolRow("从此版本创建副本", StudioSymbol.Plus, { view = VersionView.COPY }, local?.copyReason, enabled = !busy)
+                ToolRow(stringResource(R.string.studio_ui_library_copy_version), StudioSymbol.Plus, { view = VersionView.COPY }, local?.copyReason, enabled = !busy)
                 if (local?.canRestore == true)
-                    ToolRow("恢复工程源码", StudioSymbol.Refresh, { view = VersionView.RESTORE }, enabled = editable)
+                    ToolRow(stringResource(R.string.studio_ui_library_restore_project), StudioSymbol.Refresh, { view = VersionView.RESTORE }, enabled = editable)
             }
         }
         HorizontalDivider(color = colors.outlineVariant)
@@ -444,7 +467,7 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
     if (!LocalStudioActive.current) return
     when (val dialog = view) {
         null -> Unit
-        VersionView.HISTORY -> ToolDialogFrame("历史版本", StudioSymbol.History, close) {
+        VersionView.HISTORY -> ToolDialogFrame(stringResource(R.string.studio_ui_library_version_history), StudioSymbol.History, close) {
             val list = rememberLazyListState(initialFirstVisibleItemIndex = (versions.indexOf(v) - 1).coerceAtLeast(0))
             LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(vertical = 8.dp)) {
                 itemsIndexed(versions, key = { _, entry -> entry.id }) { index, entry ->
@@ -501,8 +524,8 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
         VersionView.COMPARE -> VersionComparison(v, versions, library, close)
         VersionView.COPY, VersionView.RESTORE, VersionView.DELETE -> {
             val title = when (dialog) {
-                VersionView.COPY -> "创建副本"
-                VersionView.RESTORE -> "恢复源码"
+                VersionView.COPY -> stringResource(R.string.studio_ui_library_create_copy)
+                VersionView.RESTORE -> stringResource(R.string.studio_ui_library_restore_source)
                 else -> "删除归档"
             }
             val enabled = when (dialog) {
@@ -519,18 +542,26 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
                         VersionView.COPY -> {
                             if (project.workspaceUri == null) {
                                 var error by remember { mutableStateOf("") }
+                                val workspacePicker = rememberStudioUiLocalePicker(localeOperations)
                                 val workspace = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { picked ->
-                                    if (picked != null) perform {
-                                        try { project.selectWorkspace(picked) }
-                                        catch (e: CancellationException) { throw e }
-                                        catch (e: Exception) { error = e.message ?: "无法打开工作区" }
-                                        null
-                                    }
+                                    try {
+                                        if (picked != null) perform {
+                                            try { project.selectWorkspace(picked) }
+                                            catch (e: CancellationException) { throw e }
+                                            catch (e: Exception) { error = e.message ?: "无法打开工作区" }
+                                            null
+                                        }
+                                    } finally { workspacePicker.finish() }
                                 }
-                                ToolRow("选择工作区", StudioSymbol.Workspace, {
+                                ToolRow(stringResource(R.string.studio_ui_choose_workspace), StudioSymbol.Workspace, {
                                     error = ""
-                                    try { workspace.launch(null) }
-                                    catch (e: android.content.ActivityNotFoundException) { error = "找不到系统文件选择器" }
+                                    if (workspacePicker.begin()) {
+                                        try { workspace.launch(null) }
+                                        catch (e: Exception) {
+                                            workspacePicker.finish()
+                                            error = e.message ?: "找不到系统文件选择器"
+                                        }
+                                    }
                                 }, enabled = !busy)
                                 if (error.isNotEmpty()) ToolNotice(error, error = true)
                             } else Text("工作区  ${project.workspaceName}")
@@ -538,7 +569,7 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
                                 modifier = Modifier.fillMaxWidth(), singleLine = true, isError = copyName.isBlank())
                         }
                         VersionView.RESTORE -> {
-                            Text("将先备份当前工程，再恢复源码。已安装的应用保持不变。")
+                            Text(stringResource(R.string.studio_ui_library_restore_explain))
                             Text(target.restoreLocation(), style = MaterialTheme.typography.bodySmall)
                             latest?.let {
                                 val changes = v.difference(it)
@@ -583,7 +614,7 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
                         }
                     }
                 }) { Text(title, color = if (dialog == VersionView.DELETE && enabled) colors.error else LocalContentColor.current) }
-            }, dismissButton = { TextButton(onClick = close) { Text("取消") } })
+            }, dismissButton = { TextButton(onClick = close) { Text(stringResource(R.string.studio_ui_cancel)) } })
         }
     }
 }
@@ -710,8 +741,8 @@ private fun VersionComparison(v: StudioVersion, versions: List<StudioVersion>, l
     val list = rememberLazyListState()
     val back: () -> Unit = { path = null }
     val title = if (path != null) {
-        if (other != null) "文件对比" else "查看源码"
-    } else if (candidates.isEmpty()) "查看源码" else "源码与版本对比"
+        if (other != null) "文件对比" else stringResource(R.string.studio_ui_library_source)
+    } else if (candidates.isEmpty()) stringResource(R.string.studio_ui_library_source) else stringResource(R.string.studio_ui_library_source_versions)
     ToolDialogFrame(title, StudioSymbol.Git, close, onBack = if (path == null) null else back,
         onRequestDismiss = if (path == null) close else back) {
         StudioSwitch(path, "version file", layered = true, order = { if (it == null) 0 else 1 }) { file ->

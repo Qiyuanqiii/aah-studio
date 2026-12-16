@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -83,7 +84,7 @@ internal fun ToolDialogFrame(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             if (onBack != null) {
-                                StudioIconButton(StudioSymbol.Back, "返回", onClick = onBack, enabled = backEnabled)
+                                StudioIconButton(StudioSymbol.Back, stringResource(R.string.studio_ui_back), onClick = onBack, enabled = backEnabled)
                             } else if (floating) {
                                 StudioIconTile(symbol, size = 36.dp, accented = true)
                             } else {
@@ -92,7 +93,7 @@ internal fun ToolDialogFrame(
                             Text(title, Modifier.weight(1f).semantics { heading() },
                                 style = if (short) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                                 maxLines = if (short) 1 else 2, overflow = TextOverflow.Ellipsis)
-                            StudioIconButton(StudioSymbol.Close, "关闭", onClick = onDismiss, enabled = dismissEnabled)
+                            StudioIconButton(StudioSymbol.Close, stringResource(R.string.studio_ui_close), onClick = onDismiss, enabled = dismissEnabled)
                         }
                         Box(Modifier.fillMaxWidth().padding(horizontal = inset).height(2.dp), contentAlignment = Alignment.BottomCenter) {
                             HorizontalDivider(color = colors.outlineVariant)

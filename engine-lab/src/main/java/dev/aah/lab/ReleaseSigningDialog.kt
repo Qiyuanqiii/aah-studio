@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import java.io.IOException
 import java.io.InputStream
@@ -243,7 +244,7 @@ internal fun ReleaseSigningDialog(onDismiss: () -> Unit) {
     }
 
     ToolDialogFrame(
-        "签名密钥", StudioSymbol.Key, onDismiss = { if (!busy) onDismiss() },
+        stringResource(R.string.studio_ui_signing_key), StudioSymbol.Key, onDismiss = { if (!busy) onDismiss() },
         dismissEnabled = !busy, busy = busy, onRequestDismiss = { if (!busy) onDismiss() },
     ) {
         val colors = MaterialTheme.colorScheme
@@ -258,33 +259,33 @@ internal fun ReleaseSigningDialog(onDismiss: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (state.imported) {
-                Text("已导入自有签名密钥", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-                Text("别名：${state.alias}", style = MaterialTheme.typography.bodyMedium)
-                Text("证书 SHA-256 指纹", style = MaterialTheme.typography.labelMedium)
+                Text(stringResource(R.string.studio_ui_sign_imported), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                Text(stringResource(R.string.studio_ui_sign_alias_value, state.alias), style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.studio_ui_sign_fingerprint), style = MaterialTheme.typography.labelMedium)
                 ToolCodeBlock(state.sha256)
-                Text("只在工程中手动选择「构建签名 APK」并逐次确认时使用。普通构建和模型任务不会用它。", style = MaterialTheme.typography.bodySmall)
+                Text(stringResource(R.string.studio_ui_sign_manual_only), style = MaterialTheme.typography.bodySmall)
             } else if (state.unreadableSaved) {
-                Text("签名密钥不可读", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                Text(stringResource(R.string.studio_ui_sign_unreadable), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
             } else {
-                Text("尚未导入自有密钥", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-                Text("普通构建使用默认调试签名；需要自有签名时请先导入 PKCS12。", style = MaterialTheme.typography.bodyMedium)
+                Text(stringResource(R.string.studio_ui_sign_not_imported), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                Text(stringResource(R.string.studio_ui_sign_default_key), style = MaterialTheme.typography.bodyMedium)
             }
             HorizontalDivider(color = colors.outlineVariant)
-            Text("导入自有 keystore（仅 PKCS12）", Modifier.semantics { heading() },
+            Text(stringResource(R.string.studio_ui_sign_import_title), Modifier.semantics { heading() },
                 style = MaterialTheme.typography.titleSmall)
             StudioButton(onClick = choose, enabled = !busy, shape = fieldShape,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text(if (state.attached) "重新选择文件" else "选择 keystore 文件")
+                Text(if (state.attached) stringResource(R.string.studio_ui_sign_rechoose) else stringResource(R.string.studio_ui_sign_choose))
             }
             if (state.attached) {
-                Text("已选择：${state.keystoreName} · ${state.keystoreBytes} 字节",
+                Text(stringResource(R.string.studio_ui_sign_file_size, state.keystoreName, state.keystoreBytes),
                     style = MaterialTheme.typography.bodySmall)
             }
             OutlinedTextField(storePassword, { storePassword = it }, Modifier.fillMaxWidth(),
-                label = { Text("PKCS12 密码") }, singleLine = true, enabled = !busy, shape = fieldShape,
+                label = { Text(stringResource(R.string.studio_ui_sign_password)) }, singleLine = true, enabled = !busy, shape = fieldShape,
                 colors = fieldColors, visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Next))
-            OutlinedTextField(alias, { alias = it }, Modifier.fillMaxWidth(), label = { Text("别名") },
+            OutlinedTextField(alias, { alias = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.studio_ui_sign_alias)) },
                 singleLine = true, enabled = !busy, shape = fieldShape, colors = fieldColors,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next))
             state.failure?.let { ToolNotice(it, error = true) }
@@ -296,27 +297,27 @@ internal fun ReleaseSigningDialog(onDismiss: () -> Unit) {
                     try { work { session.importKeyStore(store, name) } } finally { store.fill(Char(0)) }
                 }
             }, enabled = !busy && state.attached, shape = fieldShape,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("导入并保存") }
-            Text("keystore 与口令只加密保存在本机，不写入日志、构建回执或作品库。导入失败不会自动重试。",
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(stringResource(R.string.studio_ui_sign_import_save)) }
+            Text(stringResource(R.string.studio_ui_sign_storage_scope),
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             if (state.imported || state.unreadableSaved) {
                 TextButton(onClick = { confirmingClear = true }, enabled = !busy,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("清除已导入的密钥") }
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(stringResource(R.string.studio_ui_sign_clear)) }
             }
         }
     }
     if (confirmingClear) {
         AlertDialog(
             onDismissRequest = { confirmingClear = false },
-            title = { Text("清除已导入的签名密钥？") },
-            text = { Text("将删除本机保存的 keystore 与口令，之后将不能使用自有签名，普通调试构建不受影响。已构建或已保存的 APK 不受影响。") },
+            title = { Text(stringResource(R.string.studio_ui_sign_confirm_clear)) },
+            text = { Text(stringResource(R.string.studio_ui_sign_remove_scope)) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmingClear = false
                     scope.launch { work { session.clear() } }
-                }) { Text("清除") }
+                }) { Text(stringResource(R.string.studio_ui_clear)) }
             },
-            dismissButton = { TextButton(onClick = { confirmingClear = false }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { confirmingClear = false }) { Text(stringResource(R.string.studio_ui_cancel)) } },
         )
     }
 }

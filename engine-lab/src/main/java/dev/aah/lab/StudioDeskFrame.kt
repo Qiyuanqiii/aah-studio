@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -180,25 +181,25 @@ private fun DeskSidebar(
                 Text("AAH Studio", Modifier.weight(1f).wrapContentWidth(Alignment.Start).studioInkTitle(),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (dismiss != null) StudioIconButton(StudioSymbol.Close, "关闭导航", onClick = dismiss)
+                if (dismiss != null) StudioIconButton(StudioSymbol.Close, stringResource(R.string.studio_ui_desk_close_nav), onClick = dismiss)
             }
             Spacer(Modifier.height(if (compact) 4.dp else 12.dp))
             DeskNewTask(canChangeProject, onNew)
             Spacer(Modifier.height(8.dp))
-            DeskSidebarAction(StudioSymbol.FolderOpen, "打开工程", onOpen, enabled = canChangeProject)
+            DeskSidebarAction(StudioSymbol.FolderOpen, stringResource(R.string.studio_ui_open_project), onOpen, enabled = canChangeProject)
             Column(Modifier.selectableGroup()) {
-                DeskSidebarAction(StudioSymbol.History, "任务", onTasks, active = panel == StudioPage.TASKS)
-                DeskSidebarAction(StudioSymbol.Layers, "作品", onLibrary, active = panel == StudioPage.LIBRARY)
+                DeskSidebarAction(StudioSymbol.History, StudioPage.TASKS.localizedPageTitle(), onTasks, active = panel == StudioPage.TASKS)
+                DeskSidebarAction(StudioSymbol.Layers, StudioPage.LIBRARY.localizedPageTitle(), onLibrary, active = panel == StudioPage.LIBRARY)
             }
-            DeskSidebarAction(StudioSymbol.Settings, "设置", onSettings)
+            DeskSidebarAction(StudioSymbol.Settings, stringResource(R.string.studio_ui_settings), onSettings)
             if (taskTitle.isNotBlank() || sessions.isNotEmpty()) {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = colors.outlineVariant)
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text("最近对话", Modifier.weight(1f).semantics { heading() },
+                    Text(stringResource(R.string.studio_ui_desk_recent), Modifier.weight(1f).semantics { heading() },
                         style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                     if (onHistory != null) {
-                        StudioIconButton(StudioSymbol.History, "历史对话", enabled = canChangeProject, onClick = onHistory)
+                        StudioIconButton(StudioSymbol.History, stringResource(R.string.studio_ui_desk_history), enabled = canChangeProject, onClick = onHistory)
                     }
                 }
                 Column(Modifier.selectableGroup()) {
@@ -286,7 +287,7 @@ private fun DeskNewTask(enabled: Boolean, onClick: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             StudioMark(StudioSymbol.Edit, Modifier.size(19.dp))
-            Text("新对话", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Text(stringResource(R.string.studio_ui_desk_new_chat), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -436,7 +437,11 @@ private fun DeskTabs(active: DeskTab, onTab: (DeskTab) -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             StudioMark(tab.symbol, Modifier.size(18.dp), tint)
-            Text(tab.title, style = MaterialTheme.typography.labelLarge, color = tint,
+            Text(stringResource(when (tab) {
+                DeskTab.SESSION -> R.string.studio_ui_nav_chat
+                DeskTab.FILES -> R.string.studio_ui_desk_files
+                DeskTab.BUILD -> R.string.studio_ui_desk_build
+            }), style = MaterialTheme.typography.labelLarge, color = tint,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
         }
     }

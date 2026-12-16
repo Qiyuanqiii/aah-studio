@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.net.Uri
 import android.util.Log
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.Settings as AndroidSettings
@@ -41,6 +42,7 @@ open class CodingActivity : ComponentActivity() {
         const val PENDING_GRADLE_BUILD = "pending-gradle-build"
     }
     private val saf by viewModels<StudioSafModel>()
+    private val localeOperations = StudioUiLocaleOperations()
     private val queue by lazy { StudioQueue.get(this) }
     private var center by mutableStateOf<String?>(null)
     private val notifyPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -79,6 +81,8 @@ open class CodingActivity : ComponentActivity() {
     }
 
     private data class PendingApproval(val prompt: StudioApprovalPrompt, val answer: CompletableDeferred<String>)
+
+    override fun attachBaseContext(newBase: Context) = super.attachBaseContext(newBase.studioLocalizedContext())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -314,7 +318,7 @@ open class CodingActivity : ComponentActivity() {
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            notice = e.message ?: if (workspace) "无法取得工作区授权" else "无法取得工程目录授权"
+                            notice = e.message ?: if (workspace) getString(R.string.studio_ui_workspace_choose_fail) else getString(R.string.studio_ui_project_choose_fail)
                         } finally {
                             selectingDirectory = false
                         }
@@ -329,26 +333,38 @@ open class CodingActivity : ComponentActivity() {
                 val createWorkspace = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
                     selectDirectory(uri, workspace = true, create = true)
                 }
+                var manualArtifactOperation by remember { mutableStateOf(false) }
+                var exportingApk by remember { mutableStateOf<ProjectApk?>(null) }
                 fun installArtifact() {
                     val artifact = project.apk ?: return
+                    if (manualArtifactOperation || exportingApk != null) return
+                    manualArtifactOperation = true
                     scope.launch {
                         try {
                             installation.install(project, artifact)
-                            notice = "已安装并核验 · ${artifact.applicationId}"
+                            notice = getString(R.string.studio_ui_installed_verified, artifact.applicationId)
                         } catch (e: CancellationException) { throw e }
-                        catch (e: Exception) { notice = e.message ?: "安装失败" }
+                        catch (refused: ProjectInstallRefused) { notice = localizedInstallFailure(refused) }
+                        catch (e: Exception) { notice = e.message ?: getString(R.string.studio_ui_install_error) }
+                        finally { manualArtifactOperation = false }
                     }
                 }
-                var exportingApk by remember { mutableStateOf<ProjectApk?>(null) }
                 val saveApk = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")) { target ->
                     val built = exportingApk
                     exportingApk = null
                     if (target != null && (built == null || built != project.apk)) {
                         notice = "构建产物已更改，请重新选择导出"
-                    } else if (target != null && built != null) scope.launch {
-                        try { withContext(Dispatchers.IO) { project.export(target, built) }; notice = "已导出 · ${built.displayName}" }
-                        catch (cancel: CancellationException) { throw cancel }
-                        catch (failure: Exception) { notice = "导出失败 · ${failure.message}" }
+                    } else if (target != null && built != null) {
+                        manualArtifactOperation = true
+                        scope.launch {
+                            try {
+                                withContext(Dispatchers.IO) { project.export(target, built) }
+                                notice = getString(R.string.studio_ui_exported, built.displayName)
+                            } catch (cancel: CancellationException) { throw cancel }
+                            catch (failure: Exception) {
+                                notice = getString(R.string.studio_ui_export_failed, failure.message.orEmpty())
+                            } finally { manualArtifactOperation = false }
+                        }
                     }
                 }
                 fun showMode(next: TaskMode) {
@@ -472,28 +488,28 @@ open class CodingActivity : ComponentActivity() {
                     add(StudioProjectAction(StudioSymbol.FolderOpen, "Shizuku 文件") { showShizukuFiles = true })
                 }
                 val target = when (mode) {
-                    TaskMode.NEW_PROJECT -> "新建工程"
-                    TaskMode.PROJECT -> project.name.ifBlank { "当前工程" }
-                    else -> "私有工作区"
+                    TaskMode.NEW_PROJECT -> getString(R.string.studio_ui_new_project)
+                    TaskMode.PROJECT -> project.name.ifBlank { getString(R.string.studio_ui_project_current) }
+                    else -> getString(R.string.studio_ui_private_workspace)
                 }
                 val targets = buildList {
                     if (project.uri != null) {
-                        add(StudioProjectAction(StudioSymbol.Folder, project.name.ifBlank { "当前工程" },
+                        add(StudioProjectAction(StudioSymbol.Folder, project.name.ifBlank { getString(R.string.studio_ui_project_current) },
                             selected = mode == TaskMode.PROJECT) { showMode(TaskMode.PROJECT) })
                     }
-                    add(StudioProjectAction(StudioSymbol.Brackets, "私有工作区", selected = mode == TaskMode.CODE) {
+                    add(StudioProjectAction(StudioSymbol.Brackets, getString(R.string.studio_ui_private_workspace), selected = mode == TaskMode.CODE) {
                         showMode(TaskMode.CODE)
                     })
-                    add(StudioProjectAction(StudioSymbol.Plus, "新建工程", startsGroup = true,
+                    add(StudioProjectAction(StudioSymbol.Plus, getString(R.string.studio_ui_new_project), startsGroup = true,
                         selected = mode == TaskMode.NEW_PROJECT, run = ::beginProject))
-                    add(StudioProjectAction(StudioSymbol.FolderOpen, "打开工程") { chooseTree.launch(project.uri) })
+                    add(StudioProjectAction(StudioSymbol.FolderOpen, getString(R.string.studio_ui_open_project)) { chooseTree.launch(project.uri) })
                     if (mode == TaskMode.NEW_PROJECT || wide) {
                         add(StudioProjectAction(StudioSymbol.Workspace,
-                            if (project.workspaceUri == null) "选择工作区" else "更换工作区", startsGroup = true) {
+                            if (project.workspaceUri == null) getString(R.string.studio_ui_choose_workspace) else getString(R.string.studio_ui_change_workspace), startsGroup = true) {
                             chooseWorkspace.launch(project.workspaceUri)
                         })
                         if (project.workspaceUri != null) add(StudioProjectAction(StudioSymbol.Unlink,
-                            "移除工作区授权") { forgetWorkspace = true })
+                            getString(R.string.studio_ui_grant_revoke_workspace)) { forgetWorkspace = true })
                     }
                 }
                 val attachmentChips: @Composable () -> Unit = {
@@ -525,7 +541,7 @@ open class CodingActivity : ComponentActivity() {
 
                 fun install() = installArtifact()
                 fun export() {
-                    if (exportingApk != null) return
+                    if (exportingApk != null || manualArtifactOperation) return
                     val artifact = project.apk ?: return
                     exportingApk = artifact
                     try { saveApk.launch(artifact.displayName) }
@@ -571,15 +587,15 @@ open class CodingActivity : ComponentActivity() {
                 val openLocalZip = rememberStudioLocalArchivePicker(report = { notice = it })
                 val openLocalMedia = rememberStudioLocalMediaPicker(report = { notice = it })
                 val tools = buildList {
-                    add(StudioProjectAction(StudioSymbol.Package, "本地预览 ZIP（不发送）", run = openLocalZip))
-                    add(StudioProjectAction(StudioSymbol.Play, "本地播放音视频（不发送）", run = openLocalMedia))
+                    add(StudioProjectAction(StudioSymbol.Package, getString(R.string.studio_ui_offline_zip), run = openLocalZip))
+                    add(StudioProjectAction(StudioSymbol.Play, getString(R.string.studio_ui_offline_media), run = openLocalMedia))
                     if (mode == TaskMode.PROJECT && project.uri != null) {
                         if (!wide) {
-                            add(StudioProjectAction(StudioSymbol.Files, "工程文件") { openProjectFile(null) })
-                            add(StudioProjectAction(StudioSymbol.Build, "构建 APK", run = ::localBuild))
+                            add(StudioProjectAction(StudioSymbol.Files, getString(R.string.studio_ui_project_files)) { openProjectFile(null) })
+                            add(StudioProjectAction(StudioSymbol.Build, getString(R.string.studio_ui_build_apk), run = ::localBuild))
                         }
-                        add(StudioProjectAction(StudioSymbol.Key, "构建签名 APK", run = ::buildManuallySigned))
-                        add(StudioProjectAction(StudioSymbol.Check, "构建预检", run = preflight))
+                        add(StudioProjectAction(StudioSymbol.Key, getString(R.string.studio_ui_build_signed), run = ::buildManuallySigned))
+                        add(StudioProjectAction(StudioSymbol.Check, getString(R.string.studio_ui_build_preflight), run = preflight))
                         add(StudioProjectAction(StudioSymbol.Git, "变更审阅", run = review))
                         add(StudioProjectAction(StudioSymbol.Download, "导入技能", run = importSkill))
                         if (visibleRecord?.delivery != null) {
@@ -706,7 +722,7 @@ open class CodingActivity : ComponentActivity() {
                     } else {
                         StudioLibraryPage(queue, displayed.second, close = { libraryPage = null },
                             selectVersion = { if (libraryPage == displayed.second) libraryPage = it },
-                            startWorkEnabled = controlsEnabled,
+                            startWorkEnabled = controlsEnabled, localeOperations = localeOperations,
                             startWork = {
                                 if (controlsEnabled) {
                                     if (project.uri == null) beginProject()
@@ -727,7 +743,7 @@ open class CodingActivity : ComponentActivity() {
                             })
                     }
                 }
-                StudioDestinations(panel?.first ?: page, showNavigation = !wide, onPage = ::navigate) {
+                StudioDestinations(panel?.first ?: page, showNavigation = !wide, onPage = ::navigate, window = window) {
                     if (wide) {
                         StudioDeskFrame(
                             projectName = project.name.takeIf { project.uri != null }, taskTitle = title,
@@ -839,10 +855,10 @@ open class CodingActivity : ComponentActivity() {
                     }, close = { editScript = false })
                 }
                 forgetWorkspace?.let { workspace ->
-                    AlertDialog(onDismissRequest = { forgetWorkspace = null }, title = { Text(if (workspace) "移除工作区授权？" else "移除工程授权？") },
+                    AlertDialog(onDismissRequest = { forgetWorkspace = null }, title = { Text(if (workspace) getString(R.string.studio_ui_grant_revoke_workspace_question) else getString(R.string.studio_ui_grant_revoke_project_question)) },
                         text = {
                             val name = if (workspace) project.workspaceName else project.name
-                            Text("源码保留在「$name」。重新使用时需再次授权，关联的本地 APK 需重新构建。")
+                            Text(getString(R.string.studio_ui_grant_source_kept, name))
                         },
                         confirmButton = { TextButton(onClick = {
                             if (workspace) {
@@ -855,11 +871,14 @@ open class CodingActivity : ComponentActivity() {
                                 if (mode == TaskMode.PROJECT) mode = TaskMode.CODE
                             }
                             forgetWorkspace = null
-                        }) { Text("移除授权") } },
-                        dismissButton = { TextButton(onClick = { forgetWorkspace = null }) { Text("取消") } })
+                        }) { Text(getString(R.string.studio_ui_grant_remove)) } },
+                        dismissButton = { TextButton(onClick = { forgetWorkspace = null }) { Text(getString(R.string.studio_ui_cancel)) } })
                 }
                 // Connection and permission settings are shared, even when viewing another conversation.
                 val settingsEditable = !running && activeTask == null
+                fun canRecreateWithUiLanguage() = controlsEnabled && exportingApk == null &&
+                    !manualArtifactOperation && !localeOperations.active && libraryPage == null &&
+                    !saf.reading && shizukuDocument == null
                 if (editSettings && pendingApproval == null) StudioSettings(settings, approvalMode, editable = settingsEditable,
                     engine = defaultEngine, saveEngine = { value ->
                         enginePreferences.edit().putString("kind", value.name).apply()
@@ -876,6 +895,19 @@ open class CodingActivity : ComponentActivity() {
                         try { startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)) }
                         catch (_: android.content.ActivityNotFoundException) { notice = "无法打开无障碍设置" }
                     }, dismiss = ::closeSettings,
+                    uiLanguage = readStudioUiLanguage(),
+                    canChangeUiLanguage = settingsEditable && canRecreateWithUiLanguage() &&
+                        records.none { it.phase == RunPhase.QUEUED },
+                    onChangeUiLanguage = { language ->
+                        // Recheck the live queue before recreating the foreground Activity and its controls.
+                        if (queue.active.value != null || queue.next() != null || pendingApproval != null ||
+                            interactions.pending.value != null || !approvalActivityResumed() || !canRecreateWithUiLanguage()) {
+                            notice = getString(R.string.studio_ui_language_busy)
+                        } else if (language != readStudioUiLanguage()) {
+                            if (writeStudioUiLanguage(language)) recreate()
+                            else notice = getString(R.string.studio_ui_language_save_error)
+                        }
+                    },
                 ) { value ->
                     vault.save(value)
                     settings = value

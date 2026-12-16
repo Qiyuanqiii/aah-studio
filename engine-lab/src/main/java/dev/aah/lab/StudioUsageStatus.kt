@@ -15,18 +15,19 @@ internal val StudioTaskScope.contextWindowTokens: Long?
         }
     }
 
-private class ContextReading(val input: Long?, val window: Long?) {
+private class ContextReading(val input: Long?, val window: Long?, private val unknown: String = "未知",
+    private val exceeded: String = "超出标称窗口") {
     // Draw the unrounded fraction; don't turn missing telemetry or an anomaly into 0% or 100%.
     val fraction = if (window != null && input != null && input in 0L..window) input.toFloat() / window else null
     val occupancy = when {
         input == null || window == null -> null
-        input > window -> "超出标称窗口"
+        input > window -> exceeded
         else -> tokenPercent(input, window)
     }
 
     fun label(compact: Boolean): String {
         val capacity = when {
-            window == null -> "未知"
+            window == null -> unknown
             compact && window == 1_048_576L -> "1M"
             else -> window.toString()
         }
@@ -53,14 +54,15 @@ internal data class StudioUsageStatus(
     val speed: String, val cache: String, val context: String, val contextFraction: Float?, val description: String,
 )
 
-internal fun studioUsageStatus(record: StudioTaskRecord?, compact: Boolean): StudioUsageStatus {
+internal fun studioUsageStatus(record: StudioTaskRecord?, compact: Boolean, unknown: String = "未知",
+    exceeded: String = "超出标称窗口"): StudioUsageStatus {
     val run = record?.run?.takeIf { it.kind == RunKind.MODEL }
     val speed = run?.latestMainTokensPerSecond.tokensPerSecondLabel()
     val hits = run?.inputCache
     val partial = if (hits != null && hits.reports < run.requests) " (${hits.reports}/${run.requests})" else ""
     val input = run?.latestMainInputTokens
     val window = if (run == null) null else record.scope.contextWindowTokens
-    val reading = ContextReading(input, window)
+    val reading = ContextReading(input, window, unknown, exceeded)
     val context = if (run == null) "—" else reading.label(compact)
     val description = if (run == null) "暂无模型用量" else listOf(
         "最近主请求输出速度 $speed",

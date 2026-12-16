@@ -19,6 +19,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.Placeholder
@@ -40,16 +41,35 @@ internal fun StudioUsageStrip(record: StudioTaskRecord?) {
         val textWidth = maxWidth / LocalDensity.current.fontScale
         val compact = textWidth < 400.dp
         val stacked = textWidth < 300.dp && maxHeight >= 300.dp
-        val status = remember(record, compact) { studioUsageStatus(record, compact) }
+        val unknown = stringResource(R.string.studio_ui_usage_unknown)
+        val exceeded = stringResource(R.string.studio_ui_usage_over_window)
+        val recent = stringResource(if (compact) R.string.studio_ui_usage_recent_short else R.string.studio_ui_usage_recent)
+        val cache = stringResource(if (compact) R.string.studio_ui_usage_cache_short else R.string.studio_ui_usage_cache)
+        val context = stringResource(R.string.studio_ui_usage_context)
+        val status = remember(record, compact, unknown, exceeded) { studioUsageStatus(record, compact, unknown, exceeded) }
+        val run = record?.run?.takeIf { it.kind == RunKind.MODEL }
+        val hits = run?.inputCache
+        val caption = if (run == null) stringResource(R.string.studio_ui_usage_empty) else listOf(
+            stringResource(R.string.studio_ui_usage_speed_summary, status.speed),
+            if (hits == null) stringResource(R.string.studio_ui_usage_cache_unknown) else
+                stringResource(R.string.studio_ui_usage_cache_summary, hits.hitPercent, hits.reports, run.requests),
+            stringResource(R.string.studio_ui_usage_context_summary, status.context),
+        ).joinToString(". ")
         val value = SpanStyle(color = colors.onSurface)
         val label = buildAnnotatedString {
-            append(if (compact) "最近 " else "最近输出 ")
+            append(recent)
+            append(' ')
             withStyle(value) { append(status.speed) }
-            append(if (compact) " · 缓存 " else " · 缓存命中 ")
+            append(" · ")
+            append(cache)
+            append(' ')
             withStyle(value) { append(status.cache) }
             append(if (stacked) "\n" else " · ")
-            if (!compact) append("上下文 ")
-            appendInlineContent(CONTEXT_RING, "上下文")
+            if (!compact) {
+                append(context)
+                append(' ')
+            }
+            appendInlineContent(CONTEXT_RING, context)
             append(' ')
             withStyle(value) { append(status.context) }
         }
@@ -57,7 +77,7 @@ internal fun StudioUsageStrip(record: StudioTaskRecord?) {
             ContextRing(status.contextFraction)
         }
         Text(label, Modifier.align(Alignment.Center).horizontalScroll(rememberScrollState())
-            .clearAndSetSemantics { contentDescription = status.description },
+            .clearAndSetSemantics { contentDescription = caption },
             inlineContent = mapOf(CONTEXT_RING to ring),
             color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium,
             textAlign = TextAlign.Center, softWrap = false, maxLines = if (stacked) 2 else 1)

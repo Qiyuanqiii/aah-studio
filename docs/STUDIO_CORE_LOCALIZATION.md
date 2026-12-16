@@ -1,0 +1,7 @@
+# AAH Studio core interface language
+
+The default remains Simplified Chinese. To switch, use **Settings → App language → English**, or **设置 → 界面语言 → 简体中文**. The setting changes AAH Studio only. Android's document picker and package installer still follow Android's own language.
+
+This first pass covers the main navigation and instruction, project and workspace authorization, common approvals, the APK build/install/signing controls and the works-library save/export/restore entry points. Developer logs, tool and model payloads, task titles and history, third-party screens, and advanced model/extension settings may still use their original language. App translation does not grant, withdraw, or replace permissions and does not change build or installation receipts.
+
+The language selector cannot recreate the activity while a task is active/queued, a request is awaiting an answer, or a transient operation or attachment must stay open. Close Works before switching languages. The same guard covers its install, export, and restore operations and any pending document picker, even if a wide-screen sidebar is still visible. Normal draft text is restored without submitting it. For testing on a disposable Android device, run `StudioCoreLanguageDeviceTest` with instrumentation argument `studioCoreLocale=true` to check the draft and rotation across a language change, then check a real project has the same authorization, build receipt and APK identity in both languages.

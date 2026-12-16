@@ -248,6 +248,14 @@ internal class StudioRunner(
                 "签名别名：${selected.alias}",
                 "证书 SHA-256：${selected.sha256}",
             ),
+            ui = StudioApprovalUiCopy(R.string.studio_ui_sign_approve_title, R.string.studio_ui_sign_approve_scope,
+                listOf(
+                    StudioApprovalUiField(R.string.studio_ui_consent_project, externalProject.name),
+                    StudioApprovalUiField(R.string.studio_ui_consent_directory, "$provider / $document"),
+                    StudioApprovalUiField(R.string.studio_ui_consent_package, applicationId),
+                    StudioApprovalUiField(R.string.studio_ui_sign_alias_value, selected.alias),
+                    StudioApprovalUiField(R.string.studio_ui_cert_sha, selected.sha256),
+                )),
         ), ::checkProject)
         suspend fun assertCurrent() {
             checkBuildTarget()
@@ -355,12 +363,19 @@ internal class StudioRunner(
         var connectors: StudioExtensionTools? = null
         try {
             if (approvals == ApprovalMode.REQUEST) {
+                val includesHistory = execution.record.modelHistory().isNotEmpty()
                 requestApproval(StudioApprovalPrompt(
                     title = if (interrupted != null) "恢复中断的任务？" else "发送任务给模型？",
-                    message = if (execution.record.modelHistory().isNotEmpty()) {
-                        "本次任务和同一会话的上下文会发送给该模型。"
-                    } else "任务指令和经批准用于本次任务的工具结果会发送给该模型。",
+                    message = if (includesHistory) "本次任务和同一会话的上下文会发送给该模型。"
+                    else "任务指令和经批准用于本次任务的工具结果会发送给该模型。",
                     details = modelApprovalDetails(providerSettings),
+                    ui = StudioApprovalUiCopy(
+                        if (interrupted != null) R.string.studio_ui_send_resume_title else R.string.studio_ui_send_approve_title,
+                        if (includesHistory) R.string.studio_ui_send_with_history else R.string.studio_ui_send_without_history,
+                        modelApprovalUiDetails(providerSettings) + if (mode == TaskMode.CODE) {
+                            StudioApprovalUiField(R.string.studio_ui_scope_private)
+                        } else StudioApprovalUiField(R.string.studio_ui_consent_project, approvalDetail(state.project)),
+                    ),
                 ))
             }
             if (interrupted != null) {
@@ -444,7 +459,14 @@ internal class StudioRunner(
                     StudioApprovalPrompt("允许安装此工程的 APK？",
                         "仅允许一次。系统安装器另行确认，返回后将核验签名与完整 APK 摘要。",
                         listOf("工程  ${approvalDetail(toolScope)}", "包名  ${target.identity.applicationId}",
-                            "APK SHA-256  ${target.identity.sha256}", "签名 SHA-256  ${target.identity.signer}"))
+                            "APK SHA-256  ${target.identity.sha256}", "签名 SHA-256  ${target.identity.signer}"),
+                        ui = StudioApprovalUiCopy(R.string.studio_ui_install_approve_title, R.string.studio_ui_install_approve_scope,
+                            listOf(
+                                StudioApprovalUiField(R.string.studio_ui_consent_project, approvalDetail(toolScope)),
+                                StudioApprovalUiField(R.string.studio_ui_consent_package, target.identity.applicationId),
+                                StudioApprovalUiField(R.string.studio_ui_consent_apk_sha, target.identity.sha256),
+                                StudioApprovalUiField(R.string.studio_ui_cert_sha, target.identity.signer),
+                            )))
                 } else null
                 authorizeModelTool(approvals, name, args, toolScope, specific = prompt) {
                     target?.requireCurrent(this@StudioRunner, externalProject, execution.record)
@@ -670,7 +692,10 @@ internal class StudioRunner(
         requestApproval(StudioApprovalPrompt("发送本次窗口截图？",
             "仅发送当前验收版本的目标应用窗口，用于检查裁切和遮挡。", modelApprovalDetails(provider),
             testsOnlyTarget = StudioTestScopeApprovalTarget(execution.record.changeId, state.attempt)
-                .takeIf { execution.record.canRequestTestsOnly }), ::checkScope)
+                .takeIf { execution.record.canRequestTestsOnly },
+            ui = StudioApprovalUiCopy(R.string.studio_ui_screenshot_approve_title, R.string.studio_ui_screenshot_approve_scope,
+                modelApprovalUiDetails(provider)),
+        ), ::checkScope)
         checkScope()
         val image = "data:image/jpeg;base64," + android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
         return CodexProvider(provider, emptySet(), TaskMode.CODE, ::line, OkHttpClient.Builder(), requestLimit = 1,
@@ -742,6 +767,14 @@ internal class StudioRunner(
         "模型  ${approvalDetail(provider.model)}",
         "服务  ${approvalDetail(provider.responsesUrl.host)}",
         if (provider.chatGpt == null) "计费  API Key" else "计费  ChatGPT 方案",
+    )
+
+    private fun modelApprovalUiDetails(provider: ProviderSettings) = listOf(
+        StudioApprovalUiField(R.string.studio_ui_consent_engine, state.engine.title),
+        StudioApprovalUiField(R.string.studio_ui_consent_model, approvalDetail(provider.model)),
+        StudioApprovalUiField(R.string.studio_ui_consent_service, approvalDetail(provider.responsesUrl.host)),
+        StudioApprovalUiField(if (provider.chatGpt == null) R.string.studio_ui_consent_api_billing
+            else R.string.studio_ui_consent_plan_billing),
     )
 
     private fun modelToolApproval(name: String, args: JsonObject, scope: String): StudioApprovalPrompt {

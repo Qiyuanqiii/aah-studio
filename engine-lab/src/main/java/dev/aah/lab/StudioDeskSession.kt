@@ -31,6 +31,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -120,8 +121,7 @@ internal fun StudioSession(
                     if (!blank && projectUri != null && !running) {
                         val apk = project.apk
                         if (apk != null && title.isNotBlank()) {
-                            val currentBuild = (apk.changeId != null && apk.changeId == record?.changeId) ||
-                                (title.startsWith("本机构建 APK · ") && generatedApkOutput(output))
+                            val currentBuild = studioIsCurrentArtifact(apk.changeId, record, title, output)
                             // The desk only navigates to Build; the phone opens project-specific actions.
                             StudioArtifactCard(project, onArtifact, current = currentBuild, enabled = wide || controlsEnabled)
                         }
@@ -160,14 +160,12 @@ private fun StudioTaskResult(
         if (reply.isBlank()) withoutPrompt.trim()
         else ("\n" + withoutPrompt).replace("\n$reply\n", "\n").trim()
     }
-    val response = remember(record?.run?.kind, record?.phase, title, reply, running, trace) {
-        when {
-            record?.run?.kind == RunKind.BUILD && record.phase == RunPhase.DONE ->
-                localBuildReply(trace, generated = true, customSigning = record.run?.releaseBuild == true)
-            record == null && reply.isBlank() && !running && title.startsWith("本机构建 APK · ") ->
-                localBuildReply(trace, generated = generatedApkOutput(trace))
-            else -> reply
-        }
+    val response = when {
+        record?.run?.kind == RunKind.BUILD && record.phase == RunPhase.DONE ->
+            localizedBuildReply(trace, generated = true, customSigning = record.run.releaseBuild)
+        record == null && reply.isBlank() && !running && title.startsWith(legacyLocalBuildTitle) ->
+            localizedBuildReply(trace, generated = generatedApkOutput(trace), customSigning = signedApkTrace(trace))
+        else -> reply
     }
     val rows = live?.rows.orEmpty()
     if (rows.isNotEmpty()) StudioTaskTimeline(rows)
@@ -195,9 +193,9 @@ private fun StudioTaskResult(
     }
     if (trace.isBlank() && !running && record != null && record.status != StudioTaskStatus.COMPLETED) {
         Text(record.endNote ?: when (record.status) {
-            StudioTaskStatus.CANCELLED -> "任务已取消"
-            StudioTaskStatus.FAILED -> "任务失败"
-            else -> "任务已中断"
+            StudioTaskStatus.CANCELLED -> stringResource(R.string.studio_ui_task_cancelled)
+            StudioTaskStatus.FAILED -> stringResource(R.string.studio_ui_task_failed)
+            else -> stringResource(R.string.studio_ui_task_interrupted)
         }, Modifier.background(LocalStudioVisuals.current.readingPanel, MaterialTheme.shapes.small),
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
     }
@@ -254,12 +252,17 @@ internal fun StudioTaskRecord.displayTaskLog(): String {
     return if (appendNote) body + note else body
 }
 
-internal fun localBuildReply(trace: String, generated: Boolean, customSigning: Boolean? = null): String {
-    val tests = trace.lineSequence().map { it.trim() }
+private fun localBuildCounts(trace: String): Pair<Int, Int> {
+    // JUnit emits this technical receipt format regardless of the language shown by the app.
+    val tests = trace.lineSequence().map(String::trim)
         .lastOrNull { LocalBuildJUnit.matches(it) || LocalBuildAttempt.matches(it) }
         ?.let(LocalBuildJUnit::matchEntire)
-    val count = tests?.groupValues?.get(1)?.toIntOrNull() ?: 0
-    val failed = tests?.groupValues?.get(2)?.toIntOrNull() ?: 0
+    return (tests?.groupValues?.get(1)?.toIntOrNull() ?: 0) to
+        (tests?.groupValues?.get(2)?.toIntOrNull() ?: 0)
+}
+
+internal fun localBuildReply(trace: String, generated: Boolean, customSigning: Boolean? = null): String {
+    val (count, failed) = localBuildCounts(trace)
     val apk = if (customSigning ?: signedApkTrace(trace)) "签名 APK" else "调试 APK"
     return when {
         failed > 0 && count == failed -> "$failed 项测试失败。"
@@ -269,6 +272,27 @@ internal fun localBuildReply(trace: String, generated: Boolean, customSigning: B
         else -> ""
     }
 }
+
+@Composable
+private fun localizedBuildReply(trace: String, generated: Boolean, customSigning: Boolean): String {
+    val (count, failed) = localBuildCounts(trace)
+    val artifact = stringResource(if (customSigning) R.string.studio_ui_build_release else R.string.studio_ui_build_debug)
+    return when {
+        failed > 0 && count == failed -> stringResource(R.string.studio_ui_local_build_all_failed, failed)
+        failed > 0 -> stringResource(R.string.studio_ui_local_build_some_failed, count, failed)
+        generated && count > 0 -> stringResource(R.string.studio_ui_local_build_test_success, count, artifact)
+        generated -> stringResource(R.string.studio_ui_local_build_success, artifact)
+        else -> ""
+    }
+}
+
+private const val legacyLocalBuildTitle = "本机构建 APK · "
+
+/** A localized title or log cannot promote a different or ended task to the current build. */
+internal fun studioIsCurrentArtifact(
+    changeId: String?, record: StudioTaskRecord?, title: String, legacyOutput: String,
+): Boolean = if (changeId != null) changeId == record?.changeId
+    else record?.run == null && title.startsWith(legacyLocalBuildTitle) && generatedApkOutput(legacyOutput)
 
 private const val debugApkLine = "已生成调试 APK · "
 private const val signedApkLine = "已生成签名 APK · "
@@ -290,16 +314,19 @@ private fun StudioExecutionRecord(trace: String, running: Boolean, record: Studi
     val colors = MaterialTheme.colorScheme
     val recent = remember(trace) { trace.lineSequence().lastOrNull { it.isNotBlank() }.orEmpty() }
     val phase = record?.phase
-    val failed = phase == RunPhase.FAILED || recent.startsWith("任务失败") || recent.startsWith("任务未获批准")
+    // Text signatures are compatibility for legacy logs without a persisted phase.
+    val failed = phase == RunPhase.FAILED || (phase == null &&
+        (recent.startsWith("任务失败") || recent.startsWith("任务未获批准")))
     var reading by rememberSaveable { mutableStateOf(false) }
-    val status = phase?.title ?: if (running) "运行中" else "执行记录"
+    val status = phase?.localizedRunPhase() ?: stringResource(
+        if (running) R.string.studio_ui_task_running else R.string.studio_ui_run_record)
     val detail = when {
         running -> record?.run?.step?.takeIf { it.isNotBlank() } ?: recent
         phase != null && phase != RunPhase.DONE -> record.displayTaskNote(recent)
         else -> ""
     }
     val action = if (trace.isBlank()) Modifier else Modifier.studioControl(
-        MaterialTheme.shapes.medium, pressedScale = .985f, onClickLabel = "查看执行日志",
+        MaterialTheme.shapes.medium, pressedScale = .985f, onClickLabel = stringResource(R.string.studio_ui_execution_log),
     ) { reading = true }
     val backing = if (failed) LocalStudioVisuals.current.readingPanel else Color.Transparent
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).background(backing, MaterialTheme.shapes.medium)
@@ -358,6 +385,7 @@ private fun StudioComposer(
     val visual = LocalStudioVisuals.current
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val taskFieldLabel = stringResource(R.string.studio_ui_prompt_field)
     val canSend = controlsEnabled && !running && task.isNotBlank()
     var focused by remember { mutableStateOf(false) }
     val stroke by animateColorAsState(if (focused) visual.composerFocus else visual.composerBorder,
@@ -371,10 +399,10 @@ private fun StudioComposer(
     val sendButton: @Composable () -> Unit = {
         val haptics = rememberStudioActionHaptics(canSend && model != null, mode)
         val action = when {
-            running -> "取消任务"
-            model == null -> "连接模型后发送"
-            mode == TaskMode.NEW_PROJECT -> "创建工程"
-            else -> "发送"
+            running -> stringResource(R.string.studio_ui_cancel_task)
+            model == null -> stringResource(R.string.studio_ui_send_after_model)
+            mode == TaskMode.NEW_PROJECT -> stringResource(R.string.studio_ui_create_project_command)
+            else -> stringResource(R.string.studio_ui_send_task)
         }
         StudioIconButton(
             if (running) StudioSymbol.Stop else StudioSymbol.Send, action,
@@ -426,7 +454,7 @@ private fun StudioComposer(
                             value = task,
                             onValueChange = changeTask,
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(inputFocus).onFocusChanged { focused = it.hasFocus }
-                                .semantics { contentDescription = "任务指令" },
+                                .semantics { contentDescription = taskFieldLabel },
                             enabled = controlsEnabled,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                             maxLines = if (short) 2 else 5,
@@ -436,11 +464,11 @@ private fun StudioComposer(
                                     .padding(horizontal = if (short) 4.dp else 12.dp, vertical = 9.dp),
                                     contentAlignment = Alignment.CenterStart) {
                                     if (task.isEmpty()) {
-                                        Text(when (mode) {
-                                            TaskMode.NEW_PROJECT -> "描述你想做的 Android 应用"
-                                            TaskMode.PROJECT -> "描述要修改的功能"
-                                            else -> "输入开发需求"
-                                        }, style = MaterialTheme.typography.bodyLarge, color = visual.composerMuted,
+                                        Text(stringResource(when (mode) {
+                                            TaskMode.NEW_PROJECT -> R.string.studio_ui_prompt_new_project
+                                            TaskMode.PROJECT -> R.string.studio_ui_prompt_edit_project
+                                            else -> R.string.studio_ui_prompt_private_workspace
+                                        }), style = MaterialTheme.typography.bodyLarge, color = visual.composerMuted,
                                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     input()
@@ -456,12 +484,12 @@ private fun StudioComposer(
                     val anchor = if (short) Alignment.Center else Alignment.BottomCenter
                     Row(Modifier.fillMaxWidth().align(anchor), verticalAlignment = Alignment.CenterVertically) {
                         StudioActionMenu(resources, controlsEnabled) { state, open ->
-                            StudioIconButton(StudioSymbol.Plus, "添加附件", tint = visual.composerMuted,
+                            StudioIconButton(StudioSymbol.Plus, stringResource(R.string.studio_ui_attach_add), tint = visual.composerMuted,
                                 onClick = open, enabled = controlsEnabled, modifier = state)
                         }
                         if (short) Spacer(Modifier.weight(1f)) else Box(Modifier.weight(1f)) {
                             val label = when {
-                                model == null -> "连接模型"
+                                model == null -> stringResource(R.string.studio_ui_model_connect)
                                 width < 376.dp -> engine.title
                                 else -> "${engine.title} · $model"
                             }
@@ -493,9 +521,9 @@ private fun StudioComposer(
                                     val tint = if (controlsEnabled) visual.composerMuted else colors.onSurface.copy(alpha = .38f)
                                     StudioMark(StudioSymbol.Terminal, Modifier.size(18.dp), tint)
                                     Spacer(Modifier.width(6.dp))
-                                    Text("工具", color = tint, style = MaterialTheme.typography.labelLarge)
+                                    Text(stringResource(R.string.studio_ui_actions_tools), color = tint, style = MaterialTheme.typography.labelLarge)
                                 }
-                            } else StudioIconButton(StudioSymbol.Terminal, "工具", tint = visual.composerMuted,
+                            } else StudioIconButton(StudioSymbol.Terminal, stringResource(R.string.studio_ui_actions_tools), tint = visual.composerMuted,
                                 enabled = controlsEnabled, onClick = open, modifier = state)
                         }
                         if (directChange != null) {
@@ -523,13 +551,14 @@ private fun StudioComposer(
 @Composable
 internal fun StudioArtifactCard(project: ProjectSession, onClick: () -> Unit, current: Boolean = false, enabled: Boolean = true) {
     val artifact = project.apk ?: return
+    val openArtifactLabel = stringResource(R.string.studio_ui_output_open)
     val colors = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.large
     val interactions = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick, enabled = enabled, interactionSource = interactions,
         modifier = Modifier.fillMaxWidth().studioFocusRing(interactions, shape, enabled).alpha(if (enabled) 1f else .62f)
-            .semantics { contentDescription = "查看构建产物"; role = Role.Button },
+            .semantics { contentDescription = openArtifactLabel; role = Role.Button },
         color = LocalStudioVisuals.current.panel,
         contentColor = colors.onSurface,
         shape = shape,
@@ -542,7 +571,7 @@ internal fun StudioArtifactCard(project: ProjectSession, onClick: () -> Unit, cu
             horizontalArrangement = Arrangement.spacedBy(11.dp),
         ) {
             StudioApkIcon(artifact)
-            StudioApkLabel(artifact, Modifier.weight(1f), detail = if (current) "本次构建" else "工程最近构建")
+            StudioApkLabel(artifact, Modifier.weight(1f), detail = if (current) stringResource(R.string.studio_ui_output_current) else stringResource(R.string.studio_ui_output_recent))
             StudioMark(StudioSymbol.Chevron, Modifier.size(14.dp), colors.onSurfaceVariant)
         }
     }

@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
@@ -40,8 +41,8 @@ internal fun StudioStart(
     val visual = LocalStudioVisuals.current
     val creating = mode == TaskMode.NEW_PROJECT
     val title = when {
-        inProject -> project.name.ifBlank { "当前工程" }
-        creating -> "新建 Android 工程"
+        inProject -> project.name.ifBlank { stringResource(R.string.studio_ui_project_current) }
+        creating -> stringResource(R.string.studio_ui_new_android_project)
         else -> "AAH Studio"
     }
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -57,17 +58,17 @@ internal fun StudioStart(
             textAlign = TextAlign.Center)
         Spacer(Modifier.height(if (compact) 12.dp else 24.dp))
         if (creating) {
-            StartAction(StudioSymbol.Workspace, project.workspaceName.ifBlank { "选择工作区" },
+            StartAction(StudioSymbol.Workspace, project.workspaceName.ifBlank { stringResource(R.string.studio_ui_choose_workspace) },
                 enabled, onWorkspace, Modifier.widthIn(max = 300.dp), accented = false)
         } else {
             val size = LocalDensity.current.fontScale.coerceIn(1f, 1.45f)
             ProjectActionPair(Modifier.widthIn(max = 306.dp * size), iconAndPadding = 20.dp + 20.dp + 8.dp) { button ->
                 if (inProject) {
-                    StartAction(StudioSymbol.Files, "工程文件", enabled, onFiles, button, true)
-                    StartAction(StudioSymbol.Build, "构建 APK", enabled, onBuild, button, false)
+                    StartAction(StudioSymbol.Files, stringResource(R.string.studio_ui_project_files), enabled, onFiles, button, true)
+                    StartAction(StudioSymbol.Build, stringResource(R.string.studio_ui_build_apk), enabled, onBuild, button, false)
                 } else {
-                    StartAction(StudioSymbol.Plus, "新建工程", enabled, onCreate, button, true)
-                    StartAction(StudioSymbol.FolderOpen, "打开工程", enabled, onOpen, button, false)
+                    StartAction(StudioSymbol.Plus, stringResource(R.string.studio_ui_new_project), enabled, onCreate, button, true)
+                    StartAction(StudioSymbol.FolderOpen, stringResource(R.string.studio_ui_open_project), enabled, onOpen, button, false)
                 }
             }
         }

@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -105,7 +106,7 @@ internal fun TaskCenter(queue: StudioQueue, records: List<StudioTaskRecord>, id:
         val wide = maxWidth >= 744.dp && records.isNotEmpty()
         val detail = !wide && selected != null
         val current = selected ?: groups[group]?.firstOrNull()?.takeIf { wide && id.isEmpty() }
-        StudioPageFrame(if (detail) "任务详情" else StudioPage.TASKS.title, { if (detail) select("") else close() }, detail = detail, actions = {
+        StudioPageFrame(if (detail) stringResource(R.string.studio_ui_task_detail) else StudioPage.TASKS.localizedPageTitle(), { if (detail) select("") else close() }, detail = detail, actions = {
             if (!detail && Build.VERSION.SDK_INT >= 33 && !context.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
                 TextButton(onClick = notifications) { Text("开启通知") }
             TextButton(onClick = { budget = true }) { Text("预算") }
@@ -186,7 +187,7 @@ private fun TaskListRow(item: StudioTaskRecord, selected: Boolean, wide: Boolean
                 if (wide) StudioListSelectionMark(selected)
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(item.phase.title, color = item.phase.studioColor(selected), style = MaterialTheme.typography.labelMedium)
+                Text(item.phase.localizedRunPhase(), color = item.phase.studioColor(selected), style = MaterialTheme.typography.labelMedium)
                 Text(remember(item.updatedAtMillis) { studioTime(item.updatedAtMillis) },
                     style = MaterialTheme.typography.bodySmall, color = muted)
                 item.projectLabel?.let { project ->
@@ -228,7 +229,7 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 12.dp, horizontal = 4.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(item.phase.title, color = item.phase.studioColor(),
+            Text(item.phase.localizedRunPhase(), color = item.phase.studioColor(),
                 style = MaterialTheme.typography.labelLarge)
             Text(studioTime(item.updatedAtMillis), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         }
@@ -369,5 +370,5 @@ private fun BudgetDialog(close: () -> Unit) {
             prefs.edit().also { editor -> options.forEachIndexed { i, option -> editor.putInt(option.first, values[i].toInt()) } }.apply()
             close()
         }) { Text("保存") }
-    }, dismissButton = { TextButton(onClick = close) { Text("取消") } })
+    }, dismissButton = { TextButton(onClick = close) { Text(stringResource(R.string.studio_ui_cancel)) } })
 }

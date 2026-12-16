@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -33,49 +34,49 @@ internal fun StudioProjects(
         ) {
             if (hasProject) {
                 PhoneProjectCard(
-                    title = project.name.ifBlank { "Android 工程" },
-                    detail = "进入对话", onClick = openProject, enabled = enabled,
+                    title = project.name.ifBlank { stringResource(R.string.studio_ui_android_project) },
+                    detail = stringResource(R.string.studio_ui_enter_chat), onClick = openProject, enabled = enabled,
                 )
                 Column {
                     ProjectActionPair { button ->
                         FilledTonalButton(onClick = editor, modifier = button, enabled = enabled, shape = MaterialTheme.shapes.medium) {
-                            ToolButtonLabel(StudioSymbol.Files, "工程文件")
+                            ToolButtonLabel(StudioSymbol.Files, stringResource(R.string.studio_ui_project_files))
                         }
                         StudioButton(onClick = build, modifier = button, enabled = enabled, shape = MaterialTheme.shapes.medium) {
-                            ToolButtonLabel(StudioSymbol.Build, "构建 APK")
+                            ToolButtonLabel(StudioSymbol.Build, stringResource(R.string.studio_ui_build_apk))
                         }
                     }
                     StudioToolRow {
-                        buildSigned?.let { StudioToolAction(StudioSymbol.Key, "构建签名 APK", enabled, action = it) }
-                        StudioToolAction(StudioSymbol.Git, "变更审阅", enabled, action = onReview)
-                        onGradle?.let { StudioToolAction(StudioSymbol.History, "Gradle 作业", enabled, action = it) }
+                        buildSigned?.let { StudioToolAction(StudioSymbol.Key, stringResource(R.string.studio_ui_build_signed), enabled, action = it) }
+                        StudioToolAction(StudioSymbol.Git, stringResource(R.string.studio_ui_review_changes), enabled, action = onReview)
+                        onGradle?.let { StudioToolAction(StudioSymbol.History, stringResource(R.string.studio_ui_gradle_jobs), enabled, action = it) }
                     }
                 }
                 if (project.apk != null) StudioArtifactCard(project, onArtifact, enabled = enabled)
                 HorizontalDivider(color = colors.outlineVariant)
                 Column {
                     ToolRow("导入技能", StudioSymbol.Download, importSkill, "SKILL.md 或 ZIP 压缩包", enabled)
-                    ToolRow("更换工程", StudioSymbol.FolderOpen, chooseProject, enabled = enabled)
-                    ToolRow("新建工程", StudioSymbol.Plus, createProject, enabled = enabled)
+                    ToolRow(stringResource(R.string.studio_ui_change_project), StudioSymbol.FolderOpen, chooseProject, enabled = enabled)
+                    ToolRow(stringResource(R.string.studio_ui_new_project), StudioSymbol.Plus, createProject, enabled = enabled)
                 }
             } else {
                 ProjectEntryActions(enabled, chooseProject, createProject)
             }
             HorizontalDivider(color = colors.outlineVariant)
             Column {
-                ToolRow("私有工作区", StudioSymbol.Brackets, privateWorkspace, "Kotlin / Java", enabled)
-                ToolRow(if (hasWorkspace) "更换工作区" else "选择工作区", StudioSymbol.Workspace, chooseWorkspace,
-                    supporting = project.workspaceName.takeIf { hasWorkspace && it.isNotBlank() } ?: "新工程的存放目录",
+                ToolRow(stringResource(R.string.studio_ui_private_workspace), StudioSymbol.Brackets, privateWorkspace, "Kotlin / Java", enabled)
+                ToolRow(if (hasWorkspace) stringResource(R.string.studio_ui_change_workspace) else stringResource(R.string.studio_ui_choose_workspace), StudioSymbol.Workspace, chooseWorkspace,
+                    supporting = project.workspaceName.takeIf { hasWorkspace && it.isNotBlank() } ?: stringResource(R.string.studio_ui_workspace_summary),
                     enabled = enabled)
             }
             if (hasProject || hasWorkspace) {
                 HorizontalDivider(color = colors.outlineVariant)
                 Column {
-                    Text("授权管理", Modifier.padding(start = 10.dp).semantics { heading() },
+                    Text(stringResource(R.string.studio_ui_grant_manage), Modifier.padding(start = 10.dp).semantics { heading() },
                         style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                     StudioToolRow {
-                        if (hasProject) RemoveGrantAction("移除工程授权", enabled) { forget(false) }
-                        if (hasWorkspace) RemoveGrantAction("移除工作区授权", enabled) { forget(true) }
+                        if (hasProject) RemoveGrantAction(stringResource(R.string.studio_ui_grant_revoke_project), enabled) { forget(false) }
+                        if (hasWorkspace) RemoveGrantAction(stringResource(R.string.studio_ui_grant_revoke_workspace), enabled) { forget(true) }
                     }
                 }
             }
@@ -123,7 +124,7 @@ internal fun ProjectEntryActions(enabled: Boolean, select: () -> Unit, create: (
     val visual = LocalStudioVisuals.current
     val native = visual.mode == StudioThemeMode.NATIVE
     Column(Modifier.widthIn(max = 476.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        PhoneProjectCard("打开工程", detail = null, onClick = select, enabled = enabled)
+        PhoneProjectCard(stringResource(R.string.studio_ui_open_project), detail = null, onClick = select, enabled = enabled)
         FilledTonalButton(onClick = create, enabled = enabled, shape = MaterialTheme.shapes.medium,
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = if (native) colors.primaryContainer else visual.action,
@@ -132,7 +133,7 @@ internal fun ProjectEntryActions(enabled: Boolean, select: () -> Unit, create: (
             border = if (native || !enabled) null else BorderStroke(1.dp, visual.actionBorder),
             modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
                 .then(if (enabled) Modifier.studioInkFrame(MaterialTheme.shapes.medium) else Modifier)) {
-            ToolButtonLabel(StudioSymbol.Plus, "新建工程")
+            ToolButtonLabel(StudioSymbol.Plus, stringResource(R.string.studio_ui_new_project))
         }
     }
 }
@@ -181,17 +182,17 @@ internal fun ProjectApkActions(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StudioApkIcon(artifact)
-        StudioApkLabel(artifact, Modifier.weight(1f).semantics { heading() }, detail = "已签名")
+        StudioApkLabel(artifact, Modifier.weight(1f).semantics { heading() }, detail = stringResource(R.string.studio_ui_verified_signed))
     }
     ProjectActionPair { button ->
         StudioButton(onClick = install, modifier = button, enabled = enabled, shape = MaterialTheme.shapes.medium) {
-            ToolButtonLabel(StudioSymbol.Package, "安装 APK")
+            ToolButtonLabel(StudioSymbol.Package, stringResource(R.string.studio_ui_install_apk))
         }
         OutlinedButton(onClick = export, modifier = button, enabled = enabled, shape = MaterialTheme.shapes.medium) {
-            ToolButtonLabel(StudioSymbol.Download, "导出 APK")
+            ToolButtonLabel(StudioSymbol.Download, stringResource(R.string.studio_ui_export_apk))
         }
     }
-    StudioToolAction(StudioSymbol.Eye, "在对话中验收", enabled, action = verify)
+    StudioToolAction(StudioSymbol.Eye, stringResource(R.string.studio_ui_verify_in_chat), enabled, action = verify)
     HorizontalDivider(Modifier.padding(top = 10.dp), color = MaterialTheme.colorScheme.outlineVariant)
     StudioToolAction(screenshot.symbol, screenshot.label, enabled, action = screenshot.toggle)
     screenshot.uri?.let { BuildScreenshotImage(it) }

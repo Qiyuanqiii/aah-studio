@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -112,10 +113,10 @@ private fun DeskProjectDirectory(
                 )
                 if (compactTools) {
                     StudioIconButton(StudioSymbol.Edit, "文件编辑器", enabled = enabled, onClick = { open(null) })
-                    StudioIconButton(StudioSymbol.Git, "变更审阅", enabled = enabled, onClick = onReview)
+                    StudioIconButton(StudioSymbol.Git, stringResource(R.string.studio_ui_review_changes), enabled = enabled, onClick = onReview)
                 } else {
                     StudioToolAction(StudioSymbol.Edit, "文件编辑器", enabled) { open(null) }
-                    StudioToolAction(StudioSymbol.Git, "变更审阅", enabled, action = onReview)
+                    StudioToolAction(StudioSymbol.Git, stringResource(R.string.studio_ui_review_changes), enabled, action = onReview)
                 }
                 Box {
                     StudioIconButton(StudioSymbol.Settings, "目录设置", enabled = enabled,
@@ -127,9 +128,9 @@ private fun DeskProjectDirectory(
                         border = BorderStroke(1.dp, colors.outlineVariant),
                     ) {
                         StudioMenuItems(listOf(
-                            StudioProjectAction(StudioSymbol.FolderOpen, "更换工程", run = select),
-                            StudioProjectAction(StudioSymbol.Plus, "新建工程", run = createProject),
-                            StudioProjectAction(StudioSymbol.Unlink, "移除工程授权", startsGroup = true, run = forget),
+                            StudioProjectAction(StudioSymbol.FolderOpen, stringResource(R.string.studio_ui_change_project), run = select),
+                            StudioProjectAction(StudioSymbol.Plus, stringResource(R.string.studio_ui_new_project), run = createProject),
+                            StudioProjectAction(StudioSymbol.Unlink, stringResource(R.string.studio_ui_grant_revoke_project), startsGroup = true, run = forget),
                         )) { action ->
                             if (menu && active) {
                                 menu = false
@@ -223,9 +224,9 @@ internal fun DeskBuild(
                 onClick = build, enabled = enabled, shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.widthIn(min = if (empty) 172.dp else 128.dp).heightIn(min = 48.dp),
             ) {
-                ToolButtonLabel(StudioSymbol.Build, "构建 APK")
+                ToolButtonLabel(StudioSymbol.Build, stringResource(R.string.studio_ui_build_apk))
             }
-            buildSigned?.let { StudioToolAction(StudioSymbol.Key, "构建签名 APK", enabled, action = it) }
+            buildSigned?.let { StudioToolAction(StudioSymbol.Key, stringResource(R.string.studio_ui_build_signed), enabled, action = it) }
             onGradle?.let { StudioToolAction(StudioSymbol.History, "Gradle 作业", enabled, action = it) }
         }
         project.apk?.let { apk ->
@@ -238,7 +239,8 @@ internal fun DeskBuild(
                 style = MaterialTheme.typography.titleMedium)
             builds.forEach { record ->
                 val local = record.run?.kind == RunKind.BUILD
-                val details = remember(record.phase, record.updatedAtMillis, record.run?.elapsed) {
+                val phaseLabel = record.phase.localizedRunPhase()
+                val details = remember(phaseLabel, record.updatedAtMillis, record.run?.elapsed) {
                     val elapsed = record.run?.elapsed?.takeIf { it > 0L }?.let { millis ->
                         val seconds = millis / 1000
                         when {
@@ -248,7 +250,7 @@ internal fun DeskBuild(
                         }
                     }
                     listOfNotNull(
-                        record.phase.title,
+                        phaseLabel,
                         record.updatedAtMillis.takeIf { it > 0L }?.let(::studioTime),
                         elapsed,
                     ).joinToString(" · ")

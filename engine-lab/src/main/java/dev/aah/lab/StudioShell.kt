@@ -1,5 +1,9 @@
 package dev.aah.lab
 
+import android.view.Window
+import android.view.WindowInsets as PlatformInsets
+import android.view.ViewTreeObserver
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
@@ -12,6 +16,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.animation.fadeIn
@@ -61,9 +67,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.withSaveLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -92,14 +100,17 @@ internal fun StudioDestinations(
     page: StudioPage,
     showNavigation: Boolean,
     onPage: (StudioPage) -> Unit,
+    window: Window,
     content: @Composable () -> Unit,
 ) {
+    val hostTop = studioHostTopInset(window)
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     Surface(modifier = Modifier.studioWindowBackground(), color = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.union(WindowInsets(top = hostTop))),
+            horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.fillMaxWidth().weight(1f)) { content() }
             if (showNavigation && !keyboardVisible) {
                 PhoneNavigation(page) { next ->
@@ -112,6 +123,30 @@ internal fun StudioDestinations(
             }
         }
     }
+}
+
+/** On API 30 Compose may see consumed insets though the real window still covers the status bar/cutout. */
+@Composable
+private fun studioHostTopInset(window: Window): Int {
+    val configuration = LocalConfiguration.current
+    val decor = window.decorView
+    val types = PlatformInsets.Type.statusBars() or PlatformInsets.Type.displayCutout()
+    fun readTop(): Int {
+        val root = decor.rootWindowInsets?.getInsetsIgnoringVisibility(types)?.top ?: 0
+        val metrics = window.windowManager.currentWindowMetrics.windowInsets.getInsetsIgnoringVisibility(types).top
+        return maxOf(root, metrics)
+    }
+    val top = remember(window, configuration) { mutableIntStateOf(readTop()) }
+    DisposableEffect(window, top) {
+        val observer = decor.viewTreeObserver
+        val listener = ViewTreeObserver.OnGlobalLayoutListener { top.intValue = readTop() }
+        observer.addOnGlobalLayoutListener(listener)
+        onDispose {
+            if (observer.isAlive) observer.removeOnGlobalLayoutListener(listener)
+            else decor.viewTreeObserver.removeOnGlobalLayoutListener(listener)
+        }
+    }
+    return top.intValue
 }
 
 // Keep editor and scroll state below a full-page destination without drawing an obscured workspace.
@@ -160,15 +195,15 @@ internal fun StudioShell(
                 ) {
                     if (page == StudioPage.SESSION) {
                         StudioTarget(target, targets, controlsEnabled, Modifier.weight(1f))
-                        if (onHistory != null) StudioIconButton(StudioSymbol.History, "历史对话",
+                        if (onHistory != null) StudioIconButton(StudioSymbol.History, stringResource(R.string.studio_ui_history),
                             enabled = controlsEnabled, onClick = onHistory)
-                        if (onNew != null) StudioIconButton(StudioSymbol.Edit, "新对话",
+                        if (onNew != null) StudioIconButton(StudioSymbol.Edit, stringResource(R.string.studio_ui_new_chat),
                             enabled = controlsEnabled, onClick = onNew)
                     } else {
-                        Text(page.title, Modifier.weight(1f).padding(start = 12.dp).semantics { heading() },
+                        Text(page.localizedPageTitle(), Modifier.weight(1f).padding(start = 12.dp).semantics { heading() },
                             style = MaterialTheme.typography.titleLarge, color = colors.onBackground)
                     }
-                    StudioIconButton(StudioSymbol.Settings, "设置", onClick = onSettings)
+                    StudioIconButton(StudioSymbol.Settings, stringResource(R.string.studio_ui_settings), onClick = onSettings)
                 }
             }
             StudioSwitch(page, "phone destinations", Modifier.weight(1f).fillMaxWidth(),
@@ -253,7 +288,7 @@ private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
                         }, tint)
                     }
                     Spacer(Modifier.height(1.dp))
-                    Text(destination.title, style = MaterialTheme.typography.labelMedium,
+                    Text(destination.localizedPageTitle(), style = MaterialTheme.typography.labelMedium,
                         color = tint,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         textAlign = TextAlign.Center)
