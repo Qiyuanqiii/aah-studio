@@ -1,8 +1,6 @@
 package dev.aah.lab
 
-import android.content.Intent
 import android.net.Uri
-import android.provider.Settings
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.*
+import kotlinx.serialization.json.JsonPrimitive
 
 @Composable
 internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -> Unit,
@@ -294,22 +293,6 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
             withContext(Dispatchers.IO) { library.export(context, v, file, uri) }
         }
     }
-    val installation = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        perform {
-            val matches = withContext(Dispatchers.IO) { v.installed(context) }
-            installed = matches
-            if (matches) "已核验所选版本" else "安装未确认，已保留此版本"
-        }
-    }
-    fun startInstall() = perform {
-        val file = withContext(Dispatchers.IO) { library.file(v, requireNotNull(v.apkPath)) }
-        installation.launch(project.installIntent(ProjectApk(file, v.packageName)))
-        null
-    }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (context.packageManager.canRequestPackageInstalls()) startInstall()
-        else perform { "未获安装来源授权" }
-    }
     val active by queue.active.collectAsState()
     val editable = active?.record?.target != v.project && !busy
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
@@ -333,12 +316,15 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
         catch (e: Exception) { SourceCheck(e.message ?: "无法核对工程源码") }
         if (view == VersionView.RESTORE && local?.canRestore != true) close()
     }
-    fun install() {
-        if (context.packageManager.canRequestPackageInstalls()) startInstall()
-        else perform {
-            permission.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
-            null
-        }
+    fun install() = perform {
+        val path = checkNotNull(v.apkPath)
+        val file = withContext(Dispatchers.IO) { library.file(v, path) }
+        val receipt = queue.foreground().installation.installArchived(
+            ProjectApk(file, v.packageName), v.files.getValue(path), v.certificate,
+        )
+        check(receipt["status"] == JsonPrimitive("installed"))
+        installed = true
+        "已安装并核验所选版本"
     }
     fun launch() = perform {
         installed = withContext(Dispatchers.IO) {
