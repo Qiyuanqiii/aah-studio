@@ -9,11 +9,13 @@ import androidx.core.content.FileProvider
 import java.io.File
 
 internal fun StudioLibrary.saveApk(project: ProjectSession, record: StudioTaskRecord?, input: SourceInput?,
-    apk: ProjectApk, identity: ProjectArtifactIdentity, tests: String?) =
+    apk: ProjectApk, identity: ProjectArtifactIdentity, tests: String?,
+    publishArchive: ((StudioVersion, () -> Unit) -> Unit)? = null,
+) =
     save(requireNotNull(project.uri).toString(), project.name, record, input,
-        outputs = mapOf("${apk.applicationId}-debug.apk" to apk.file),
+        outputs = mapOf(apk.displayName to apk.file),
         packageName = apk.applicationId, certificate = identity.signer, expectedApk = identity.sha256,
-        tests = tests.orEmpty(), summary = record?.task ?: "来源未知")
+        tests = tests.orEmpty(), summary = record?.task ?: "来源未知", publishArchive = publishArchive)
 
 internal fun StudioLibrary.migrate(app: Context, project: ProjectSession) {
     val old = project.apk ?: return

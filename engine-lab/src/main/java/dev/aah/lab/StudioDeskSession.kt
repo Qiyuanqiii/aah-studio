@@ -121,8 +121,7 @@ internal fun StudioSession(
                         val apk = project.apk
                         if (apk != null && title.isNotBlank()) {
                             val currentBuild = (apk.changeId != null && apk.changeId == record?.changeId) ||
-                                (title.startsWith("本机构建 APK · ") && output.trimEnd().substringAfterLast('\n')
-                                    .startsWith("已生成调试 APK · "))
+                                (title.startsWith("本机构建 APK · ") && generatedApkOutput(output))
                             // The desk only navigates to Build; the phone opens project-specific actions.
                             StudioArtifactCard(project, onArtifact, current = currentBuild, enabled = wide || controlsEnabled)
                         }
@@ -164,9 +163,9 @@ private fun StudioTaskResult(
     val response = remember(record?.run?.kind, record?.phase, title, reply, running, trace) {
         when {
             record?.run?.kind == RunKind.BUILD && record.phase == RunPhase.DONE ->
-                localBuildReply(trace, generated = true)
+                localBuildReply(trace, generated = true, customSigning = record.run?.releaseBuild == true)
             record == null && reply.isBlank() && !running && title.startsWith("本机构建 APK · ") ->
-                localBuildReply(trace, generated = trace.trimEnd().substringAfterLast('\n').startsWith("已生成调试 APK · "))
+                localBuildReply(trace, generated = generatedApkOutput(trace))
             else -> reply
         }
     }
@@ -255,20 +254,36 @@ internal fun StudioTaskRecord.displayTaskLog(): String {
     return if (appendNote) body + note else body
 }
 
-internal fun localBuildReply(trace: String, generated: Boolean): String {
+internal fun localBuildReply(trace: String, generated: Boolean, customSigning: Boolean? = null): String {
     val tests = trace.lineSequence().map { it.trim() }
         .lastOrNull { LocalBuildJUnit.matches(it) || LocalBuildAttempt.matches(it) }
         ?.let(LocalBuildJUnit::matchEntire)
     val count = tests?.groupValues?.get(1)?.toIntOrNull() ?: 0
     val failed = tests?.groupValues?.get(2)?.toIntOrNull() ?: 0
+    val apk = if (customSigning ?: signedApkTrace(trace)) "签名 APK" else "调试 APK"
     return when {
         failed > 0 && count == failed -> "$failed 项测试失败。"
         failed > 0 -> "$count 项测试中有 $failed 项失败。"
-        generated && count > 0 -> "$count 项测试通过，已生成调试 APK。"
-        generated -> "已生成调试 APK。"
+        generated && count > 0 -> "$count 项测试通过，已生成$apk。"
+        generated -> "已生成$apk。"
         else -> ""
     }
 }
+
+private const val debugApkLine = "已生成调试 APK · "
+private const val signedApkLine = "已生成签名 APK · "
+
+/** 产物行有两种措辞：未导入自有密钥的调试包与导入自有密钥后的签名包，两者都算构建成功。 */
+private fun artifactLine(line: String): Boolean =
+    line.startsWith(debugApkLine) || line.startsWith(signedApkLine)
+
+/** 桌面只认输出的最后一行：它要么是产物行，要么这次构建没成。 */
+internal fun generatedApkOutput(output: String): Boolean =
+    artifactLine(output.trimEnd().substringAfterLast('\n'))
+
+/** 回执措辞跟随实际签名方式：只有导入自有密钥构建的包才叫签名 APK。 */
+internal fun signedApkTrace(trace: String): Boolean =
+    trace.lineSequence().map { it.trim() }.lastOrNull(::artifactLine)?.startsWith(signedApkLine) == true
 
 @Composable
 private fun StudioExecutionRecord(trace: String, running: Boolean, record: StudioTaskRecord?) {
@@ -539,7 +554,7 @@ internal fun StudioApkLabel(artifact: ProjectApk, modifier: Modifier, detail: St
     val size = remember(artifact, context) { Formatter.formatShortFileSize(context, artifact.file.length()) }
     Column(modifier) {
         Text(
-            artifact.applicationId + "-debug.apk",
+            artifact.displayName,
             style = MaterialTheme.typography.titleSmall,
             maxLines = 1,
             overflow = TextOverflow.MiddleEllipsis,

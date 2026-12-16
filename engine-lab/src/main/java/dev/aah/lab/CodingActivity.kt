@@ -4,6 +4,7 @@ import android.Manifest
 import android.os.Bundle
 import android.net.Uri
 import android.util.Log
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.Settings as AndroidSettings
@@ -338,10 +339,15 @@ open class CodingActivity : ComponentActivity() {
                         catch (e: Exception) { notice = e.message ?: "安装失败" }
                     }
                 }
+                var exportingApk by remember { mutableStateOf<ProjectApk?>(null) }
                 val saveApk = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")) { target ->
-                    val built = project.apk
-                    if (target != null && built != null) scope.launch {
-                        try { withContext(Dispatchers.IO) { project.export(target, built) }; notice = "已导出 APK" }
+                    val built = exportingApk
+                    exportingApk = null
+                    if (target != null && (built == null || built != project.apk)) {
+                        notice = "构建产物已更改，请重新选择导出"
+                    } else if (target != null && built != null) scope.launch {
+                        try { withContext(Dispatchers.IO) { project.export(target, built) }; notice = "已导出 · ${built.displayName}" }
+                        catch (cancel: CancellationException) { throw cancel }
                         catch (failure: Exception) { notice = "导出失败 · ${failure.message}" }
                     }
                 }
@@ -510,8 +516,24 @@ open class CodingActivity : ComponentActivity() {
                     enqueue("本机构建 APK · " + project.name, TaskMode.PROJECT, RunKind.BUILD)
                 }
 
+                fun buildManuallySigned() {
+                    if (!controlsEnabled || project.uri == null) return
+                    showMode(TaskMode.PROJECT)
+                    drafting = false
+                    enqueue("本机自有签名构建 · " + project.name, TaskMode.PROJECT, RunKind.BUILD, releaseBuild = true)
+                }
+
                 fun install() = installArtifact()
-                fun export() { project.apk?.let { saveApk.launch(it.applicationId + "-debug.apk") } }
+                fun export() {
+                    if (exportingApk != null) return
+                    val artifact = project.apk ?: return
+                    exportingApk = artifact
+                    try { saveApk.launch(artifact.displayName) }
+                    catch (_: ActivityNotFoundException) {
+                        exportingApk = null
+                        notice = "未找到系统保存位置"
+                    }
+                }
                 fun openSettings() { submitAfterSettings = false; editSettings = true }
                 fun closeSettings() {
                     showExtensionSettings = false
@@ -556,6 +578,7 @@ open class CodingActivity : ComponentActivity() {
                             add(StudioProjectAction(StudioSymbol.Files, "工程文件") { openProjectFile(null) })
                             add(StudioProjectAction(StudioSymbol.Build, "构建 APK", run = ::localBuild))
                         }
+                        add(StudioProjectAction(StudioSymbol.Key, "构建签名 APK", run = ::buildManuallySigned))
                         add(StudioProjectAction(StudioSymbol.Check, "构建预检", run = preflight))
                         add(StudioProjectAction(StudioSymbol.Git, "变更审阅", run = review))
                         add(StudioProjectAction(StudioSymbol.Download, "导入技能", run = importSkill))
@@ -731,7 +754,7 @@ open class CodingActivity : ComponentActivity() {
                                     createProject = ::beginProject, onReview = review, importSkill = importSkill, refreshKey = fileRevision)
                                 DeskTab.BUILD -> DeskBuild(project, controlsEnabled, buildScreenshot,
                                     select = { chooseTree.launch(project.uri) }, build = ::localBuild,
-                                    install = ::install, export = ::export, verify = ::prepareUiCheck,
+                                    buildSigned = ::buildManuallySigned, install = ::install, export = ::export, verify = ::prepareUiCheck,
                                     createProject = ::beginProject, onGradle = gradleJobs,
                                     builds = remember(records, currentProject) {
                                         records.filter { item ->
@@ -755,7 +778,7 @@ open class CodingActivity : ComponentActivity() {
                                     chooseProject = { chooseTree.launch(project.uri) },
                                     chooseWorkspace = { chooseWorkspace.launch(project.workspaceUri) },
                                     forget = { forgetWorkspace = it }, editor = { openProjectFile(null) },
-                                    build = ::localBuild, onArtifact = ::openArtifactActions,
+                                    build = ::localBuild, buildSigned = ::buildManuallySigned, onArtifact = ::openArtifactActions,
                                     privateWorkspace = { showMode(TaskMode.CODE) })
                             } else session()
                         }
@@ -999,6 +1022,7 @@ open class CodingActivity : ComponentActivity() {
     private fun enqueue(
         title: String, mode: TaskMode, kind: RunKind,
         attachments: StudioTurnAttachments = StudioTurnAttachments(), displayed: StudioTaskRecord? = null,
+        releaseBuild: Boolean = false,
     ): Boolean {
         val submitted = try {
             val model = settings.takeIf { kind == RunKind.MODEL }
@@ -1014,7 +1038,7 @@ open class CodingActivity : ComponentActivity() {
             val limits = getSharedPreferences("studio-budget", MODE_PRIVATE)
             val run = StudioRun(kind, name, approvalMode, limits.getInt("requests", 48),
                 limits.getInt("minutes", 30), limits.getInt("repairs", 3),
-                engine = if (kind == RunKind.MODEL) defaultEngine else AgentEngineKind.CODEX)
+                engine = if (kind == RunKind.MODEL) defaultEngine else AgentEngineKind.CODEX, releaseBuild = releaseBuild)
             try {
                 queue.submit(record.copy(run = run, hasTurnAttachments = !attachments.isEmpty), attachments)
             } catch (failure: Exception) {

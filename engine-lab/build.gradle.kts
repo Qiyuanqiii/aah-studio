@@ -84,6 +84,8 @@ dependencies {
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("org.eclipse.jgit:org.eclipse.jgit:7.8.1.202611041320-r")
     implementation("com.google.re2j:re2j:1.8")
+    // Only ReleaseSigningStore uses this provider instance; never installed into Android's provider order.
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     implementation("io.github.optimumcode:json-schema-validator-jvm:0.5.4")
     implementation("org.yaml:snakeyaml:2.4")
     implementation(platform("androidx.compose:compose-bom:2026.03.00"))

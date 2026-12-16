@@ -20,6 +20,7 @@ internal fun StudioProjects(
     chooseProject: () -> Unit, chooseWorkspace: () -> Unit, forget: (Boolean) -> Unit,
     editor: () -> Unit, build: () -> Unit, onArtifact: () -> Unit,
     privateWorkspace: () -> Unit, onReview: () -> Unit, onGradle: (() -> Unit)?, importSkill: () -> Unit,
+    buildSigned: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val hasProject = project.uri != null
@@ -45,6 +46,7 @@ internal fun StudioProjects(
                         }
                     }
                     StudioToolRow {
+                        buildSigned?.let { StudioToolAction(StudioSymbol.Key, "构建签名 APK", enabled, action = it) }
                         StudioToolAction(StudioSymbol.Git, "变更审阅", enabled, action = onReview)
                         onGradle?.let { StudioToolAction(StudioSymbol.History, "Gradle 作业", enabled, action = it) }
                     }

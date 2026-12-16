@@ -176,7 +176,9 @@ internal class StudioLibrary(private val root: File) {
     fun save(project: String, name: String, record: StudioTaskRecord?, source: SourceInput?,
         outputs: Map<String, File> = emptyMap(), texts: Map<String, String> = emptyMap(),
         packageName: String = "", certificate: String = "", tests: String = "", summary: String = "",
-        expectedApk: String? = null, credentials: List<String> = emptyList()): StudioVersion = synchronized(lock) {
+        expectedApk: String? = null, credentials: List<String> = emptyList(),
+        publishArchive: ((StudioVersion, () -> Unit) -> Unit)? = null,
+    ): StudioVersion = synchronized(lock) {
         require(project.isNotBlank() && outputs.keys.intersect(texts.keys).isEmpty())
         val id = UUID.randomUUID().toString()
         val tmp = root.resolve(".$id")
@@ -216,7 +218,8 @@ internal class StudioLibrary(private val root: File) {
                 source?.stamps.orEmpty(), source?.omitted?.joinToString("、")?.take(800) ?: "没有对应的源码快照",
                 packageName, certificate, redactTaskText(tests).take(1600), outputs.values.firstOrNull()?.name.orEmpty())
             writeIndex(tmp, version)
-            Files.move(tmp.toPath(), folder(id).toPath(), ATOMIC_MOVE)
+            val makeVisible = { Files.move(tmp.toPath(), folder(id).toPath(), ATOMIC_MOVE); Unit }
+            if (publishArchive == null) makeVisible() else publishArchive(version, makeVisible)
             version
         } finally { if (tmp.exists()) tmp.deleteRecursively() }
     }

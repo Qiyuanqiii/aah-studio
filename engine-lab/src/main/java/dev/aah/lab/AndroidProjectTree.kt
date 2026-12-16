@@ -836,7 +836,7 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         }
     }
 
-    fun createBuildSnapshot(): ProjectBuildSnapshot = access {
+    fun createBuildSnapshot(rejectSigningMaterial: Boolean = false): ProjectBuildSnapshot = access {
         val source = findDocument(rootId) ?: throw ProjectAccessException("所选项目目录已移动或删除，请重新选择")
         if (!source.directory || child(rootId, "app")?.directory != true) {
             throw ProjectAccessException("项目缺少 app 模块")
@@ -846,6 +846,9 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         try {
             walk("", source) { path, document ->
                 if (path.isNotEmpty()) {
+                    if (rejectSigningMaterial) check(!looksLikeBuildSigningMaterial(path)) {
+                        "本机 APK 构建不会打包密钥或口令文件；请将这类文件移出工程目录后重试"
+                    }
                     val staged = snapshot.root.toPath().resolve(path).normalize()
                     check(staged.startsWith(snapshot.root.toPath())) { "临时构建路径无效 $path" }
                     if (document.directory) {

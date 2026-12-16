@@ -37,7 +37,8 @@ internal fun StudioDeliveryDialog(
                 val current = artifact != null && artifact.file.name == (apk["name"] as? JsonPrimitive)?.contentOrNull
                 val installed = delivery["install"] is JsonObject
                 ToolRow(
-                    label = if (name.isBlank()) "APK" else "$name-debug.apk",
+                    label = if (current) checkNotNull(artifact).displayName
+                        else if (name.isNotBlank()) "$name.apk" else "APK",
                     symbol = StudioSymbol.Package,
                     supporting = when {
                         !current && installed -> "历史构建，曾核验安装"

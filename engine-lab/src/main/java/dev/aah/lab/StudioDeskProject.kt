@@ -196,7 +196,7 @@ internal fun DeskBuild(
     project: ProjectSession, enabled: Boolean, screenshot: BuildScreenshot,
     select: () -> Unit, build: () -> Unit, install: () -> Unit, export: () -> Unit, verify: () -> Unit,
     createProject: () -> Unit, onGradle: (() -> Unit)?,
-    builds: List<StudioTaskRecord>, onTask: (String) -> Unit,
+    builds: List<StudioTaskRecord>, onTask: (String) -> Unit, buildSigned: (() -> Unit)? = null,
 ) {
     if (project.uri == null) {
         DeskOpenProject(enabled, select, createProject)
@@ -225,6 +225,7 @@ internal fun DeskBuild(
             ) {
                 ToolButtonLabel(StudioSymbol.Build, "构建 APK")
             }
+            buildSigned?.let { StudioToolAction(StudioSymbol.Key, "构建签名 APK", enabled, action = it) }
             onGradle?.let { StudioToolAction(StudioSymbol.History, "Gradle 作业", enabled, action = it) }
         }
         project.apk?.let { apk ->
@@ -253,7 +254,7 @@ internal fun DeskBuild(
                     ).joinToString(" · ")
                 }
                 ToolRow(
-                    label = if (local) details else record.task,
+                    label = if (record.run?.releaseBuild == true) "自有签名构建 · $details" else if (local) details else record.task,
                     symbol = if (local) StudioSymbol.Build else StudioSymbol.Chat,
                     supporting = details.takeUnless { local },
                     onClick = { onTask(record.changeId) },

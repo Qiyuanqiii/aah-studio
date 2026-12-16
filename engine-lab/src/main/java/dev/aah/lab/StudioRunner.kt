@@ -1,8 +1,11 @@
 package dev.aah.lab
 
 import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.PowerManager
+import android.provider.DocumentsContract
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -125,14 +128,40 @@ internal class StudioRunner(
 
     private fun artifact(apk: ProjectApk?) {
         if (execution.record.phase.ended) return
+        require(apk?.customSigning != true) { "自有签名 APK 须通过专用发布门禁" }
         if (apk != null) {
             val identity = inspectProjectArtifact(this, apk)
             val version = library.saveApk(externalProject, execution.record, input, apk, identity, compiler?.lastBuildTestReport)
             development.facts("version" to version.id, "tests" to compiler?.lastBuildTestReport,
-                "installed" to null, "verified" to null, "installOutcome" to null, "apk" to identity.sha256)
+                "installed" to null, "verified" to null, "installOutcome" to null, "apk" to identity.sha256,
+                "releaseSigner" to null)
             line("已归档 · ${identity.applicationId}")
         } else input = null
         externalProject.rememberApk(apk?.copy(changeId = execution.record.changeId))
+    }
+
+    private suspend fun publishSignedArtifact(apk: ProjectApk, signing: ManualApkSigning) {
+        val buildContext = currentCoroutineContext()
+        check(apk.customSigning)
+        val task = execution.record
+        val identity = inspectProjectArtifact(this, apk)
+        check(identity.signer == signing.protectedSource.sha256)
+        val tests = compiler?.lastBuildTestReport
+        library.saveApk(externalProject, task, input, apk, identity, tests, publishArchive = { version, makeVisible ->
+            signing.publishWhileConfirmed {
+                execution.publishSignedBuild {
+                    signing.verifyProjectBeforePublication()
+                    // A time-budget cancellation can cancel the job before persisting a new phase.
+                    buildContext.ensureActive()
+                    makeVisible()
+                    development.facts("version" to version.id, "tests" to tests,
+                        "installed" to null, "verified" to null, "installOutcome" to null,
+                        "apk" to identity.sha256, "releaseSigner" to identity.signer)
+                    externalProject.rememberApk(apk.copy(changeId = task.changeId))
+                }
+            }
+        })
+        line("已归档 · ${identity.applicationId}")
     }
 
     private fun projectTools(protectFileClearing: Boolean = false, task: StudioTaskRecord = execution.record): AndroidProjectTools {
@@ -145,6 +174,7 @@ internal class StudioRunner(
     private fun attachCompiler(tools: AndroidProjectTools) {
         compiler = tools
         tools.captureInput = ::capture
+        tools.onSignedArtifact = ::publishSignedArtifact
         tools.beforePackage = { tests ->
             try {
                 execution.enforceLiveToolScope("build_apk", JsonObject(emptyMap()))
@@ -184,6 +214,61 @@ internal class StudioRunner(
         ).also(::attachCompiler)
     }
 
+    private suspend fun prepareManualSigning(
+        tree: AndroidProjectTree, selection: Long, applicationId: String,
+    ): ManualApkSigning {
+        fun checkProject() {
+            check(queue.project.uri == tree.uri && queue.project.directorySelection == selection) {
+                "工程或目录授权已变更，请重新开始签名构建"
+            }
+        }
+        suspend fun checkBuildTarget() {
+            boundary()
+            withContext(Dispatchers.Main.immediate) { checkProject() }
+            runInterruptible {
+                tree.checkAccess()
+                check(!tree.hasGradleWrapper()) { "工程的构建方式已变更；Gradle 工程请使用自己的签名配置" }
+            }
+        }
+        checkBuildTarget()
+        val signingStore = ReleaseSigningStore(this)
+        fun identity() = signingStore.identity()?.takeIf { it.sha256.length == 64 }
+            ?: error("请先在设置中导入 PKCS12 签名密钥")
+        val selected = runInterruptible { identity().selection() }
+        val provider = requireNotNull(tree.uri.authority)
+        val document = if (tree.uri.pathSegments.size > 2) DocumentsContract.getDocumentId(tree.uri)
+            else DocumentsContract.getTreeDocumentId(tree.uri)
+        requestApproval(StudioApprovalPrompt(
+            title = "使用自有密钥签名本次 APK？",
+            message = "仅对下面的工程和这一次构建签名。不会安装 APK、发送密钥或把此许可交给模型。",
+            details = listOf(
+                "工程：${externalProject.name}",
+                "目录：$provider / $document",
+                "应用包名：$applicationId",
+                "签名别名：${selected.alias}",
+                "证书 SHA-256：${selected.sha256}",
+            ),
+        ), ::checkProject)
+        suspend fun assertCurrent() {
+            checkBuildTarget()
+            runInterruptible { identity().requireSelection(selected) }
+        }
+        suspend fun loadConfirmedKey(): dev.aah.apkpack.ReleaseSigningKey {
+            checkBuildTarget()
+            return runInterruptible { checkNotNull(identity().requireSelection(selected).toReleaseSigningKey()) }
+        }
+        fun verifyProjectBeforePublication() {
+            checkProject()
+            check(checkUriPermission(tree.uri.originalGrant(), android.os.Process.myPid(), android.os.Process.myUid(),
+                Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED) {
+                "工程目录授权已失效，未发布 APK"
+            }
+        }
+        return ManualApkSigning(::loadConfirmedKey, ::assertCurrent, selected, ::verifyProjectBeforePublication) { publish ->
+            signingStore.publishIfCurrent(selected, publish)
+        }
+    }
+
     suspend fun runTask(): StudioRunCompletion {
         boundary()
         val record = execution.record
@@ -202,13 +287,40 @@ internal class StudioRunner(
         val digest = state.fact("apk")
         if (archived != null && digest != null && state.attempt > 1) {
             externalProject.recoverArtifact(library, archived, digest)
-            if (state.kind == RunKind.BUILD) return StudioRunCompletion("已核验本次归档 APK", "已构建 APK")
+            if (state.kind == RunKind.BUILD) {
+                val recovered = checkNotNull(externalProject.apk)
+                check(recovered.customSigning == state.releaseBuild) { "归档 APK 的签名类型与本次构建不一致" }
+                if (state.releaseBuild) {
+                    val signed = inspectProjectArtifact(this, recovered)
+                    check(signed.signer == state.fact("releaseSigner")) { "归档 APK 的证书与本次构建不一致" }
+                    val note = releaseSigningNote(signed.signer)
+                    line(note)
+                    return StudioRunCompletion("已核验本次归档签名 APK\n$note", "已构建自有签名 APK")
+                }
+                return StudioRunCompletion("已核验本次归档调试 APK", "已构建 APK")
+            }
         }
         if (state.testsOnly && projectTree != null) {
             reconcile()
             return finishTestsOnly(projectTree)
         }
         // Before loading model settings, collecting approvals or paying for a summary.
+        if (state.releaseBuild) {
+            check(state.kind == RunKind.BUILD && mode == TaskMode.PROJECT && record.scope.target == record.target) {
+                "仅手动选择的当前工程可使用自有签名"
+            }
+            val tree = requireNotNull(projectTree)
+            val projectUri = tree.uri
+            val selection = withContext(Dispatchers.Main.immediate) {
+                check(queue.project.uri == projectUri) { "当前工程已变更，请重新开始签名构建" }
+                queue.project.directorySelection
+            }
+            val summary = projectTools().buildManuallySignedApk { applicationId ->
+                prepareManualSigning(tree, selection, applicationId)
+            }
+            boundary()
+            return StudioRunCompletion(summary, "已构建自有签名 APK")
+        }
         val buildCheck = projectTree?.let {
             runInterruptible { it.buildPreflight(record.dependencyTasks()) { gradleWorker } }
         }
