@@ -487,7 +487,7 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
             ToolDialogFrame("文件预览", StudioSymbol.Eye, close) {
                 Text(file, Modifier.padding(vertical = 10.dp), style = MaterialTheme.typography.bodyMedium,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
-                ArchiveFile(library, v, file, Modifier.weight(1f).fillMaxWidth())
+                ArchiveFile(library, v, file, Modifier.weight(1f).fillMaxWidth(), showSource = true)
             }
         }
         VersionView.INFO -> ToolDialogFrame("版本信息与校验值", StudioSymbol.Shield, close) {
@@ -634,20 +634,64 @@ private fun VersionEvidence(v: StudioVersion, library: StudioLibrary, close: () 
 }
 
 @Composable
-private fun ArchiveFile(library: StudioLibrary, version: StudioVersion, file: String, modifier: Modifier) {
-    val content by produceState<Result<String>?>(null, version.id, file) {
-        value = null
-        value = try { Result.success(withContext(Dispatchers.IO) { library.file(version, file).readText() }) }
-        catch (e: CancellationException) { throw e }
-        catch (e: Exception) { Result.failure(e) }
+private fun ArchiveFile(
+    library: StudioLibrary, version: StudioVersion, file: String, modifier: Modifier, showSource: Boolean = false,
+) = key(version.id, file) {
+    val markup = file.hasOfflinePreview
+    var preview by rememberSaveable { mutableStateOf(true) }
+    var pages by remember { mutableStateOf(listOf(ProjectTextPosition())) }
+    val first = pages.last()
+    val firstPage = pages.size == 1
+    val content = key(first) {
+        produceState<Result<ProjectTextPage>?>(null) {
+            value = try {
+                Result.success(runInterruptible(Dispatchers.IO) {
+                    // Validate and read the immutable archive, never its live project counterpart.
+                    val stored = library.file(version, file)
+                    if (!markup) ProjectTextPage(stored.readText())
+                    else {
+                        val full = firstPage && stored.length() <= MAX_OFFLINE_PREVIEW_BYTES
+                        ProjectTextReader(stored.inputStream()).use { source ->
+                            val limit = if (full) MAX_OFFLINE_PREVIEW_BYTES + 1 else 12_000
+                            source.readPage(first, limit, if (full) limit else 250)
+                        }
+                    }
+                })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }.value
     }
-    Box(modifier, contentAlignment = Alignment.Center) {
-        val text = content?.getOrNull()
-        when {
-            content == null -> CircularProgressIndicator()
-            text == null -> ToolNotice(content?.exceptionOrNull()?.message ?: "无法读取文件", error = true)
-            file.isSvg() && text.isNotEmpty() -> StudioSvgPreview(text, Modifier.fillMaxSize())
-            else -> ArchiveText(text)
+    val page = content?.getOrNull()
+    val canPreview = markup && firstPage && page != null && page.next == null
+    val paged = markup && page != null && !canPreview
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        if (showSource && canPreview) StudioFilePreviewModes(file, preview, { preview = it })
+        if (paged) StudioPreviewPagedNotice()
+        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+            when {
+                content == null -> CircularProgressIndicator()
+                page == null -> ToolNotice(content.exceptionOrNull()?.message ?: "无法读取文件", error = true)
+                paged && !showSource -> Unit
+                else -> StudioFilePreviewBody(file, page.content, canPreview, preview,
+                    loadAssets = { path, html -> library.openOfflinePreviewAssets(version, path, html) },
+                    assetsNotice = "本版缺少部分关联资源，仅显示此版本已归档的内容。") {
+                    ArchiveText(page.content)
+                }
+            }
+        }
+        if (showSource && paged) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically) {
+                StudioIconButton(StudioSymbol.Back, "上一页", enabled = pages.size > 1,
+                    onClick = { if (pages.size > 1) pages = pages.dropLast(1) })
+                Text("第 ${pages.size} 页", style = MaterialTheme.typography.labelLarge)
+                val next = page?.next
+                StudioIconButton(StudioSymbol.Chevron, "下一页", enabled = next != null,
+                    onClick = { if (next != null) pages = pages + next })
+            }
         }
     }
 }

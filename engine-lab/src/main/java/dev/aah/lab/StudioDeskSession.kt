@@ -127,7 +127,7 @@ internal fun StudioSession(
                             StudioArtifactCard(project, onArtifact, current = currentBuild, enabled = wide || controlsEnabled)
                         }
                         StudioProjectFileLinks(files, controlsEnabled, preview, onReview) { path ->
-                            if (split && path.isSvg()) {
+                            if (split && path.hasOfflinePreview) {
                                 selected = path
                                 closed = false
                             } else onSource(path)

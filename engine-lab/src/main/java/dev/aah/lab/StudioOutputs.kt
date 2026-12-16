@@ -33,23 +33,23 @@ internal fun String.isSvg() = endsWith(".svg", ignoreCase = true)
 internal data class StudioFiles(
     val changed: List<String> = emptyList(),
     val delivered: List<String> = emptyList(),
-    val otherSvg: List<String> = emptyList(),
+    val otherPreviews: List<String> = emptyList(),
     val error: String? = null,
 ) {
-    val taskFiles = (changed + delivered).distinct().sortedByDescending { it.isSvg() }
-    val paths = taskFiles + otherSvg
-    val featured = taskFiles.firstOrNull { it.isSvg() }
+    val taskFiles = (changed + delivered).distinct().sortedByDescending { it.hasOfflinePreview }
+    val paths = taskFiles + otherPreviews
+    val featured = taskFiles.firstOrNull { it.hasOfflinePreview }
 }
 
 internal val StudioTaskRecord.deliveryChangeId: String?
     get() = (delivery?.get("change_id") as? JsonPrimitive)?.contentOrNull
 
 internal fun studioFiles(record: StudioTaskRecord?, changed: List<String>?, project: List<String>): StudioFiles {
-    if (changed == null) return StudioFiles(otherSvg = project.filter { it.isSvg() })
+    if (changed == null) return StudioFiles(otherPreviews = project.filter { it.hasOfflinePreview })
     val receipt = record?.takeIf { it.deliveryChangeId == it.changeId }?.delivery
     val delivered = (receipt?.get("files") as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
     val attributed = (changed + delivered).toSet()
-    return StudioFiles(changed, delivered, project.filter { it.isSvg() && it !in attributed })
+    return StudioFiles(changed, delivered, project.filter { it.hasOfflinePreview && it !in attributed })
 }
 
 @Composable
@@ -96,7 +96,7 @@ internal fun StudioProjectFileLinks(
         val names = remember(paths) { paths.groupingBy { it.substringAfterLast('/') }.eachCount() }
         val fileRow: @Composable (String) -> Unit = { path ->
             val name = path.substringAfterLast('/')
-            ToolRow(name, if (path.isSvg()) StudioSymbol.Eye else StudioSymbol.Code,
+            ToolRow(name, if (path.hasOfflinePreview) StudioSymbol.Eye else StudioSymbol.Code,
                 onClick = { allFiles = false; open(path) }, enabled = enabled, selected = preview == path,
                 supporting = if ((names[name] ?: 0) > 1) path.substringBeforeLast('/', "") else null)
         }
@@ -110,13 +110,13 @@ internal fun StudioProjectFileLinks(
             }
         }
     }
-    if (files.otherSvg.isNotEmpty()) {
+    if (files.otherPreviews.isNotEmpty()) {
         var menu by remember(active) { mutableStateOf(false) }
         Box {
-            StudioToolAction(StudioSymbol.Folder, "工程中的 SVG", active, Modifier.studioMenuState(menu && active)) { menu = true }
+            StudioToolAction(StudioSymbol.Folder, "工程中的预览文件", active, Modifier.studioMenuState(menu && active)) { menu = true }
             DropdownMenu(menu && active, onDismissRequest = { menu = false }, containerColor = colors.surface,
                 shape = MaterialTheme.shapes.medium) {
-                files.otherSvg.forEach { path ->
+                files.otherPreviews.forEach { path ->
                     DropdownMenuItem(text = {
                         Column {
                             Text(path.substringAfterLast('/'), maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
@@ -134,16 +134,15 @@ internal fun StudioProjectFileLinks(
 @Composable
 internal fun StudioPreviewPane(
     uri: Uri, path: String, revision: Int, onClose: () -> Unit, onEdit: () -> Unit, enabled: Boolean, modifier: Modifier,
-) = key(uri, path, revision) {
+) = key(uri, path) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
-    var code by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var source by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
+    var page by remember(revision) { mutableStateOf<ProjectTextPage?>(null) }
+    var error by remember(revision) { mutableStateOf<String?>(null) }
+    var preview by rememberSaveable { mutableStateOf(true) }
+    LaunchedEffect(revision) {
         try {
-            val document = runInterruptible(Dispatchers.IO) { AndroidProjectTree(context, uri).openEditorFile(path, null) }
-            if (document.page.next == null) code = document.page.content else error = "文件较大，请打开文件分页查看"
+            page = runInterruptible(Dispatchers.IO) { AndroidProjectTree(context, uri).openEditorFile(path, null).page }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (failure: Exception) {
@@ -160,21 +159,21 @@ internal fun StudioPreviewPane(
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             StudioIconButton(StudioSymbol.Close, "关闭预览", onClick = onClose)
         }
+        val document = page
+        val canPreview = document != null && document.next == null
+        if (document?.next != null) StudioPreviewPagedNotice(Modifier.padding(horizontal = 10.dp))
         Box(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
-            val content = code
             when {
-                error != null -> Text(error.orEmpty(), color = colors.error)
-                content == null -> CircularProgressIndicator()
-                else -> StudioSwitch(source, "workspace preview", order = { if (it) 1 else 0 }) { showCode ->
-                    if (showCode) StudioCodeField(path, content, onChange = {}, editable = false, modifier = Modifier.fillMaxSize())
-                    else StudioSvgPreview(content, Modifier.fillMaxSize())
+                error != null -> ToolNotice(error.orEmpty(), error = true)
+                document == null -> CircularProgressIndicator()
+                else -> StudioFilePreviewBody(path, document.content, canPreview, preview,
+                    loadAssets = { documentPath, html -> AndroidProjectTree(context, uri).openOfflinePreviewAssets(documentPath, html) }) {
+                    StudioCodeField(path, document.content, onChange = {}, editable = false, modifier = Modifier.fillMaxSize())
                 }
             }
         }
         FlowRow(Modifier.fillMaxWidth().padding(6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            StudioChoices(listOf("预览", "源码"), if (source) 1 else 0, enabled = code != null) {
-                source = it == 1
-            }
+            if (canPreview) StudioFilePreviewModes(path, preview, { preview = it })
             StudioToolAction(StudioSymbol.Files, "打开文件", enabled, action = onEdit)
         }
     }
