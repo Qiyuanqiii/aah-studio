@@ -166,7 +166,8 @@ internal fun StudioPreviewPane(
             when {
                 error != null -> ToolNotice(error.orEmpty(), error = true)
                 document == null -> CircularProgressIndicator()
-                else -> StudioFilePreviewBody(path, document.content, canPreview, preview) {
+                else -> StudioFilePreviewBody(path, document.content, canPreview, preview,
+                    loadAssets = { documentPath, html -> AndroidProjectTree(context, uri).openOfflinePreviewAssets(documentPath, html) }) {
                     StudioCodeField(path, document.content, onChange = {}, editable = false, modifier = Modifier.fillMaxSize())
                 }
             }

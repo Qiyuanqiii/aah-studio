@@ -29,15 +29,20 @@ final class StudioOfflinePreviewFixture {
     }
 
     static AutoCloseable versions(Context context, Uri project, String name, String path, String old, String current) {
+        return versionsWithFiles(context, project, name, Map.of(path, old), Map.of(path, current));
+    }
+
+    static AutoCloseable versionsWithFiles(Context context, Uri project, String name,
+            Map<String, String> old, Map<String, String> current) {
         StudioLibrary library = StudioQueue.Companion.get(context).getLibrary();
         StudioVersion first = library.save(project.toString(), name, null, null, Map.of(),
-                Map.of(path, old), "", "", "", "Original private fixture", null, List.of());
+                old, "", "", "", "Original private fixture", null, List.of());
         StudioVersion second;
         try {
             // StudioLibrary indexes by wall-clock milliseconds.
             android.os.SystemClock.sleep(30);
             second = library.save(project.toString(), name, null, null, Map.of(),
-                    Map.of(path, current), "", "", "", "Current private fixture", null, List.of());
+                    current, "", "", "", "Current private fixture", null, List.of());
         } catch (RuntimeException | Error e) {
             library.remove(first);
             throw e;

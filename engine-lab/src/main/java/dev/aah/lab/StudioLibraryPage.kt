@@ -675,7 +675,11 @@ private fun ArchiveFile(
                 content == null -> CircularProgressIndicator()
                 page == null -> ToolNotice(content.exceptionOrNull()?.message ?: "无法读取文件", error = true)
                 paged && !showSource -> Unit
-                else -> StudioFilePreviewBody(file, page.content, canPreview, preview) { ArchiveText(page.content) }
+                else -> StudioFilePreviewBody(file, page.content, canPreview, preview,
+                    loadAssets = { path, html -> library.openOfflinePreviewAssets(version, path, html) },
+                    assetsNotice = "本版缺少部分关联资源，仅显示此版本已归档的内容。") {
+                    ArchiveText(page.content)
+                }
             }
         }
         if (showSource && paged) {

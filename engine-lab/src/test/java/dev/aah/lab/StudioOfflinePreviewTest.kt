@@ -20,13 +20,14 @@ class StudioOfflinePreviewTest {
         assertTrue(prepareOfflinePreview("scene.html", "   ") is OfflinePreviewDocument.Unavailable)
     }
 
-    @Test fun selfContainedPreviewRejectsLinkedResourcesAndAuthoredHttpDirectives() {
+    @Test fun selfContainedPreviewOmitsUnusableLinkedResourcesAndAuthoredHttpDirectives() {
         val withStylesheet = """<!doctype html><link rel="stylesheet" href="style.css"><p>Example</p>"""
         val withPageDirective = """<!doctype html><meta http-equiv="content-language" content="zh"><p>Example</p>"""
         for (source in listOf(withStylesheet, withPageDirective)) {
-            val preview = prepareOfflinePreview("example.html", source)
-            assertTrue(preview is OfflinePreviewDocument.Unavailable)
-            assertTrue("源码" in (preview as OfflinePreviewDocument.Unavailable).message)
+            val preview = ready("example.html", source)
+            assertFalse("style.css" in preview)
+            assertFalse("content-language" in preview)
+            assertTrue("Example" in preview)
         }
         val plain = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">""" +
             """<style>p{color:teal}</style><p>离线</p>"""
