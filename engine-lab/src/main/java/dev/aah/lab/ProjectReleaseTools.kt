@@ -1,10 +1,8 @@
 package dev.aah.lab
 
 import android.app.PendingIntent
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
@@ -13,16 +11,18 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
-import androidx.core.content.IntentCompat
+import androidx.lifecycle.Lifecycle
 import java.io.File
+import java.io.OutputStream
 import java.security.MessageDigest
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
@@ -36,38 +36,66 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
 internal class ProjectInstallation(private val activity: ComponentActivity) {
-    private var pending: CompletableDeferred<Unit>? = null
-    private val launcher = activity.activityResultRegistry.register(
-        "install-task-apk", activity, ActivityResultContracts.StartActivityForResult(),
-    ) {
-        val result = pending
-        pending = null
-        result?.complete(Unit)
-    }
-
     suspend fun install(
         project: ProjectSession, apk: ProjectApk,
         checkScope: () -> Unit = {}, beforeInstall: () -> Unit = {},
     ): JsonObject {
-        val identity = runInterruptible(Dispatchers.IO) { inspectProjectArtifact(activity, apk) }
-        when (projectInstallStart(installedMatches(identity), activity.packageManager.canRequestPackageInstalls())) {
-            ProjectInstallStart.INSTALLED -> return installedReceipt(identity)
-            ProjectInstallStart.SOURCE_PERMISSION -> {
-                openAndWait(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")), checkScope)
-                checkScope()
-                if (!activity.packageManager.canRequestPackageInstalls())
-                    throw ProjectInstallRefused("blocked", "系统未授权 AAH 安装应用")
+        val target = withContext(Dispatchers.Main.immediate) { project.uri }
+        return performInstall(apk, checkScope = {
+            check(project.uri == target && project.apk == apk) { "当前工程或构建产物已变更" }
+            checkScope()
+        }, beforeInstall = beforeInstall)
+    }
+
+    suspend fun installApproved(
+        project: ProjectSession, approved: ProjectReleaseTarget,
+        checkScope: () -> Unit, beforeInstall: () -> Unit,
+    ): JsonObject = performInstall(approved.artifact, expectedSha = approved.identity.sha256,
+        expectedSigner = approved.identity.signer, checkScope = {
+            check(project.uri == approved.project && project.apk == approved.artifact) { "已批准的工程或构建产物已变更" }
+            checkScope()
+        }, beforeInstall = beforeInstall)
+
+    suspend fun installArchived(apk: ProjectApk, expectedSha: String, expectedSigner: String): JsonObject =
+        performInstall(apk, archived = true, expectedSha = expectedSha, expectedSigner = expectedSigner)
+
+    private suspend fun performInstall(
+        apk: ProjectApk, archived: Boolean = false, expectedSha: String? = null, expectedSigner: String? = null,
+        checkScope: () -> Unit = {}, beforeInstall: () -> Unit = {},
+    ): JsonObject {
+        if (!installLock.tryLock()) throw ProjectInstallRefused("blocked", "已有 APK 正在等待安装结果")
+        try {
+            withContext(Dispatchers.Main.immediate) { checkScope() }
+            val identity = runInterruptible(Dispatchers.IO) {
+                inspectInstallFile(activity, apk, archived).also {
+                    check((expectedSha == null || expectedSha == it.sha256) &&
+                        (expectedSigner == null || expectedSigner == it.signer)) { "已批准的 APK 签名或摘要已变更" }
+                }
             }
-            ProjectInstallStart.PROCEED -> Unit
+            val installed = installedProjectUid(activity, identity) != null
+            withContext(Dispatchers.Main.immediate) { checkScope() }
+            when (projectInstallStart(installed, activity.packageManager.canRequestPackageInstalls())) {
+                ProjectInstallStart.INSTALLED -> return installedReceipt(identity)
+                ProjectInstallStart.SOURCE_PERMISSION -> {
+                    openAndWait(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${activity.packageName}")), checkScope)
+                    if (!activity.packageManager.canRequestPackageInstalls())
+                        throw ProjectInstallRefused("blocked", "系统未授权 AAH 安装应用")
+                }
+                ProjectInstallStart.PROCEED -> Unit
+            }
+            awaitInstallerForeground()
+            withContext(Dispatchers.Main.immediate) { checkScope() }
+            commit(apk, identity, checkScope, beforeInstall)
+            val verified = withTimeoutOrNull(6_000) {
+                while (installedProjectUid(activity, identity) == null) delay(175)
+                true
+            } ?: false
+            if (!verified) throw ProjectInstallRefused("unknown", "系统安装器返回后，未找到与本次 APK 一致的已安装应用")
+            return installedReceipt(identity)
+        } finally {
+            installLock.unlock()
         }
-        withContext(Dispatchers.Main.immediate) { check(project.apk == apk) { "当前构建产物已变更" } }
-        commit(apk, identity, beforeInstall)
-        val verified = withTimeoutOrNull(6_000) {
-            while (!installedMatches(identity)) delay(175)
-            true
-        } ?: false
-        if (!verified) throw ProjectInstallRefused("unknown", "系统安装器返回后，未找到与本次 APK 一致的已安装应用")
-        return installedReceipt(identity)
     }
 
     private fun installedReceipt(identity: ProjectArtifactIdentity) = buildJsonObject {
@@ -76,52 +104,56 @@ internal class ProjectInstallation(private val activity: ComponentActivity) {
         put("sha256", identity.sha256)
     }
 
-    /** The session result is the only place a refused install reports its status and reason. */
-    private suspend fun commit(apk: ProjectApk, identity: ProjectArtifactIdentity, beforeInstall: () -> Unit) {
+    /** Register and release each resource even if create/open/write is cancelled during a dispatcher handoff. */
+    private suspend fun commit(
+        apk: ProjectApk, identity: ProjectArtifactIdentity, checkScope: () -> Unit, beforeInstall: () -> Unit,
+    ) {
         val installer = activity.packageManager.packageInstaller
-        val action = activity.packageName + ".install-result"
-        val results = Channel<Intent>(Channel.UNLIMITED)
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) { intent?.let { results.trySend(it) } }
-        }
-        var session: PackageInstaller.Session? = null
-        var sessionId = -1
-        var settled = false
+        val lifetime = ProjectInstallSessionLifetime(installer::abandonSession)
+        var subscription: ProjectInstallResults.Subscription? = null
+        var callback: PendingIntent? = null
         try {
-            ContextCompat.registerReceiver(activity, receiver, IntentFilter(action), ContextCompat.RECEIVER_EXPORTED)
-            val (id, opened) = withContext(Dispatchers.IO) {
+            val (id, opened) = runInterruptible(Dispatchers.IO) {
                 val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
                 params.setAppPackageName(identity.applicationId)
-                val created = installer.createSession(params)
-                val open = installer.openSession(created)
-                open.openWrite("base.apk", 0, apk.file.length()).use { output ->
-                    apk.file.inputStream().use { it.copyTo(output) }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+                    params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
+                val created = installer.createSession(params).also(lifetime::created)
+                val open = installer.openSession(created).also { lifetime.opened(it::close) }
+                open.openWrite("base.apk", 0, identity.bytes).use { output ->
+                    copyProjectInstallApk(apk.file, output, identity)
                     open.fsync(output)
                 }
                 created to open
             }
-            sessionId = id
-            session = opened
-            withContext(Dispatchers.Main.immediate) { beforeInstall() }
-            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-            val callback = PendingIntent.getBroadcast(activity, id, Intent(action).setPackage(activity.packageName), flags)
-            withContext(Dispatchers.IO) { opened.commit(callback.intentSender) }
-            while (true) {
-                val result = withTimeoutOrNull(150_000) { results.receive() }
-                    ?: throw ProjectInstallRefused("unknown", "等待系统安装结果超时，请在系统中完成或取消后重试")
-                if (result.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1) != id) continue
-                val status = result.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
-                if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-                    val confirm = IntentCompat.getParcelableExtra(result, Intent.EXTRA_INTENT, Intent::class.java)
+            val listener = ProjectInstallResults.subscribe(id, identity.applicationId).also { subscription = it }
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+            val destination = Intent(activity, ProjectInstallResultReceiver::class.java).apply {
+                action = PROJECT_INSTALL_RESULT_ACTION
+                data = Uri.fromParts(PROJECT_INSTALL_RESULT_SCHEME, listener.token, null)
+            }
+            val sender = PendingIntent.getBroadcast(activity, id, destination, flags).also { callback = it }
+            // Scope validation, durable admission and PackageInstaller handoff share the same main-thread turn.
+            withContext(Dispatchers.Main.immediate) {
+                ensureInstallerForeground()
+                checkScope()
+                beforeInstall()
+                opened.commit(sender.intentSender)
+            }
+            val result = withTimeoutOrNull(INSTALL_TIMEOUT) {
+                var event = listener.receive()
+                while (event.status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                    val confirm = event.confirmation
                         ?: throw ProjectInstallRefused("unknown", "系统安装器未提供确认页面")
-                    openAndWait(confirm)
-                    continue
+                    openAndWait(confirm, checkScope)
+                    event = listener.receive()
                 }
-                settled = true
-                if (status == PackageInstaller.STATUS_SUCCESS) return
-                val message = result.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
-                throw ProjectInstallRefused(projectInstallReason(status), message.ifBlank { "系统安装器未给出原因" })
+                event
+            } ?: throw ProjectInstallRefused("unknown", "等待系统安装结果超时，请核对设备中的安装状态")
+            lifetime.terminal()
+            if (result.status != PackageInstaller.STATUS_SUCCESS) {
+                val message = redactTaskText(result.detail).filterNot(Char::isISOControl).take(350)
+                throw ProjectInstallRefused(projectInstallReason(result.status), message.ifBlank { "系统安装器未给出原因" })
             }
         } catch (refused: ProjectInstallRefused) {
             throw refused
@@ -130,38 +162,71 @@ internal class ProjectInstallation(private val activity: ComponentActivity) {
         } catch (changed: StudioTaskScopeChanged) {
             throw changed
         } catch (failure: Exception) {
-            // Session setup and commit fail before the system reports anything, so no status exists to map.
             val reason = if (failure is SecurityException) "blocked" else "unknown"
-            throw ProjectInstallRefused(reason, failure.message ?: failure.javaClass.simpleName)
+            throw ProjectInstallRefused(reason, redactTaskText(failure.message ?: failure.javaClass.simpleName).take(350))
         } finally {
-            session?.close()
-            results.close()
-            runCatching { activity.unregisterReceiver(receiver) }
-            if (!settled && sessionId >= 0) runCatching { installer.abandonSession(sessionId) }
+            withContext(NonCancellable + Dispatchers.IO) {
+                subscription?.close()
+                runCatching { callback?.cancel() }
+                lifetime.dispose()
+            }
         }
     }
 
-    private suspend fun installedMatches(identity: ProjectArtifactIdentity): Boolean = runInterruptible(Dispatchers.IO) {
-        val info = try { activity.packageManager.getPackageInfo(identity.applicationId, PackageManager.GET_SIGNING_CERTIFICATES) }
-        catch (_: PackageManager.NameNotFoundException) { return@runInterruptible false }
-        if (info.packageName != identity.applicationId ||
-            info.signingInfo?.apkContentsSigners?.singleOrNull()?.toByteArray()?.inputStream()?.studioHash() != identity.signer) return@runInterruptible false
-        val installed = checkNotNull(info.applicationInfo)
-        val systemFlags = ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
-        check(installed.flags and systemFlags == 0) { "当前包名属于系统应用" }
-        val file = File(installed.sourceDir)
-        installed.splitSourceDirs.isNullOrEmpty() && file.length() == identity.bytes && projectApkSha256(file) == identity.sha256
+    private fun installerInForeground() = !activity.isFinishing && !activity.isDestroyed &&
+        activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+
+    private fun ensureInstallerForeground() {
+        if (!installerInForeground()) throw ProjectInstallRefused("blocked", "请返回 AAH 前台进行系统安装")
     }
 
-    private suspend fun openAndWait(intent: Intent, beforeLaunch: () -> Unit = {}) = withContext(Dispatchers.Main.immediate) {
-        check(pending == null) { "请先关闭上一次系统安装页面" }
+    private suspend fun awaitInstallerForeground() = withContext(Dispatchers.Main.immediate) {
+        // ActivityResult can arrive during ON_START, just before the caller actually resumes.
+        withTimeoutOrNull(1_500) {
+            while (!installerInForeground() && !activity.isDestroyed && !activity.isFinishing) delay(16)
+        }
+        ensureInstallerForeground()
+    }
+
+    private suspend fun openAndWait(intent: Intent, beforeLaunch: () -> Unit) = withContext(Dispatchers.Main.immediate) {
+        awaitInstallerForeground()
         beforeLaunch()
         val result = CompletableDeferred<Unit>()
-        pending = result
-        try { launcher.launch(intent) }
-        catch (failure: Exception) { pending = null; throw failure }
-        check(withTimeoutOrNull(150_000) { result.await(); true } == true) { "等待系统安装页面超时，请在系统中完成或取消后重试" }
+        // A distinct callback key prevents late activity results from finishing another install.
+        val launcher = activity.activityResultRegistry.register(
+            "install-task-apk-${UUID.randomUUID()}", ActivityResultContracts.StartActivityForResult(),
+        ) { result.complete(Unit) }
+        try {
+            launcher.launch(intent)
+            withTimeoutOrNull(INSTALL_TIMEOUT) { result.await() }
+                ?: throw ProjectInstallRefused("unknown", "等待系统安装页面超时，请核对设备中的安装状态")
+        } finally {
+            launcher.unregister()
+        }
     }
+
+    private companion object {
+        const val INSTALL_TIMEOUT = 150_000L
+        val installLock = Mutex()
+    }
+}
+
+internal fun copyProjectInstallApk(file: File, output: OutputStream, identity: ProjectArtifactIdentity) {
+    val digest = MessageDigest.getInstance("SHA-256")
+    var written = 0L
+    file.inputStream().use { input ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            check(!Thread.currentThread().isInterrupted) { "APK 安装已取消" }
+            val count = input.read(buffer)
+            if (count < 0) break
+            written += count
+            check(written <= identity.bytes) { "安装时 APK 大小发生变化" }
+            digest.update(buffer, 0, count)
+            output.write(buffer, 0, count)
+        }
+    }
+    check(written == identity.bytes && digest.digest().toHexString() == identity.sha256) { "安装时 APK 摘要发生变化" }
 }
 
 /** Stable semantics for a system installer status; the raw status message is reported next to it. */
@@ -190,16 +255,73 @@ internal class ProjectInstallRefused(val reason: String, val detail: String) :
 
 internal data class ProjectArtifactIdentity(val applicationId: String, val bytes: Long, val sha256: String, val signer: String)
 
-internal fun inspectProjectArtifact(activity: android.content.Context, apk: ProjectApk): ProjectArtifactIdentity {
+internal data class ProjectReleaseTarget(
+    val project: Uri, val artifact: ProjectApk, val version: String, val identity: ProjectArtifactIdentity,
+) {
+    fun requireCurrent(context: Context, session: ProjectSession, record: StudioTaskRecord) {
+        val run = requireNotNull(record.run)
+        check(session.uri == project && session.apk == artifact && record.target == project.toString() &&
+            record.changeId == artifact.changeId && run.fact("version") == version &&
+            run.fact("apk") == identity.sha256) { "当前工程或已批准的 APK 发生变化" }
+        check(context.checkUriPermission(project.originalGrant(), android.os.Process.myPid(), android.os.Process.myUid(),
+            Intent.FLAG_GRANT_READ_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED) { "当前工程目录授权已失效" }
+    }
+}
+
+internal suspend fun projectReleaseTarget(
+    context: Context, session: ProjectSession, execution: StudioTaskExecution,
+): ProjectReleaseTarget {
+    val (project, artifact, version) = withContext(Dispatchers.Main.immediate) {
+        val current = execution.record
+        val project = checkNotNull(session.uri) { "请先选择工程" }
+        val artifact = checkNotNull(session.apk) { "请先构建本工程 APK" }
+        val version = checkNotNull(current.run?.fact("version")) { "须使用本次构建产物" }
+        check(artifact.changeId == current.changeId && current.target == project.toString()) { "须使用本次构建产物" }
+        Triple(project, artifact, version)
+    }
+    val identity = runInterruptible(Dispatchers.IO) {
+        AndroidProjectTree(context, project).checkAccess()
+        inspectProjectArtifact(context, artifact)
+    }
+    return ProjectReleaseTarget(project, artifact, version, identity).also {
+        withContext(Dispatchers.Main.immediate) { it.requireCurrent(context, session, execution.record) }
+    }
+}
+
+internal fun inspectProjectArtifact(activity: Context, apk: ProjectApk): ProjectArtifactIdentity =
+    inspectInstallFile(activity, apk, archived = false)
+
+private fun inspectInstallFile(activity: Context, apk: ProjectApk, archived: Boolean): ProjectArtifactIdentity {
     val file = apk.file.canonicalFile
-    check(file.parentFile == File(activity.filesDir, "project-apks").canonicalFile && file.isFile) { "本次构建产物不可用" }
+    val root = File(activity.filesDir, if (archived) "library" else "project-apks").canonicalFile
+    check(file.isFile && if (archived) file.toPath().startsWith(root.toPath()) else file.parentFile == root) {
+        "本次构建产物不可用"
+    }
     val info = checkNotNull(activity.packageManager.getPackageArchiveInfo(file.path, PackageManager.GET_SIGNING_CERTIFICATES)) {
         "无法解析本次 APK"
     }
     check(info.packageName == apk.applicationId && info.packageName != activity.packageName &&
-        info.signingInfo?.apkContentsSigners?.isNotEmpty() == true) { "本次 APK 的包名或签名无效" }
-    return ProjectArtifactIdentity(info.packageName, file.length(), projectApkSha256(file), info.signingInfo!!.apkContentsSigners.single().toByteArray().inputStream().studioHash())
+        info.signingInfo?.apkContentsSigners?.size == 1) { "本次 APK 的包名或签名无效" }
+    return ProjectArtifactIdentity(info.packageName, file.length(), projectApkSha256(file),
+        info.signingInfo!!.apkContentsSigners.single().toByteArray().inputStream().studioHash())
 }
+
+/** A UID is useful for scoped diagnostics only if Android still has the exact approved APK installed. */
+internal suspend fun installedProjectUid(context: Context, identity: ProjectArtifactIdentity): Int? =
+    runInterruptible(Dispatchers.IO) {
+        val info = try { context.packageManager.getPackageInfo(identity.applicationId, PackageManager.GET_SIGNING_CERTIFICATES) }
+        catch (_: PackageManager.NameNotFoundException) { return@runInterruptible null }
+        val installed = info.applicationInfo ?: return@runInterruptible null
+        val systemFlags = ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
+        check(installed.flags and systemFlags == 0) { "当前包名属于系统应用" }
+        if (info.packageName != identity.applicationId ||
+            info.signingInfo?.apkContentsSigners?.singleOrNull()?.toByteArray()?.inputStream()?.studioHash() != identity.signer)
+            return@runInterruptible null
+        val file = File(installed.sourceDir)
+        installed.uid.takeIf {
+            installed.splitSourceDirs.isNullOrEmpty() && file.length() == identity.bytes && projectApkSha256(file) == identity.sha256
+        }
+    }
 
 internal fun projectApkSha256(file: File): String {
     val digest = MessageDigest.getInstance("SHA-256")
@@ -224,6 +346,7 @@ internal class ProjectReleaseTools(
     private val protectDangerous: Boolean,
     private val buildTestReport: () -> String?,
     private val inspectImage: suspend (ByteArray) -> String,
+    private val takeInstallApproval: () -> ProjectReleaseTarget,
 ) {
     private val library = queue.library
     private val development = StudioDevelopment(execution)
@@ -251,15 +374,15 @@ internal class ProjectReleaseTools(
 
     private suspend fun install(): String {
         checkedTree()
-        val artifact = withContext(Dispatchers.Main.immediate) { checkNotNull(project.apk) { "请先构建 APK" } }
-        val run = requireNotNull(execution.record.run)
-        check(artifact.changeId == execution.record.changeId && run.fact("version") != null &&
-            run.fact("apk") == projectApkSha256(artifact.file)) { "须使用本次构建产物" }
+        val approval = takeInstallApproval()
+        val artifact = approval.artifact
         val installer = withContext(Dispatchers.Main.immediate) { queue.foreground().installation }
         val result = try {
-            installer.install(project, artifact,
-                checkScope = { execution.enforceLiveToolScope("install_project_apk", JsonObject(emptyMap())) },
-                beforeInstall = execution::admitProjectInstall)
+            installer.installApproved(project, approval,
+                checkScope = {
+                    execution.enforceLiveToolScope("install_project_apk", JsonObject(emptyMap()))
+                    approval.requireCurrent(queue.app, project, execution.record)
+                }, beforeInstall = execution::admitProjectInstall)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (denied: ToolApprovalDenied) {
@@ -273,7 +396,7 @@ internal class ProjectReleaseTools(
                 refused?.let { "${it.reason} · ${it.detail}" } ?: failure.message.orEmpty())
             throw failure
         }
-        development.facts("installed" to run.fact("version"), "installReceipt" to result.toString())
+        development.facts("installed" to approval.version, "installReceipt" to result.toString())
         library.evidence(execution.record.changeId, artifact.file.name, "系统安装", "已核验包名、签名与 APK 摘要")
         installed = artifact.file.name to result
         return result.toString()

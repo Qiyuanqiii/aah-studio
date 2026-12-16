@@ -1,8 +1,6 @@
 package dev.aah.lab
 
-import android.content.Intent
 import android.net.Uri
-import android.provider.Settings
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.*
+import kotlinx.serialization.json.JsonPrimitive
 
 @Composable
 internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -> Unit,
@@ -294,26 +293,6 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
             withContext(Dispatchers.IO) { library.export(context, v, file, uri) }
         }
     }
-    val installation = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        perform {
-            val matches = withContext(Dispatchers.IO) { v.installed(context) }
-            installed = matches
-            when {
-                matches -> "已核验所选版本"
-                result.resultCode == android.app.Activity.RESULT_CANCELED -> "系统安装页已取消或被拒绝，未检测到本版"
-                else -> "安装未确认，已保留此版本"
-            }
-        }
-    }
-    fun startInstall() = perform {
-        val file = withContext(Dispatchers.IO) { library.file(v, requireNotNull(v.apkPath)) }
-        installation.launch(project.installIntent(ProjectApk(file, v.packageName)))
-        null
-    }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (context.packageManager.canRequestPackageInstalls()) startInstall()
-        else perform { "未获安装来源授权" }
-    }
     val active by queue.active.collectAsState()
     val editable = active?.record?.target != v.project && !busy
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
@@ -337,12 +316,15 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
         catch (e: Exception) { SourceCheck(e.message ?: "无法核对工程源码") }
         if (view == VersionView.RESTORE && local?.canRestore != true) close()
     }
-    fun install() {
-        if (context.packageManager.canRequestPackageInstalls()) startInstall()
-        else perform {
-            permission.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}")))
-            null
-        }
+    fun install() = perform {
+        val path = checkNotNull(v.apkPath)
+        val file = withContext(Dispatchers.IO) { library.file(v, path) }
+        val receipt = queue.foreground().installation.installArchived(
+            ProjectApk(file, v.packageName), v.files.getValue(path), v.certificate,
+        )
+        check(receipt["status"] == JsonPrimitive("installed"))
+        installed = true
+        "已安装并核验所选版本"
     }
     fun launch() = perform {
         installed = withContext(Dispatchers.IO) {
@@ -491,7 +473,7 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
             ToolDialogFrame("文件预览", StudioSymbol.Eye, close) {
                 Text(file, Modifier.padding(vertical = 10.dp), style = MaterialTheme.typography.bodyMedium,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
-                ArchiveFile(library, v, file, Modifier.weight(1f).fillMaxWidth())
+                ArchiveFile(library, v, file, Modifier.weight(1f).fillMaxWidth(), showSource = true)
             }
         }
         VersionView.INFO -> ToolDialogFrame("版本信息与校验值", StudioSymbol.Shield, close) {
@@ -638,20 +620,64 @@ private fun VersionEvidence(v: StudioVersion, library: StudioLibrary, close: () 
 }
 
 @Composable
-private fun ArchiveFile(library: StudioLibrary, version: StudioVersion, file: String, modifier: Modifier) {
-    val content by produceState<Result<String>?>(null, version.id, file) {
-        value = null
-        value = try { Result.success(withContext(Dispatchers.IO) { library.file(version, file).readText() }) }
-        catch (e: CancellationException) { throw e }
-        catch (e: Exception) { Result.failure(e) }
+private fun ArchiveFile(
+    library: StudioLibrary, version: StudioVersion, file: String, modifier: Modifier, showSource: Boolean = false,
+) = key(version.id, file) {
+    val markup = file.hasOfflinePreview
+    var preview by rememberSaveable { mutableStateOf(true) }
+    var pages by remember { mutableStateOf(listOf(ProjectTextPosition())) }
+    val first = pages.last()
+    val firstPage = pages.size == 1
+    val content = key(first) {
+        produceState<Result<ProjectTextPage>?>(null) {
+            value = try {
+                Result.success(runInterruptible(Dispatchers.IO) {
+                    // Validate and read the immutable archive, never its live project counterpart.
+                    val stored = library.file(version, file)
+                    if (!markup) ProjectTextPage(stored.readText())
+                    else {
+                        val full = firstPage && stored.length() <= MAX_OFFLINE_PREVIEW_BYTES
+                        ProjectTextReader(stored.inputStream()).use { source ->
+                            val limit = if (full) MAX_OFFLINE_PREVIEW_BYTES + 1 else 12_000
+                            source.readPage(first, limit, if (full) limit else 250)
+                        }
+                    }
+                })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }.value
     }
-    Box(modifier, contentAlignment = Alignment.Center) {
-        val text = content?.getOrNull()
-        when {
-            content == null -> CircularProgressIndicator()
-            text == null -> ToolNotice(content?.exceptionOrNull()?.message ?: "无法读取文件", error = true)
-            file.isSvg() && text.isNotEmpty() -> StudioSvgPreview(text, Modifier.fillMaxSize())
-            else -> ArchiveText(text)
+    val page = content?.getOrNull()
+    val canPreview = markup && firstPage && page != null && page.next == null
+    val paged = markup && page != null && !canPreview
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        if (showSource && canPreview) StudioFilePreviewModes(file, preview, { preview = it })
+        if (paged) StudioPreviewPagedNotice()
+        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+            when {
+                content == null -> CircularProgressIndicator()
+                page == null -> ToolNotice(content.exceptionOrNull()?.message ?: "无法读取文件", error = true)
+                paged && !showSource -> Unit
+                else -> StudioFilePreviewBody(file, page.content, canPreview, preview,
+                    loadAssets = { path, html -> library.openOfflinePreviewAssets(version, path, html) },
+                    assetsNotice = "本版缺少部分关联资源，仅显示此版本已归档的内容。") {
+                    ArchiveText(page.content)
+                }
+            }
+        }
+        if (showSource && paged) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically) {
+                StudioIconButton(StudioSymbol.Back, "上一页", enabled = pages.size > 1,
+                    onClick = { if (pages.size > 1) pages = pages.dropLast(1) })
+                Text("第 ${pages.size} 页", style = MaterialTheme.typography.labelLarge)
+                val next = page?.next
+                StudioIconButton(StudioSymbol.Chevron, "下一页", enabled = next != null,
+                    onClick = { if (next != null) pages = pages + next })
+            }
         }
     }
 }

@@ -12,6 +12,7 @@ import dev.aah.lab.compiler.JavaLibraryModule
 import dev.aah.maven.MavenCentralResolver
 import dev.aah.lab.compiler.ComposeSdkCompiler
 import java.io.File
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.util.UUID
@@ -26,7 +27,82 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-internal data class ProjectApk @JvmOverloads constructor(val file: File, val applicationId: String, val changeId: String? = null)
+internal data class ProjectApk @JvmOverloads constructor(
+    val file: File, val applicationId: String, val changeId: String? = null, val customSigning: Boolean = false,
+) {
+    val displayName get() = projectApkName(applicationId, customSigning)
+}
+
+internal fun projectApkName(applicationId: String, customSigning: Boolean) =
+    "$applicationId-${if (customSigning) "signed" else "debug"}.apk"
+
+internal class ManualApkSigning(
+    val loadConfirmedKey: suspend () -> ReleaseSigningKey,
+    val assertCurrent: suspend () -> Unit,
+    val protectedSource: SigningSelection,
+    val verifyProjectBeforePublication: () -> Unit,
+    val publishWhileConfirmed: (() -> Unit) -> Unit,
+)
+
+private val signingFileNames = setOf("keystore.properties", "signing.properties", "secrets.properties")
+private val signingFileExtensions = setOf("jks", "keystore", "p12", "pfx", "pkcs12", "pk8", "key", "ppk")
+private val pemBoundaryStart = "-----BEGIN ".toByteArray(Charsets.US_ASCII)
+private val pemPrivateEnd = "PRIVATE KEY-----".toByteArray(Charsets.US_ASCII)
+
+internal fun looksLikeBuildSigningMaterial(path: String): Boolean {
+    val name = path.substringAfterLast('/').lowercase()
+    return name in signingFileNames || name.substringAfterLast('.', "") in signingFileExtensions
+}
+
+// A PEM can contain several certificates before the key; do not inspect only its beginning.
+// The build snapshot already bounds each file to 16 MiB. Retain only scanner state across reads.
+private fun InputStream.containsPrivatePemBoundary(): Boolean {
+    val chunk = ByteArray(8192)
+    var prefix = 0
+    var suffix = 0
+    var inHeader = false
+    try {
+        while (true) {
+            if (Thread.currentThread().isInterrupted) throw CancellationException("已停止检查构建签名材料")
+            val length = read(chunk)
+            if (length == -1) return false
+            for (i in 0 until length) {
+                val byte = chunk[i]
+                if (!inHeader) {
+                    if (byte == pemBoundaryStart[prefix]) prefix++
+                    else prefix = if (byte == '-'.code.toByte()) {
+                        if (prefix <= 5) minOf(prefix + 1, 5) else 1
+                    } else 0
+                    if (prefix == pemBoundaryStart.size) {
+                        inHeader = true
+                        prefix = 0
+                    }
+                } else if (byte == '\r'.code.toByte() || byte == '\n'.code.toByte()) {
+                    inHeader = false
+                    suffix = 0
+                } else {
+                    if (byte == pemPrivateEnd[suffix]) suffix++
+                    else suffix = if (byte == pemPrivateEnd.first()) 1 else 0
+                    if (suffix == pemPrivateEnd.size) return true
+                }
+            }
+        }
+    } finally { chunk.fill(0) }
+}
+
+internal fun File.checkPrivatePemIsAbsent() {
+    walkTopDown().filter { it.isFile && it.extension.equals("pem", ignoreCase = true) }.forEach { pem ->
+        check(!pem.inputStream().use { it.containsPrivatePemBoundary() }) {
+            "本机 APK 构建不会打包 PEM 私钥；请将它移出工程目录"
+        }
+    }
+}
+
+internal fun File.checkSigningSourceIsAbsent(selected: SigningSelection) {
+    val found = walkTopDown().any { it.isFile && it.length() == selected.sourceSize &&
+        it.inputStream().studioHash() == selected.sourceSha256 }
+    check(!found) { "构建输入中有已导入的签名密钥原文件；请将它移出工程后重试" }
+}
 
 internal class AndroidProjectTools(
     private val context: Context,
@@ -46,6 +122,7 @@ internal class AndroidProjectTools(
     @Volatile var lastBuildTestReport: String? = null
         private set
     var beforePackage: (DeviceCompiler.Result?) -> Unit = {}
+    var onSignedArtifact: suspend (ProjectApk, ManualApkSigning) -> Unit = { _, _ -> error("未获批准的签名产物入口") }
 
     override suspend fun createProject(directoryName: String, applicationId: String, appName: String): String {
         check(currentTree == null) { "本次任务已经选定工程目录" }
@@ -241,12 +318,19 @@ internal class AndroidProjectTools(
         projectJUnitResult(tests)
     }
 
-    override suspend fun buildApk(): String = withContext(Dispatchers.IO) {
+    override suspend fun buildApk(): String = buildApkWith(null)
+
+    /** Not available through SampleTools, the model, or any Gradle Worker. */
+    suspend fun buildManuallySignedApk(approve: suspend (String) -> ManualApkSigning): String =
+        buildApkWith(approve)
+
+    private suspend fun buildApkWith(approve: (suspend (String) -> ManualApkSigning)?): String = withContext(Dispatchers.IO) {
         lastBuildSucceeded = false
         lastBuildTestReport = null
-        onArtifact(null)
+        if (approve == null) onArtifact(null)
         check(runInterruptible { tree.hasAppModule() }) { "此目录没有 app 模块，无法构建 Android APK" }
         if (runInterruptible { tree.hasGradleWrapper() }) {
+            check(approve == null) { "自有签名仅用于本机内置构建；Gradle 工程请使用自己的签名配置" }
             val worker = gradleBuild ?: throw TaskHold(RunPhase.REVIEW, "此工程需要 Gradle 构建器，请先在工程工具中进行构建预检")
             report("使用工程指定的 Gradle 构建")
             val (apk, diagnostics, testReport) = worker(tree)
@@ -259,10 +343,8 @@ internal class AndroidProjectTools(
             report(summary)
             return@withContext "$diagnostics\n$summary"
         }
-        // A saved configuration that cannot be read fails the build here; it never degrades to the device key.
-        val releaseKey = runInterruptible { ReleaseSigningStore(context).identity() }.toReleaseSigningKey()
-        compileOffline(tree, "android-build-", capture = captureInput) { result ->
-            val (work, project, builder, resources, sdk, compilation) = result
+        compileOffline(tree, "android-build-", capture = captureInput, forApk = true, approve = approve) { result ->
+            val (work, project, builder, resources, sdk, compilation, signing) = result
             val tests = compilation.tests
             lastBuildTestReport = tests?.output
             val testSummary = tests?.output ?: "工程中没有 JUnit 测试"
@@ -270,24 +352,38 @@ internal class AndroidProjectTools(
             beforePackage(tests)
             check(tests == null || tests.passed) { testSummary }
             currentCoroutineContext().ensureActive()
-            report(if (releaseKey == null) "打包并校验签名" else "使用导入的自有密钥打包并校验签名")
+            val releaseKey = signing?.loadConfirmedKey?.invoke()
+            report(if (releaseKey == null) "打包并校验签名" else "使用已确认的自有密钥打包并校验签名")
             val output = builder.assemble(resources, compilation.dex, sdk.dependencyDex,
-                sdk.runtimeEntries + compilation.runtimeEntries, work.resolve("debug.apk"), releaseKey)
+                sdk.runtimeEntries + compilation.runtimeEntries,
+                work.resolve(projectApkName(project.applicationId, releaseKey != null)), releaseKey)
             check(output.isFile && output.length() > 0) { "打包工具未输出 APK" }
             currentCoroutineContext().ensureActive()
             beforePackage(tests)
             val published = File(context.filesDir, "project-apks").apply { mkdirs() }
                 .resolve("${UUID.randomUUID()}.apk")
             Files.move(output.toPath(), published.toPath(), ATOMIC_MOVE)
-            onArtifact(ProjectApk(published, project.applicationId))
+            val artifact = ProjectApk(published, project.applicationId, customSigning = releaseKey != null)
+            try {
+                if (releaseKey != null) check(inspectProjectArtifact(context, artifact).signer == releaseKey.sha256) {
+                    "APK 签名证书与本次确认不一致"
+                }
+                // The file is still an unreferenced private temporary until this final authority check.
+                signing?.assertCurrent?.invoke()
+                currentCoroutineContext().ensureActive()
+                if (signing != null) onSignedArtifact(artifact, signing) else onArtifact(artifact)
+            } catch (failure: Exception) {
+                published.delete()
+                throw failure
+            }
             lastBuildSucceeded = true
             val summary = (if (releaseKey == null) "已生成调试 APK" else "已生成签名 APK") +
                 " · ${project.applicationId} · ${published.length()} 字节"
             // The summary stays the last reported line so the desk keeps recognising a generated build.
             if (releaseKey != null) report(releaseSigningNote(releaseKey.sha256))
             report(summary)
-            val signing = if (releaseKey == null) "" else "\n${releaseSigningNote(releaseKey.sha256)}"
-            "$testSummary\n$summary$signing\nAPK 保存在 AAH 私有目录。请在 Android 工程中使用「安装 APK」或「导出 APK」。"
+            val signingReceipt = if (releaseKey == null) "" else "\n${releaseSigningNote(releaseKey.sha256)}"
+            "$testSummary\n$summary$signingReceipt\nAPK 保存在 AAH 私有目录。请在 Android 工程中使用「安装 APK」或「导出 APK」。"
         }
     }
 
@@ -298,23 +394,32 @@ internal class AndroidProjectTools(
         val resources: ApkResources,
         val sdk: ComposeSdk,
         val compilation: ComposeCompilation,
+        val signing: ManualApkSigning?,
     )
 
     private suspend fun <T> compileOffline(
         tree: AndroidProjectTree,
         prefix: String,
         capture: ((File) -> Unit)? = null,
+        forApk: Boolean = false,
+        approve: (suspend (String) -> ManualApkSigning)? = null,
         consume: suspend (OfflineCompilation) -> T,
     ): T {
         val work = Files.createTempDirectory(context.cacheDir.toPath(), prefix).toFile()
         return try {
             report("正在读取工程快照")
-            runInterruptible { tree.createBuildSnapshot() }.use { snapshot ->
+            runInterruptible { tree.createBuildSnapshot(rejectSigningMaterial = forApk) }.use { snapshot ->
+                if (forApk) runInterruptible { snapshot.root.checkPrivatePemIsAbsent() }
                 capture?.invoke(snapshot.root)
                 val project = try {
                     OfflineComposeProject.read(snapshot.root)
                 } catch (error: IllegalArgumentException) {
                     throw IllegalStateException("本地构建器无法读取此工程的 Gradle 配置。源码编译尚未开始。\n${error.message}", error)
+                }
+                // Public project identity comes from this build's frozen source. No signing key is held while compiling.
+                val signing = approve?.invoke(project.applicationId)
+                if (signing != null) runInterruptible {
+                    snapshot.root.checkSigningSourceIsAbsent(signing.protectedSource)
                 }
                 val module = snapshot.root.resolve("app")
                 report("准备离线 Compose SDK · ${project.applicationId}")
@@ -353,7 +458,7 @@ internal class AndroidProjectTools(
                         sdk, resources.generatedSources, project.minSdk, dependencies)
                 }
                 currentCoroutineContext().ensureActive()
-                consume(OfflineCompilation(work, project, builder, resources, sdk, compilation))
+                consume(OfflineCompilation(work, project, builder, resources, sdk, compilation, signing))
             }
         } catch (error: LinkageError) {
             throw IllegalStateException("构建工具缺少运行依赖：${error.message ?: error.javaClass.simpleName}", error)
@@ -361,7 +466,7 @@ internal class AndroidProjectTools(
     }
 }
 
-/** 未导入自有密钥时为 null，构建链沿用设备内自生成密钥；keystore 原文与口令不会进入 apk-pack。 */
+/** keystore 原文与口令不会进入 apk-pack。 */
 internal fun SigningIdentity?.toReleaseSigningKey(): ReleaseSigningKey? =
     this?.let { ReleaseSigningKey(it.alias, it.privateKey, it.certificateChain) }
 

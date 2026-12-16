@@ -37,6 +37,7 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 - **Kotlin / Java 工程**支持查看、编辑和创建私有工作区中的 Kotlin、Java 源码和 JUnit 4 测试。点「工具 → 编译测试」可离线运行，也可输入任务让当前引擎调用同一工具。
 - **设备操作**支持设置一次性系统闹钟、在可见的 Android 浏览器搜索、创建本地日历日程，以及停用闹钟和取消日程。取消操作按回执定位 AAH 创建的条目。日程首次使用时需要授予日历权限。
 - **应用操作**可以按应用名称或包名打开已安装应用。启用「AAH 界面验收」服务后，能够读取指定窗口可供无障碍服务读取的文字、点击唯一匹配的控件，并核对点击后出现的文字。用户指定在系统默认浏览器搜索时，也可用同一服务读取实际可见的搜索结果。
+- **离线预览**：在工程文件、平板会话或作品中切换 HTML / SVG 的「源码」与「预览」。支持单文件 CSS 和 SVG 动画，不联网、不运行 JavaScript。[支持范围与验收](docs/OFFLINE_FILE_PREVIEW.md)
 - **工程附件**：已打开工程时，用「＋ → 添加文本或 ZIP」导入长文本、HTML、SVG 源码或 ZIP。模型先得到临时引用，需要时才按页读取。参见[使用方式与边界](docs/PROJECT_ATTACHMENTS.md)。
 - **本地文件**通过「＋ → 添加文件」选择一个 UTF-8 文本。可在同一条任务里搜索其中的关键词并检查当前工程。工具在设备上读指定页、读末尾或搜索关键词，将相关片段发给模型。发送前可以移除附件，下一轮需要时可以再次添加。
 - 最近一次任务日志及工作区保存在应用私有目录。联网运行时会把任务和所调用工具的回执发送至所配置的模型服务。
@@ -148,6 +149,6 @@ x86_64 AVD 先执行 `python engine-lab/tools/prepare_codex.py --abi x86_64`，�
 
 ## 第三方组件
 
-[Codex 与 OpenSSL 声明](engine-lab/src/main/assets/native-third-party) · [Shizuku API 许可](engine-lab/src/main/assets/shizuku-api-LICENSE.txt) · [Phosphor 图标许可](engine-lab/src/main/assets/licenses/phosphor-icons-MIT.txt) · [工程脚本依赖](engine-lab/src/main/assets/project-shell) · [JGit 依赖](engine-lab/src/main/assets/git-third-party) · [RE2/J 许可](engine-lab/src/main/assets/licenses/re2j-LICENSE.txt)
+[Codex 与 OpenSSL 声明](engine-lab/src/main/assets/native-third-party) · [Shizuku API 许可](engine-lab/src/main/assets/shizuku-api-LICENSE.txt) · [Phosphor 图标许可](engine-lab/src/main/assets/licenses/phosphor-icons-MIT.txt) · [工程脚本依赖](engine-lab/src/main/assets/project-shell) · [JGit 依赖](engine-lab/src/main/assets/git-third-party) · [RE2/J 许可](engine-lab/src/main/assets/licenses/re2j-LICENSE.txt) · [Bouncy Castle 许可](engine-lab/src/main/assets/licenses/bouncycastle-LICENSE.txt)
 
 AAH 原创代码的开源许可证尚未指定。

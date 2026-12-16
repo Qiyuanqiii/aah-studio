@@ -25,9 +25,71 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 
 /** 构建链这一侧的接入：读出已导入的自有密钥、交给 apk-pack、并在回执里标注签名身份。 */
 class ReleaseBuildSigningTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    @Test fun packagingRejectsSigningMaterialAndTheIdenticalKeystoreUnderAnUnrelatedName() {
+        assertTrue(looksLikeBuildSigningMaterial("app/src/main/assets/protected.PKCS12"))
+        assertTrue(looksLikeBuildSigningMaterial("app/src/main/assets/keystore.properties"))
+        assertTrue(looksLikeBuildSigningMaterial("app/src/main/assets/key.pk8"))
+        assertFalse(looksLikeBuildSigningMaterial("app/src/main/assets/music.mp4"))
+        assertFalse(looksLikeBuildSigningMaterial("app/src/main/assets/public-ca.pem"))
+        assertFalse(looksLikeBuildSigningMaterial("app/src/main/java/com/example/build/BuildInfo.kt"))
+        assertFalse(looksLikeBuildSigningMaterial("app/src/main/assets/generated/readme.txt"))
+        val bytes = BuildSigningFixture.pkcs12("release", BuildSigningFixture.password)
+        val approved = ReleaseSigningStore(BuildSealedVault()).importKeyStore(bytes,
+            BuildSigningFixture.password.toCharArray(), "release").selection()
+        val root = temporary.newFolder("build")
+        root.resolve("ordinary.txt").writeText("ordinary")
+        root.checkSigningSourceIsAbsent(approved)
+        root.resolve("renamed.bin").writeBytes(bytes)
+        assertTrue(runCatching { root.checkSigningSourceIsAbsent(approved) }.isFailure)
+    }
+
+    @Test fun checksTheFullPemAndHandlesPrivateHeadersAcrossReadBoundaries() {
+        val root = temporary.newFolder("pem")
+        val file = root.resolve("test-certificates.PEM")
+        // These are only text markers; there is no certificate or key material in this fixture.
+        val cert = "-----BEGIN CERTIFICATE-----\n" + "A".repeat(9100) + "\n-----END CERTIFICATE-----\n"
+        file.writeText(cert.repeat(4))
+        root.checkPrivatePemIsAbsent()
+        for (offset in listOf(8192 - 5, 16384 - 21, 24576 + 10)) {
+            val previous = if (offset < cert.length) "A".repeat(offset - 1) + "\n"
+                else cert + "A".repeat(offset - cert.length - 1) + "\n"
+            file.writeText(previous + "-----BEGIN ENCRYPTED PRIVATE KEY-----\nplaceholder\n")
+            val denied = runCatching { root.checkPrivatePemIsAbsent() }.exceptionOrNull()
+            assertTrue("Private header at byte $offset should be refused", denied is IllegalStateException)
+        }
+        file.writeText(cert.repeat(2) + "-----BEGIN PUBLIC KEY-----\nplaceholder\n-----END PUBLIC KEY-----\n")
+        root.checkPrivatePemIsAbsent()
+    }
+
+    @Test fun cancelledArchiveDoesNotPublishAnythingStaged() {
+        val root = temporary.newFolder("library")
+        val library = StudioLibrary(root)
+        val taskStore = StudioTaskStore(temporary.newFile("task.json").apply { delete() })
+        val task = StudioTaskRecord(StudioTaskScope(TaskMode.PROJECT, "content://example/tree/selected", "", ""),
+            "sign", run = StudioRun(RunKind.BUILD, "selected", ApprovalMode.REQUEST, phase = RunPhase.ACTIVE,
+                releaseBuild = true))
+        val execution = StudioTaskExecution(taskStore, task) {}
+        execution.start()
+        val staged = runCatching {
+            library.save("content://example/tree/selected", "selected", task, null,
+                texts = mapOf("receipt.txt" to "compiled"), publishArchive = { _, promote ->
+                    assertTrue("Only hidden staging is allowed before publication", root.listFiles()!!.single().name.startsWith("."))
+                    execution.finish(StudioTaskStatus.CANCELLED, "测试取消")
+                    execution.publishSignedBuild(promote)
+                })
+        }
+        assertTrue(staged.isFailure)
+        assertTrue(library.list().isEmpty())
+        assertTrue(root.listFiles()!!.isEmpty())
+    }
+
     @Test
     fun withoutAnImportedKeyTheBuildChainKeepsTheDeviceKey() {
         assertNull(ReleaseSigningStore(BuildSealedVault()).identity().toReleaseSigningKey())
@@ -63,7 +125,26 @@ class ReleaseBuildSigningTest {
     }
 
     @Test
-    fun anUnreadableSavedConfigurationFailsTheBuildInsteadOfFallingBack() {
+    fun aDurableManualBuildRequestDoesNotAuthoriseSigningOrTurnAnAgentTaskIntoOne() {
+        val debug = StudioRun(RunKind.BUILD, "app", ApprovalMode.FULL)
+        assertFalse(StudioRun.read(debug.json()).releaseBuild)
+        val explicit = debug.copy(releaseBuild = true)
+        assertTrue(StudioRun.read(explicit.json()).releaseBuild)
+        assertFalse(explicit.json().containsKey("signingKey"))
+        assertFalse(explicit.json().containsKey("approvalForSigning"))
+        assertTrue(runCatching { explicit.copy(kind = RunKind.MODEL) }.isFailure)
+    }
+
+    @Test
+    fun userSignedAndDebugApksNeverShareAnExportLabel() {
+        assertEquals("test.example-signed.apk", projectApkName("test.example", true))
+        assertEquals("test.example-debug.apk", projectApkName("test.example", false))
+        assertEquals("已生成签名 APK。", localBuildReply("已核验本次归档 APK", generated = true, customSigning = true))
+        assertEquals("已生成调试 APK。", localBuildReply("已核验本次归档 APK", generated = true, customSigning = false))
+    }
+
+    @Test
+    fun anUnreadableSavedConfigurationFailsTheExplicitSigningInsteadOfFallingBack() {
         val vault = BuildSealedVault()
         vault.write(buildJsonObject { put("keystore", JsonPrimitive("!!!not base64!!!")) })
         try {
@@ -76,7 +157,7 @@ class ReleaseBuildSigningTest {
 
     private fun importedIdentity(): SigningIdentity = ReleaseSigningStore(BuildSealedVault()).importKeyStore(
         BuildSigningFixture.pkcs12("release", BuildSigningFixture.password),
-        BuildSigningFixture.password.toCharArray(), "release", BuildSigningFixture.password.toCharArray(),
+        BuildSigningFixture.password.toCharArray(), "release",
     )
 }
 

@@ -25,7 +25,7 @@ class ReleaseSigningDialogTest {
         val session = session(vault)
         session.attach("release.p12", KeystoreFixture.pkcs12("release", "store-pass"))
 
-        session.importKeyStore("store-pass".toCharArray(), "release", "store-pass".toCharArray())
+        session.importKeyStore("store-pass".toCharArray(), "release")
 
         assertTrue(session.state.imported)
         assertEquals("release", session.state.alias)
@@ -45,23 +45,23 @@ class ReleaseSigningDialogTest {
         val session = session(vault)
 
         session.attach("broken.bin", "not a keystore".toByteArray())
-        session.importKeyStore("store-pass".toCharArray(), "release", "store-pass".toCharArray())
-        assertEquals("无法解析该文件，请选择 JKS 或 PKCS12 格式的 keystore", session.state.failure)
+        session.importKeyStore("store-pass".toCharArray(), "release")
+        assertEquals("无法解析该文件，请选择 PKCS12 格式的 keystore", session.state.failure)
 
         session.attach("release.p12", KeystoreFixture.pkcs12("release", "store-pass"))
-        session.importKeyStore("wrong".toCharArray(), "release", "store-pass".toCharArray())
+        session.importKeyStore("wrong".toCharArray(), "release")
         assertEquals("keystore 密码错误", session.state.failure)
 
         session.attach("upload.jks", KeystoreFixture.jks("upload", "store-pass", "key-pass"))
-        session.importKeyStore("store-pass".toCharArray(), "upload", "wrong".toCharArray())
-        assertEquals("该别名的密钥密码错误", session.state.failure)
+        session.importKeyStore("store-pass".toCharArray(), "upload")
+        assertEquals("不支持 JKS，请选择 PKCS12 格式的 keystore", session.state.failure)
 
         session.attach("release.p12", KeystoreFixture.pkcs12("release", "store-pass"))
-        session.importKeyStore("store-pass".toCharArray(), "absent", "store-pass".toCharArray())
+        session.importKeyStore("store-pass".toCharArray(), "absent")
         assertEquals("keystore 中没有该别名", session.state.failure)
 
         session.attach("cert.p12", KeystoreFixture.certificateOnly("release", "store-pass"))
-        session.importKeyStore("store-pass".toCharArray(), "release", "store-pass".toCharArray())
+        session.importKeyStore("store-pass".toCharArray(), "release")
         assertEquals("该别名不含私钥或证书，无法用于签名", session.state.failure)
 
         // 任何失败都不留半份配置，界面也不会声称已导入。
@@ -75,11 +75,11 @@ class ReleaseSigningDialogTest {
         val portal = CountingPortal(StoreReleaseSigning(ReleaseSigningStore(vault)))
         val session = ReleaseSigningSession(portal)
         session.attach("release.p12", KeystoreFixture.pkcs12("release", "store-pass"))
-        session.importKeyStore("store-pass".toCharArray(), "release", "store-pass".toCharArray())
+        session.importKeyStore("store-pass".toCharArray(), "release")
         assertEquals(1, portal.imports)
 
         session.attach("release.p12", KeystoreFixture.pkcs12("release", "store-pass"))
-        session.importKeyStore("wrong".toCharArray(), "release", "store-pass".toCharArray())
+        session.importKeyStore("wrong".toCharArray(), "release")
         assertEquals(2, portal.imports)
         assertEquals("keystore 密码错误", session.state.failure)
 
@@ -96,7 +96,7 @@ class ReleaseSigningDialogTest {
         val vault = MemoryVault()
         val session = session(vault)
         session.attach("release.p12", KeystoreFixture.pkcs12("release", "store-pass"))
-        session.importKeyStore("store-pass".toCharArray(), "release", "store-pass".toCharArray())
+        session.importKeyStore("store-pass".toCharArray(), "release")
         assertTrue(session.state.imported)
 
         session.clear()
@@ -117,22 +117,20 @@ class ReleaseSigningDialogTest {
         val session = session(vault)
         val bytes = KeystoreFixture.pkcs12("release", "s3cr3t-store")
         val storePassword = "s3cr3t-store".toCharArray()
-        val keyPassword = "s3cr3t-store".toCharArray()
         session.attach("release.p12", bytes)
 
-        session.importKeyStore(storePassword, "release", keyPassword)
+        session.importKeyStore(storePassword, "release")
 
         assertEquals(KeystoreFixture.sha256, session.state.sha256)
         // 原文与口令用完即清零，界面状态里只剩别名与指纹。
         assertTrue(bytes.all { it == 0.toByte() })
         assertTrue(storePassword.all { it == Char(0) })
-        assertTrue(keyPassword.all { it == Char(0) })
         val printed = session.state.toString()
         assertFalse(printed.contains("s3cr3t-store"))
         assertFalse(printed.contains("PKCS12"))
 
         session.attach("release.p12", KeystoreFixture.pkcs12("release", "s3cr3t-store"))
-        session.importKeyStore("wrong".toCharArray(), "release", "s3cr3t-store".toCharArray())
+        session.importKeyStore("wrong".toCharArray(), "release")
         assertEquals("keystore 密码错误", session.state.failure)
         assertFalse(session.state.toString().contains("s3cr3t-store"))
         assertFalse(session.state.toString().contains("wrong"))
@@ -189,11 +187,27 @@ class ReleaseSigningDialogTest {
         val portal = CountingPortal(StoreReleaseSigning(ReleaseSigningStore(vault)))
         val session = ReleaseSigningSession(portal)
 
-        session.importKeyStore("store-pass".toCharArray(), "release", "store-pass".toCharArray())
+        session.importKeyStore("store-pass".toCharArray(), "release")
 
         assertEquals(0, portal.imports)
         assertEquals("请先选择 keystore 文件", session.state.failure)
         assertNull(vault.stored)
+    }
+
+    @Test
+    fun disposingClearsTheSelectionAndRejectsLatePickerBytes() {
+        val session = session(MemoryVault())
+        val existing = ByteArray(3) { 1 }
+        val late = ByteArray(3) { 2 }
+        session.attach("first.p12", existing)
+        session.close()
+        session.attach("late.p12", late)
+        assertTrue(existing.all { it == 0.toByte() })
+        assertTrue(late.all { it == 0.toByte() })
+        val password = "sample".toCharArray()
+        session.importKeyStore(password, "example")
+        assertTrue(password.all { it == Char(0) })
+        assertFalse(session.state.imported)
     }
 
     private fun session(vault: MemoryVault) =
@@ -208,10 +222,10 @@ private class CountingPortal(private val delegate: ReleaseSigningPortal) : Relea
     override fun identity(): SigningSummary? = delegate.identity()
 
     override fun importKeyStore(
-        bytes: ByteArray, storePassword: CharArray, alias: String, keyPassword: CharArray,
+        bytes: ByteArray, storePassword: CharArray, alias: String,
     ): SigningSummary {
         imports++
-        return delegate.importKeyStore(bytes, storePassword, alias, keyPassword)
+        return delegate.importKeyStore(bytes, storePassword, alias)
     }
 
     override fun clear() = delegate.clear()

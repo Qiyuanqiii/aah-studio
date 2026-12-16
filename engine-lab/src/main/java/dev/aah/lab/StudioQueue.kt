@@ -11,7 +11,32 @@ import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+
+internal data class StudioLiveProgress(val changeId: String, val attempt: Int, val snapshot: StudioLiveSnapshot)
+
+/** Holds the latest execution only; presentation data never enters the durable task store. */
+private class StudioLiveAttempt(val task: StudioTaskExecution, val attempt: Int, val timeline: StudioTaskTimeline) {
+    private val started = timeline.begin("本次执行", StudioTimelineState.RUNNING)
+
+    fun snapshot() = StudioLiveProgress(task.record.changeId, attempt, timeline.state.value)
+
+    fun finish() {
+        val record = task.record
+        val (end, detail) = when (record.status) {
+            StudioTaskStatus.COMPLETED -> StudioTimelineState.PASSED to "最终答复已保存"
+            StudioTaskStatus.FAILED -> StudioTimelineState.FAILED to "本次任务未完成"
+            StudioTaskStatus.CANCELLED -> StudioTimelineState.CANCELLED to "本次任务已取消"
+            StudioTaskStatus.RUNNING, StudioTaskStatus.INTERRUPTED -> when (record.phase) {
+                RunPhase.NETWORK -> StudioTimelineState.FAILED to "模型连接中断，可核对后继续"
+                else -> StudioTimelineState.CANCELLED to "本次执行已暂停，已发生的操作不撤回"
+            }
+        }
+        timeline.finish(started, end, detail)
+        timeline.close(end)
+    }
+}
 
 /** The session store owns the durable state. Only the foreground service drains the queue. */
 internal class StudioQueue private constructor(val app: Context) {
@@ -23,6 +48,9 @@ internal class StudioQueue private constructor(val app: Context) {
     private val files = ConcurrentHashMap<String, StudioTurnAttachments>()
     val records = MutableStateFlow<List<StudioTaskRecord>>(emptyList())
     val active = MutableStateFlow<StudioTaskExecution?>(null)
+    private val _liveProgress = MutableStateFlow<StudioLiveProgress?>(null)
+    val liveProgress = _liveProgress.asStateFlow()
+    @Volatile private var liveAttempt: StudioLiveAttempt? = null
     val error = MutableStateFlow("")
     private var current: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -132,6 +160,11 @@ internal class StudioQueue private constructor(val app: Context) {
         val task = active.value?.takeIf { it.record.changeId == changeId } ?: return StudioTestScopeResult.NOT_RUNNING
         val result = task.requestTestsOnly(changeId, attempt)
         if (result == StudioTestScopeResult.APPLIED) {
+            liveAttempt?.takeIf { it.task === task && it.attempt == attempt }?.let {
+                it.timeline.invalidateText()
+                val change = it.timeline.begin("执行要求已收窄", StudioTimelineState.RUNNING)
+                it.timeline.finish(change, StudioTimelineState.PASSED, "只跑测试，不安装；保留已经完成的操作")
+            }
             screen.get()?.invalidateApprovalForScopeChange(changeId, attempt)
             interactions.invalidateForTestScope(changeId)
         }
@@ -168,6 +201,7 @@ internal class StudioQueue private constructor(val app: Context) {
         if (record.phase.ended) return
         task.finish(StudioTaskStatus.CANCELLED, "用户已取消")
         if (active.value == task) {
+            liveAttempt?.takeIf { it.task === task }?.finish()
             current?.cancel()
             screen.get()?.gradleWorker?.discardPendingBuild()
         }
@@ -195,7 +229,15 @@ internal class StudioQueue private constructor(val app: Context) {
             val timing = RunClock(run.elapsed, SystemClock.elapsedRealtime())
             clock = timing
             fun elapsed() = timing.elapsed(SystemClock.elapsedRealtime())
-            val runner = StudioRunner(this, task, files[record.changeId] ?: StudioTurnAttachments())
+            val progress = if (run.kind == RunKind.MODEL) StudioLiveAttempt(task, run.attempt, StudioTaskTimeline()) else null
+            liveAttempt = progress
+            _liveProgress.value = progress?.snapshot()
+            val followProgress = progress?.let { attempt ->
+                scope.launch {
+                    attempt.timeline.state.collect { if (liveAttempt === attempt) _liveProgress.value = attempt.snapshot() }
+                }
+            }
+            val runner = StudioRunner(this, task, files[record.changeId] ?: StudioTurnAttachments(), progress?.timeline)
             val job = scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     withContext(Dispatchers.IO) {
@@ -240,6 +282,12 @@ internal class StudioQueue private constructor(val app: Context) {
             }
             try { job.join() } finally {
                 ticker.cancel()
+                followProgress?.cancel()
+                progress?.finish()
+                if (liveAttempt === progress) {
+                    _liveProgress.value = progress?.snapshot()
+                    liveAttempt = null
+                }
                 current = null
                 clock = null
                 active.value = null
