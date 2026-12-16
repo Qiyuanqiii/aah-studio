@@ -255,8 +255,30 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
     fun listRepositoryFiles(directory: String, after: String, glob: String = ""): ProjectFilePage =
         listRepositoryPage(directory, after, limit = 192, recursive = true, glob = glob)
 
-    fun browseRepository(directory: String, after: String): ProjectFilePage =
-        listRepositoryPage(directory, after, limit = 96, recursive = false)
+    // Only the interactive Files screen may opt into ZIP metadata. Model tools continue using
+    // listRepositoryFiles/searchRepository and never request this view.
+    @JvmOverloads
+    fun browseRepository(directory: String, after: String, includeArchives: Boolean = false): ProjectFilePage =
+        listRepositoryPage(directory, after, limit = 96, recursive = false, includeArchives = includeArchives)
+
+    fun openProjectArchive(path: String): StudioArchivePreview =
+        StudioArchivePreview.openProjectSnapshot(path, appContext.cacheDir) { output ->
+            val bytes = access(refreshModules = false) {
+                if (!path.isStudioArchivePreview() || !isValidPath(path) || !ProjectRepositoryContext.allowsDirectory(path)) {
+                    throw StudioArchivePreviewException("请选择当前工程中可读取的 ZIP 文件")
+                }
+                val file = resolve(path, bounded = false)?.takeUnless { it.directory }
+                    ?: throw StudioArchivePreviewException("找不到选中的 ZIP 文件")
+                try {
+                    copyFile(file, path, STUDIO_ARCHIVE_SOURCE_BYTES, output)
+                } catch (_: ProjectFileLimitException) {
+                    throw StudioArchivePreviewException("ZIP 文件不能超过 4 MiB")
+                }
+            }
+            // The copy may take time even though its size is bounded. Don't open or return
+            // the preview if permission was lost while the content provider was reading it.
+            access(refreshModules = false) { bytes }
+        }
 
     private fun listRepositoryPage(
         directory: String,
@@ -264,6 +286,7 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         limit: Int,
         recursive: Boolean,
         glob: String = "",
+        includeArchives: Boolean = false,
     ): ProjectFilePage =
         access(refreshModules = false) {
             val matchesFilename = projectFilenameGlob(glob)
@@ -273,11 +296,13 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
             var scanned = 0
             var outputChars = 0
             var last = after
-            for ((path, file) in repositoryEntries(directory, root, after, recursive = recursive)) {
+            for ((path, file) in repositoryEntries(directory, root, after,
+                    recursive = recursive, includeArchives = includeArchives)) {
                 if (files.size == limit || scanned == 192 || outputChars + path.length + 1 > 12_000) {
                     return@access ProjectFilePage(files, last)
                 }
-                if (matchesFilename(path) && (file.directory || isRepositoryText(file, path))) {
+                if (matchesFilename(path) &&
+                    (file.directory || includeArchives && path.isStudioArchivePreview() || isRepositoryText(file, path))) {
                     files += ProjectFile(path, file.size, file.directory)
                     outputChars += path.length + 1
                 }
@@ -493,6 +518,7 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         after: String,
         includeAfter: Boolean = false,
         recursive: Boolean = true,
+        includeArchives: Boolean = false,
     ) =
         sequence<Pair<String, Entry>> {
             val ancestors = mutableSetOf<String>()
@@ -504,7 +530,8 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
                 for (child in children.sortedBy { if (recursive && it.directory) "${it.name}/" else it.name }) {
                     checkInterrupted()
                     val relative = prefix + child.name
-                    val allowed = if (child.directory) ProjectRepositoryContext.allowsDirectory(relative)
+                    val allowed = if (child.directory || includeArchives && relative.isStudioArchivePreview())
+                        ProjectRepositoryContext.allowsDirectory(relative)
                         else ProjectRepositoryContext.allowsFile(relative)
                     if (!allowed || child.flags and Document.FLAG_VIRTUAL_DOCUMENT != 0) continue
                     require(validName(child.name) && isValidPath(relative)) { "项目中包含无效文件路径 $relative" }
