@@ -338,10 +338,6 @@ open class CodingActivity : ComponentActivity() {
                         catch (e: Exception) { notice = e.message ?: "安装失败" }
                     }
                 }
-                val allowInstall = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-                    if (packageManager.canRequestPackageInstalls() && project.apk != null) installArtifact()
-                    else notice = "系统尚未允许此应用安装 APK"
-                }
                 val saveApk = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")) { target ->
                     val built = project.apk
                     if (target != null && built != null) scope.launch {
@@ -514,11 +510,7 @@ open class CodingActivity : ComponentActivity() {
                     enqueue("本机构建 APK · " + project.name, TaskMode.PROJECT, RunKind.BUILD)
                 }
 
-                fun install() {
-                    if (packageManager.canRequestPackageInstalls()) installArtifact()
-                    else allowInstall.launch(Intent(AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:" + packageName)))
-                }
+                fun install() = installArtifact()
                 fun export() { project.apk?.let { saveApk.launch(it.applicationId + "-debug.apk") } }
                 fun openSettings() { submitAfterSettings = false; editSettings = true }
                 fun closeSettings() {
@@ -554,7 +546,11 @@ open class CodingActivity : ComponentActivity() {
                     onChanged = { fileRevision++ },
                     onReview = { reviewId = it; reviewingChanges = true },
                     report = { notice = it })
+                val openLocalZip = rememberStudioLocalArchivePicker(report = { notice = it })
+                val openLocalMedia = rememberStudioLocalMediaPicker(report = { notice = it })
                 val tools = buildList {
+                    add(StudioProjectAction(StudioSymbol.Package, "本地预览 ZIP（不发送）", run = openLocalZip))
+                    add(StudioProjectAction(StudioSymbol.Play, "本地播放音视频（不发送）", run = openLocalMedia))
                     if (mode == TaskMode.PROJECT && project.uri != null) {
                         if (!wide) {
                             add(StudioProjectAction(StudioSymbol.Files, "工程文件") { openProjectFile(null) })
@@ -612,9 +608,18 @@ open class CodingActivity : ComponentActivity() {
                         keyboard?.show()
                         focusComposer = false
                     }
+                    val progress by queue.liveProgress.collectAsState()
+                    val live = progress?.takeIf {
+                        displayedRecord?.changeId == it.changeId && displayedAttempt == it.attempt
+                    }?.snapshot
+                    // The persisted reply is already present in the terminal record, before
+                    // the saved-session refresh effect. Replace the draft on that same frame.
+                    val reply = if (displayedRecord?.run?.kind == RunKind.MODEL &&
+                        displayedRecord.status == StudioTaskStatus.COMPLETED
+                    ) displayText(displayedRecord.reply().orEmpty()) else latestReply
                     StudioSession(
                         mode, project, if (showRecord) title else "",
-                        if (showRecord) output else "", if (showRecord) latestReply else "",
+                        if (showRecord) output else "", if (showRecord) reply else "",
                         running, task, { task = it }, controlsEnabled,
                         settings?.let { if (it.chatGpt == null) it.model else "ChatGPT 方案 · ${it.model}" },
                         displayedRecord?.run?.takeIf { running && it.kind == RunKind.MODEL }?.engine ?: defaultEngine,
@@ -628,7 +633,7 @@ open class CodingActivity : ComponentActivity() {
                         } else null,
                         onArtifact = { if (wide) deskTab = DeskTab.BUILD else openArtifactActions() },
                         onSource = ::openProjectFile, record = displayedRecord, journal = changeJournal,
-                        revision = fileRevision, wide = wide, inputFocus = inputFocus, onReview = {
+                        revision = fileRevision, wide = wide, inputFocus = inputFocus, live = live, onReview = {
                             reviewId = displayedRecord?.changeId
                             reviewingChanges = true
                         },

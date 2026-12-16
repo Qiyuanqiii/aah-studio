@@ -18,17 +18,11 @@ import kotlin.system.exitProcess
 import rikka.shizuku.Shizuku
 
 internal const val SHIZUKU_NAMES = "names"
-internal const val SHIZUKU_LOG_PID = "pid"
-internal const val SHIZUKU_LOG_TRUNCATED = "truncated"
-internal const val SHIZUKU_LOG_TIME = "time"
-internal const val SHIZUKU_LOG_LEVEL = "level"
-internal const val SHIZUKU_LOG_TAG = "tag"
-internal const val SHIZUKU_LOG_MESSAGE = "message"
 private const val TAG = "AAH.ShizukuFiles"
 private const val WIRE_VERSION = 1
 private class FileOperationRejected(message: String) : IOException(message)
 
-internal enum class ShizukuFileAction { LIST, READ, SHA256, CREATE, REPLACE, LOGCAT }
+internal enum class ShizukuFileAction { LIST, READ, SHA256, CREATE, REPLACE }
 
 internal data class ShizukuFileRequest(
     val action: ShizukuFileAction,
@@ -38,9 +32,6 @@ internal data class ShizukuFileRequest(
     val inode: Long = 0,
     val previous: String = "",
     val content: String = "",
-    val pid: Int = 0,
-    val maxLines: Int = 0,
-    val maxBytes: Int = 0,
 ) {
     val writes: Boolean get() = action == ShizukuFileAction.CREATE || action == ShizukuFileAction.REPLACE
 
@@ -54,11 +45,6 @@ internal data class ShizukuFileRequest(
             output.writeLong(inode)
             output.writeUTF(previous)
         }
-        if (action == ShizukuFileAction.LOGCAT) {
-            output.writeInt(pid)
-            output.writeInt(maxLines)
-            output.writeInt(maxBytes)
-        }
         if (writes) output.writeUTF(content)
         output.flush()
     }
@@ -69,17 +55,6 @@ internal data class ShizukuFileRequest(
             val names = checkNotNull(reply.getStringArray(SHIZUKU_NAMES))
             output.writeInt(names.size)
             names.forEach(output::writeUTF)
-        } else if (action == ShizukuFileAction.LOGCAT) {
-            val page = reply.logPage()
-            output.writeInt(page.pid)
-            output.writeBoolean(page.truncated)
-            output.writeInt(page.entries.size)
-            for (entry in page.entries) {
-                output.writeUTF(entry.time)
-                output.writeUTF(entry.level)
-                output.writeUTF(entry.tag)
-                output.writeUTF(entry.message)
-            }
         } else {
             output.writeUTF(checkNotNull(reply.getString(SHIZUKU_READ_TEXT)))
             if (action == ShizukuFileAction.READ || action == ShizukuFileAction.REPLACE) {
@@ -100,15 +75,6 @@ internal data class ShizukuFileRequest(
             if (count !in 0..128) throw IOException("文件服务返回的目录条数无效")
             return namesReply(Array(count) { input.readUTF() })
         }
-        if (action == ShizukuFileAction.LOGCAT) {
-            val pid = input.readInt()
-            val truncated = input.readBoolean()
-            val count = input.readInt()
-            if (count !in 0..SHIZUKU_LOG_MAX_LINES) throw IOException("文件服务返回的日志条数无效")
-            return logPageReply(ShizukuLogPage(pid, List(count) {
-                ShizukuLogEntry(input.readUTF(), input.readUTF(), input.readUTF(), input.readUTF())
-            }, truncated))
-        }
         return textReply(input.readUTF()).apply {
             if (action == ShizukuFileAction.READ || action == ShizukuFileAction.REPLACE) {
                 putLong(SHIZUKU_READ_DEVICE, input.readLong())
@@ -128,9 +94,6 @@ internal data class ShizukuFileRequest(
                     action, packageName, path, input.readLong(), input.readLong(), input.readUTF(), input.readUTF(),
                 )
                 ShizukuFileAction.CREATE -> ShizukuFileRequest(action, packageName, path, content = input.readUTF())
-                ShizukuFileAction.LOGCAT -> ShizukuFileRequest(
-                    action, packageName, path, pid = input.readInt(), maxLines = input.readInt(), maxBytes = input.readInt(),
-                )
                 else -> ShizukuFileRequest(action, packageName, path)
             }
         }
@@ -140,26 +103,6 @@ internal data class ShizukuFileRequest(
 internal fun textReply(text: String) = Bundle().apply { putString(SHIZUKU_READ_TEXT, text) }
 
 internal fun namesReply(names: Array<String>) = Bundle().apply { putStringArray(SHIZUKU_NAMES, names) }
-
-internal fun logPageReply(page: ShizukuLogPage) = Bundle().apply {
-    putInt(SHIZUKU_LOG_PID, page.pid)
-    putBoolean(SHIZUKU_LOG_TRUNCATED, page.truncated)
-    putStringArray(SHIZUKU_LOG_TIME, page.entries.map(ShizukuLogEntry::time).toTypedArray())
-    putStringArray(SHIZUKU_LOG_LEVEL, page.entries.map(ShizukuLogEntry::level).toTypedArray())
-    putStringArray(SHIZUKU_LOG_TAG, page.entries.map(ShizukuLogEntry::tag).toTypedArray())
-    putStringArray(SHIZUKU_LOG_MESSAGE, page.entries.map(ShizukuLogEntry::message).toTypedArray())
-}
-
-internal fun Bundle.logPage(): ShizukuLogPage {
-    val time = checkNotNull(getStringArray(SHIZUKU_LOG_TIME))
-    val level = checkNotNull(getStringArray(SHIZUKU_LOG_LEVEL))
-    val tag = checkNotNull(getStringArray(SHIZUKU_LOG_TAG))
-    val message = checkNotNull(getStringArray(SHIZUKU_LOG_MESSAGE))
-    check(time.size == level.size && time.size == tag.size && time.size == message.size) { "日志字段数量不一致" }
-    return ShizukuLogPage(getInt(SHIZUKU_LOG_PID), time.indices.map {
-        ShizukuLogEntry(time[it], level[it], tag[it], message[it])
-    }, getBoolean(SHIZUKU_LOG_TRUNCATED))
-}
 
 /** Legacy Shizuku 13 transport for devices whose UserService starter cannot load an Application. */
 internal class ShizukuFilesProcess(private val apk: String, private val userId: Int) {
@@ -251,9 +194,10 @@ internal object ShizukuFilesEntry {
                 runCatching { input.read() }
                 cancelled.set(true)
             }
-            val alive = { if (cancelled.get()) throw IOException("文件操作已取消") }
-            val files = ShizukuFileStore(userId, alive)
-            val reply = shizukuFileErrors { request.execute(files, ShizukuLogReader(alive)) }
+            val files = ShizukuFileStore(userId) {
+                if (cancelled.get()) throw IOException("文件操作已取消")
+            }
+            val reply = shizukuFileErrors { request.execute(files) }
             request.writeReply(output, reply)
         } catch (failure: Exception) {
             val message = if (failure is IllegalStateException) {
@@ -273,12 +217,11 @@ internal object ShizukuFilesEntry {
         exitProcess(0)
     }
 
-    private fun ShizukuFileRequest.execute(files: ShizukuFileStore, logs: ShizukuLogReader): Bundle = when (action) {
+    private fun ShizukuFileRequest.execute(files: ShizukuFileStore): Bundle = when (action) {
         ShizukuFileAction.LIST -> namesReply(files.list(packageName, path))
         ShizukuFileAction.READ -> files.read(packageName, path)
         ShizukuFileAction.SHA256 -> textReply(files.sha256(packageName, path))
         ShizukuFileAction.CREATE -> textReply(files.create(packageName, path, content))
         ShizukuFileAction.REPLACE -> files.replace(packageName, path, device, inode, previous, content)
-        ShizukuFileAction.LOGCAT -> logs.read(packageName, pid, maxLines, maxBytes)
     }
 }

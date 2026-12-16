@@ -19,7 +19,7 @@ class StudioWorkbenchTest {
         val files = studioFiles(record, listOf("App.kt", "motion.SVG"), unrelated + "motion.SVG")
         assertEquals("motion.SVG", files.featured)
         assertEquals(listOf("motion.SVG", "App.kt"), files.taskFiles)
-        assertEquals(unrelated, files.otherSvg)
+        assertEquals(unrelated, files.otherPreviews)
     }
 
     @Test fun inheritedDeliveryNeverBecomesANewTurnOutput() {
@@ -31,12 +31,21 @@ class StudioWorkbenchTest {
         assertEquals("a.svg", studioFiles(first, emptyList(), emptyList()).featured)
         val undone = studioFiles(first, null, listOf("a.svg"))
         assertTrue(undone.taskFiles.isEmpty())
-        assertEquals(listOf("a.svg"), undone.otherSvg)
+        assertEquals(listOf("a.svg"), undone.otherPreviews)
         val next = first.forNext("read", scope, false)
         val files = studioFiles(next, emptyList(), listOf("a.svg"))
         assertNull(files.featured)
-        assertEquals(listOf("a.svg"), files.otherSvg)
+        assertEquals(listOf("a.svg"), files.otherPreviews)
         assertTrue(studioFiles(null, emptyList(), listOf("other.svg")).taskFiles.isEmpty())
+    }
+
+    @Test fun htmlAndHtmShareThePreviewListWithoutPromotingArbitraryTextOrArchives() {
+        val record = StudioTaskRecord(scope, "Animate", status = StudioTaskStatus.CANCELLED)
+        val files = studioFiles(record, listOf("Main.kt", "assets/flight.HTML"),
+            listOf("support.HTm", "assets/flight.HTML", "fixture.html.zip", "raw.txt", "still.SvG"))
+        assertEquals("assets/flight.HTML", files.featured)
+        assertEquals(listOf("assets/flight.HTML", "Main.kt"), files.taskFiles)
+        assertEquals(listOf("support.HTm", "still.SvG"), files.otherPreviews)
     }
 
     @Test fun codeBlocksPreserveIndentationAndDoNotInterpretInlineFormatting() {

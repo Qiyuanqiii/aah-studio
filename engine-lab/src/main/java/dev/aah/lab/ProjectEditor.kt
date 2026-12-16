@@ -33,6 +33,9 @@ internal fun ProjectFileRow(
     val name = file.path.substringAfterLast('/')
     val symbol = when {
         file.directory -> StudioSymbol.Folder
+        file.path.isStudioArchivePreview() -> StudioSymbol.Package
+        file.path.isStudioMediaPreview() -> StudioSymbol.Play
+        file.path.hasOfflinePreview -> StudioSymbol.Eye
         name.endsWith(".kt") || name.endsWith(".java") || name.endsWith(".kts") -> StudioSymbol.Code
         else -> StudioSymbol.File
     }
@@ -61,12 +64,22 @@ internal fun ProjectEditor(project: CodingWorkspace, writable: Boolean = true, o
 
 @Composable
 internal fun ProjectEditor(project: AndroidProjectTree, writable: Boolean = true, initialPath: String? = null, onSaved: (ProjectFileChange) -> Unit, onClose: () -> Unit) {
+    if (initialPath != null && initialPath.isStudioArchivePreview()) {
+        StudioArchivePreviewDialog(project.uri to initialPath, open = { project.openProjectArchive(initialPath) }, close = onClose)
+        return
+    }
+    if (initialPath != null && initialPath.isStudioMediaPreview()) {
+        StudioLocalMediaDialog(project.uri to initialPath, open = { project.openProjectMedia(initialPath) }, close = onClose)
+        return
+    }
+    var archivePath by remember(project.uri) { mutableStateOf<String?>(null) }
+    var mediaPath by remember(project.uri) { mutableStateOf<String?>(null) }
     ProjectEditor(
         writable = writable,
         projectKey = project.uri,
         initialPath = initialPath,
         sourcePrefix = "app/src/main",
-        listFiles = project::browseRepository,
+        listFiles = { directory, after -> project.browseRepository(directory, after, includeArchives = true, includeMedia = true) },
         openDocument = project::openEditorFile,
         canCreate = project::canCreateAppFiles,
         saveFile = { path, content, creating ->
@@ -74,7 +87,16 @@ internal fun ProjectEditor(project: AndroidProjectTree, writable: Boolean = true
         },
         onSaved = onSaved,
         onClose = onClose,
+        openArchive = { archivePath = it },
+        openMedia = { mediaPath = it },
+        loadPreviewAssets = project::openOfflinePreviewAssets,
     )
+    archivePath?.let { path ->
+        StudioArchivePreviewDialog(project.uri to path, open = { project.openProjectArchive(path) }) { archivePath = null }
+    }
+    mediaPath?.let { path ->
+        StudioLocalMediaDialog(project.uri to path, open = { project.openProjectMedia(path) }) { mediaPath = null }
+    }
 }
 
 @Composable
@@ -89,6 +111,9 @@ private fun ProjectEditor(
     saveFile: (String, String, Boolean) -> ProjectFileChange?,
     onSaved: (ProjectFileChange) -> Unit,
     onClose: () -> Unit,
+    openArchive: ((String) -> Unit)? = null,
+    openMedia: ((String) -> Unit)? = null,
+    loadPreviewAssets: ((String, String) -> StudioWebAssetLoad)? = null,
 ) = key(projectKey) {
     val scope = rememberCoroutineScope()
     var directory by remember { mutableStateOf("") }
@@ -101,7 +126,7 @@ private fun ProjectEditor(
     var allowCreate by remember { mutableStateOf(false) }
     var creating by remember { mutableStateOf(false) }
     var initialPrefix by remember { mutableStateOf("") }
-    var showingSvg by remember { mutableStateOf(false) }
+    var showingPreview by remember { mutableStateOf(false) }
     var path by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var savedCode by remember { mutableStateOf("") }
@@ -117,8 +142,9 @@ private fun ProjectEditor(
     val busy = loading || saving
     val canEdit = writable && editable
     val directFile = !creating && path == initialPath
-    val canPreviewSvg = !creating && path.endsWith(".svg", ignoreCase = true) &&
-        previewStarts.size == 1 && previewNext == null
+    val previewKind = OfflinePreviewKind.fromPath(path)
+    val canPreview = !creating && previewKind != null && previewStarts.size == 1 && previewNext == null
+    val previewActive = showingPreview && canPreview
 
     suspend fun refreshFiles(target: String = directory, after: String = "") {
         loading = true
@@ -150,7 +176,7 @@ private fun ProjectEditor(
             previewNext = document.page.next
             path = file
             creating = false
-            showingSvg = file.endsWith(".svg", ignoreCase = true) && positions == null && document.page.next == null
+            showingPreview = file.hasOfflinePreview && positions == null && document.page.next == null
             opened = true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -174,7 +200,7 @@ private fun ProjectEditor(
         path = prefix
         code = ""
         savedCode = ""
-        showingSvg = false
+        showingPreview = false
         previewStarts = listOf(ProjectTextPosition())
         previewNext = null
         error = ""
@@ -239,7 +265,7 @@ private fun ProjectEditor(
         title = when {
             !opened -> "工程文件"
             creating -> "新建文件"
-            showingSvg && canPreviewSvg -> "SVG 预览"
+            previewActive -> "${previewKind?.name.orEmpty()} 预览"
             canEdit -> "编辑文件"
             else -> "只读文件"
         },
@@ -286,12 +312,10 @@ private fun ProjectEditor(
                             maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                     }
                 }
-                if (canPreviewSvg) {
-                    StudioIconButton(if (showingSvg) StudioSymbol.Code else StudioSymbol.Eye,
-                        if (showingSvg) "查看源码" else "预览 SVG", enabled = !busy,
-                        onClick = { showingSvg = !showingSvg })
+                if (canPreview) {
+                    StudioFilePreviewModes(path, previewActive, { showingPreview = it }, enabled = !busy, compact = true)
                 }
-                if (canEdit && !showingSvg) {
+                if (canEdit && !previewActive) {
                     val saved = !creating && code == savedCode
                     StudioButton(
                         enabled = !busy && !saved && (!creating || path.isNotBlank() && !path.endsWith('/')),
@@ -309,12 +333,14 @@ private fun ProjectEditor(
             }
             if (!writable && editable) Text("任务占用工程，暂时只读", Modifier.padding(bottom = 6.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (!creating && previewKind != null && !canPreview) StudioPreviewPagedNotice(Modifier.padding(bottom = 6.dp))
+            if (previewActive && code != savedCode) Text("预览的是未保存的改动", Modifier.padding(bottom = 6.dp),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             key(path, previewStarts.last()) {
-                StudioSwitch(showingSvg && canPreviewSvg, "preview and code", Modifier.fillMaxWidth().weight(1f),
-                    order = { if (it) 0 else 1 }) { preview ->
-                    if (preview) StudioSvgPreview(code, Modifier.fillMaxSize())
-                    else StudioCodeField(path, code, onChange = { code = it }, editable = canEdit,
-                        enabled = opened && !showingSvg && (!loading || saving), firstLine = previewStarts.last().line,
+                StudioFilePreviewBody(path, code, canPreview, previewActive,
+                    Modifier.fillMaxWidth().weight(1f), loadAssets = loadPreviewAssets) {
+                    StudioCodeField(path, code, onChange = { code = it }, editable = canEdit,
+                        enabled = opened && !previewActive && (!loading || saving), firstLine = previewStarts.last().line,
                         modifier = Modifier.fillMaxSize())
                 }
             }
@@ -368,7 +394,8 @@ private fun ProjectEditor(
                     if (loaded && !busy && files.files.isEmpty() && files.after == null && error.isEmpty()) {
                         item {
                             Text(
-                                "此目录没有可读文本文件", Modifier.padding(12.dp),
+                                if (openArchive != null) "此目录没有可预览的文件" else "此目录没有可读文本文件",
+                                Modifier.padding(12.dp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyMedium,
                             )
@@ -381,6 +408,8 @@ private fun ProjectEditor(
                             selected = if (split) opened && path == file.path else null,
                         ) {
                             if (file.directory) scope.launch { refreshFiles(file.path) }
+                            else if (openArchive != null && file.path.isStudioArchivePreview()) openArchive(file.path)
+                            else if (openMedia != null && file.path.isStudioMediaPreview()) openMedia(file.path)
                             else if (!opened || path != file.path) leaving { scope.launch { openFile(file.path) } }
                         }
                     }

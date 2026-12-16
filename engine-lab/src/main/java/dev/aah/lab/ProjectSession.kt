@@ -12,7 +12,6 @@ import androidx.annotation.MainThread
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -222,13 +221,6 @@ internal class ProjectSession(
         apk = new
         if (old != null && old.file != new?.file && old.changeId != null &&
             StudioLibrary(File(app.filesDir, "library")).list().any { it.buildFile == old.file.name }) old.file.delete()
-    }
-
-    fun installIntent(artifact: ProjectApk = requireNotNull(apk)): Intent {
-        check(artifact.file.isFile) { "APK 已不可用，请重新构建" }
-        val uri = FileProvider.getUriForFile(app, app.packageName + ".project-apks", artifact.file)
-        return Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
     fun export(target: Uri, artifact: ProjectApk) {

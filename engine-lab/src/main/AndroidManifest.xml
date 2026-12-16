@@ -26,6 +26,7 @@
         </intent>
     </queries>
     <application>
+        <receiver android:name="dev.aah.lab.ProjectInstallResultReceiver" android:exported="false" />
         <service android:name="dev.aah.lab.StudioTaskService" android:exported="false" android:foregroundServiceType="dataSync" />
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
