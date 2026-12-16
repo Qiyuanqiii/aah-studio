@@ -431,9 +431,12 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
             } catch (_: IOException) {
                 false
             }
-        if (fitsEditor && (writable || path.endsWith(".svg", ignoreCase = true))) {
+        val fitsPreview = first == null && OfflinePreviewKind.fromPath(path) != null &&
+            file.size?.let { it <= MAX_OFFLINE_PREVIEW_BYTES } != false
+        if (writable || fitsPreview) {
             try {
-                return@access ProjectEditorDocument(ProjectTextPage(readText(file, path)), editable = writable)
+                val limit = if (writable) MAX_TEXT_BYTES else MAX_OFFLINE_PREVIEW_BYTES.toLong()
+                return@access ProjectEditorDocument(ProjectTextPage(readText(file, path, limit)), editable = writable)
             } catch (_: ProjectFileLimitException) {
                 // A provider can omit a document's size or return an outdated size.
             }
