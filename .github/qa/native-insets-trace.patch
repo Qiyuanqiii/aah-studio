@@ -1,0 +1,170 @@
+diff --git a/app/src/androidTest/java/dev/aah/StudioFirstRunInsetsDeviceTest.kt b/app/src/androidTest/java/dev/aah/StudioFirstRunInsetsDeviceTest.kt
+index 620354d5c2d698a9f3c80065ea68061f49566f4f..7f2e13a1edcdc1855a7c8cfa5c353458eb561d1e 100644
+--- a/app/src/androidTest/java/dev/aah/StudioFirstRunInsetsDeviceTest.kt
++++ b/app/src/androidTest/java/dev/aah/StudioFirstRunInsetsDeviceTest.kt
+@@ -1,7 +1,9 @@
+ package dev.aah
+
++import android.app.Activity
+ import android.graphics.Rect
+ import android.view.WindowInsets
++import android.view.inspector.WindowInspector
+ import androidx.test.core.app.ActivityScenario
+ import androidx.test.ext.junit.runners.AndroidJUnit4
+ import org.junit.Assert.assertTrue
+@@ -14,36 +16,148 @@ import org.junit.runner.RunWith
+ class StudioFirstRunInsetsDeviceTest : StudioUiFixture() {
+     @Test fun titleAndChooseActionAreInsideTheVisibleSystemSafeArea() {
+         assumeTrue(args.getString("studioUi") == "true" && args.getString("studioFirstRunInsets") == "true")
++        val trace = FirstRunInsetsTrace()
++        try {
++            inspectWindow(trace)
++        } catch (failure: AssertionError) {
++            throw trace.failure(failure)
++        } catch (failure: Exception) {
++            if (failure is org.junit.AssumptionViolatedException) throw failure
++            throw trace.failure(failure)
++        }
++    }
++
++    private fun inspectWindow(trace: FirstRunInsetsTrace) {
+         instrumentation.setInTouchMode(true)
++        trace.stage = "LAUNCH"
+         ActivityScenario.launch(MainActivity::class.java).use { host ->
+             var title: String? = null
+             var choose: String? = null
++            trace.stage = "WIDTH"
+             host.onActivity { activity ->
++                trace.width = activity.resources.configuration.screenWidthDp
+                 assertTrue("The explicit test must use the narrow layout", activity.resources.configuration.screenWidthDp < 600)
++                trace.stage = "LABELS"
+                 fun text(name: String) =
+                     activity.getString(activity.resources.getIdentifier(name, "string", activity.packageName))
+                 title = text("studio_first_run_title")
+                 choose = text("studio_first_run_choose")
+             }
++            trace.stage = "PROJECT_CLICK"
+             click("工程")
++            trace.stage = "ENTRY_TAP"
+             tap(checkNotNull(title))
++            trace.stage = "TITLE_FIND"
+             val heading = find(checkNotNull(title)) { it.isHeading }.bounds()
++            trace.title = heading
++            trace.stage = "ACTION_FIND"
+             val action = target(checkNotNull(choose))
++            trace.action = action
++            trace.stage = "WINDOW"
+             var safe: Rect? = null
+-            host.onActivity { activity ->
+-                val metrics = activity.windowManager.currentWindowMetrics
+-                val bars = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+-                val insets = metrics.windowInsets.getInsetsIgnoringVisibility(bars)
+-                assertTrue("Device must report actual system bars: " + insets, insets.top > 0 && insets.bottom > 0)
+-                safe = Rect(metrics.bounds).apply {
+-                    left += insets.left; top += insets.top; right -= insets.right; bottom -= insets.bottom
++            var barsWitness: String? = null
++            try {
++                host.onActivity { activity ->
++                    val metrics = activity.windowManager.currentWindowMetrics
++                    val bars = WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
++                    val metricsInsets = metrics.windowInsets
++                    val insets = metricsInsets.getInsetsIgnoringVisibility(bars)
++                    trace.window = metrics.bounds
++                    trace.bars = Rect(insets.left, insets.top, insets.right, insets.bottom)
++                    barsWitness = firstRunBarsOrNull { firstRunBarsWitness(activity, metricsInsets) }
++                    trace.stage = "BARS"
++                    assertTrue("Device must report actual system bars: " + insets, insets.top > 0 && insets.bottom > 0)
++                    safe = Rect(metrics.bounds).apply {
++                        left += insets.left; top += insets.top; right -= insets.right; bottom -= insets.bottom
++                    }
++                }
++            } finally {
++                // Serialize the sampled frame off the main thread, even if the original BARS assertion failed.
++                barsWitness?.let { line ->
++                    firstRunBarsOrNull { app.cacheDir.resolve("studio-ui-first-run-bars-v2.txt").writeText(line, Charsets.US_ASCII) }
+                 }
+             }
+             val safeArea = checkNotNull(safe)
++            trace.stage = "TITLE_BOUNDS"
+             assertTrue("Title " + heading + " covers system chrome " + safeArea, safeArea.contains(heading))
++            trace.stage = "ACTION_BOUNDS"
+             assertTrue("Choose control " + action + " covers system chrome " + safeArea, safeArea.contains(action))
++            trace.stage = "OVERLAP"
+             assertTrue("Title overlaps chooser", !Rect.intersects(heading, action))
++            trace.stage = "CAPTURE"
+             capture("first-run-interactive-window-safe-area")
++            trace.stage = "CLOSE"
++        }
++    }
++}
++
++private enum class FirstRunFocusedWindow { HOST, OVERLAY }
++
++private data class FirstRunBarValues(
++    val statusVisible: Boolean,
++    val navVisible: Boolean,
++    val top: Int,
++    val bottom: Int,
++    val stableTop: Int,
++    val stableBottom: Int,
++) {
++    fun csv(): String = listOf(if (statusVisible) 1 else 0, if (navVisible) 1 else 0,
++        top, bottom, stableTop, stableBottom).joinToString(",")
++}
++
++private inline fun <T> firstRunBarsOrNull(read: () -> T): T? =
++    try { read() } catch (_: Exception) { null }
++
++private fun WindowInsets.firstRunBarValues(): FirstRunBarValues {
++    val status = WindowInsets.Type.statusBars()
++    val nav = WindowInsets.Type.navigationBars()
++    return FirstRunBarValues(isVisible(status), isVisible(nav), getInsets(status).top, getInsets(nav).bottom,
++        getInsetsIgnoringVisibility(status).top, getInsetsIgnoringVisibility(nav).bottom)
++}
++
++private fun firstRunBarsLine(host: FirstRunBarValues, focus: Pair<FirstRunFocusedWindow, FirstRunBarValues>?): String =
++    "AAH_BARS_V2|${focus?.first?.name ?: "NONE"}|${host.csv()}|${focus?.second?.csv() ?: "-"}\n"
++
++private fun firstRunBarsWitness(activity: Activity, metrics: WindowInsets): String {
++    val host = metrics.firstRunBarValues()
++    val focus = firstRunBarsOrNull {
++        val root = WindowInspector.getGlobalWindowViews().singleOrNull { it.isAttachedToWindow && it.hasWindowFocus() }
++            ?: return@firstRunBarsOrNull null
++        val values = root.rootWindowInsets?.firstRunBarValues() ?: return@firstRunBarsOrNull null
++        val kind = if (root === activity.window.decorView.rootView) FirstRunFocusedWindow.HOST
++            else FirstRunFocusedWindow.OVERLAY
++        kind to values
++    }
++    return firstRunBarsLine(host, focus)
++}
++
++/** QA only. The host accepts a fixed first line, never exception messages or screenshots. */
++private class FirstRunInsetsTrace {
++    var stage = "TOUCH"
++    var width = 0
++    var window: Rect? = null
++    var bars: Rect? = null
++    var title: Rect? = null
++    var action: Rect? = null
++
++    fun failure(error: Throwable): AssertionError {
++        val kind = when (error) {
++            is AssertionError -> "ASSERT"
++            is java.util.concurrent.TimeoutException -> "TIMEOUT"
++            is SecurityException -> "SECURITY"
++            is java.io.IOException -> "IO"
++            is IllegalStateException -> if (error.message?.startsWith("Timed out waiting for ") == true) "TIMEOUT" else "STATE"
++            is IllegalArgumentException -> "ARGUMENT"
++            else -> "OTHER"
++        }
++        // widthDp then window, bar insets, heading and chooser in pixels (L,T,R,B). Unobserved = 0.
++        val dimensions = buildString {
++            append(width)
++            for (r in listOf(window, bars, title, action)) {
++                append(',').append(r?.left ?: 0).append(',').append(r?.top ?: 0)
++                append(',').append(r?.right ?: 0).append(',').append(r?.bottom ?: 0)
++            }
+         }
++        return AssertionError("AAH_INSETS_V1|$stage|$kind|$dimensions", error)
+     }
+ }

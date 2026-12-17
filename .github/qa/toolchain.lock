@@ -1,0 +1,8 @@
+# algorithm checksum destination prefix url
+sha256 0b0ac5eab6db6abaec68c9913bcddb31321e5da411c45073d520d9c125e6f7b4 jdk TAR https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jdk_x64_linux_hotspot_17.0.21.1_2.tar.gz
+sha256 37607369a28c5b640b3a7998868d45898ebcb777565a0e85f9acf36f29631d2e sdk/platforms/android-36 android-36 https://dl.google.com/android/repository/platform-36_r02.zip
+sha256 5d9ac77fb6ff43d9da518a337b4fcf8f9097113df531d99ccefe80ef7ce8250b sdk/build-tools/36.0.0 android-16 https://dl.google.com/android/repository/build-tools_r36_linux.zip
+sha256 dc3b78d8707b2163a510bc6a4715315e7735df71282d5112544fceeb96ad9ec8 sdk/platform-tools platform-tools https://dl.google.com/android/repository/platform-tools_r37.0.4-linux.zip
+sha1 22105e410cf29afcf163760cc95522b9fb981121 sdk/ndk/27.3.13750724 android-ndk-r27d https://dl.google.com/android/repository/android-ndk-r27d-linux.zip
+sha256 a4405349d8a9c52136ab7861e5331dc40e85574bd91cb8889a298a2ff4c52e26 sdk/emulator emulator https://dl.google.com/android/repository/emulator-linux_x64-16970787.zip
+sha256 8d591034a4244a920d7a3ec274bb1734dd6474a3d8c11d0fce902010db3a13aa sdk/system-images/android-30/default/x86_64 x86_64 https://dl.google.com/android/repository/sys-img/android/x86_64-30_r11.zip
