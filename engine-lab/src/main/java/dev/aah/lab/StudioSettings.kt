@@ -54,7 +54,8 @@ internal fun StudioSettings(
     val summaryModel = model.trim()
     val summaryOffered = supportsProviderSummary(address, summaryModel)
     var summaryOverride by remember(address, summaryModel) { mutableStateOf<Boolean?>(null) }
-    val summaryEnabled = summaryOffered && reasoningEffort != ModelReasoningEffort.OFF &&
+    val summarySupported = summaryOffered && engine == AgentEngineKind.KOTLIN && reasoningEffort != ModelReasoningEffort.OFF
+    val summaryEnabled = summarySupported &&
         (summaryOverride ?: (saved?.takeIf { it.model == summaryModel }?.publicReasoningSummary == true))
     val savedOrDefaultTokens = if (saved == null) ProviderSettings.defaultMaxOutputTokens(address) else saved.maxOutputTokens
     val outputTokens = outputOverride ?: savedOrDefaultTokens?.toString().orEmpty()
@@ -179,7 +180,7 @@ internal fun StudioSettings(
                                     if (summaryOffered) {
                                         Row(
                                             Modifier.fillMaxWidth().studioToggleRow(summaryEnabled,
-                                                enabled = editable && reasoningEffort != ModelReasoningEffort.OFF,
+                                                enabled = editable && summarySupported,
                                                 role = Role.Switch) { summaryOverride = it }.padding(8.dp),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -187,13 +188,15 @@ internal fun StudioSettings(
                                             Column(Modifier.weight(1f)) {
                                                 Text(stringResource(R.string.studio_provider_summary_enable),
                                                     style = MaterialTheme.typography.titleSmall)
-                                                val explanation = if (reasoningEffort == ModelReasoningEffort.OFF)
-                                                    R.string.studio_provider_summary_reasoning_off
-                                                else R.string.studio_provider_summary_description
+                                                val explanation = when {
+                                                    engine != AgentEngineKind.KOTLIN -> R.string.studio_provider_summary_requires_kotlin
+                                                    reasoningEffort == ModelReasoningEffort.OFF -> R.string.studio_provider_summary_reasoning_off
+                                                    else -> R.string.studio_provider_summary_description
+                                                }
                                                 Text(stringResource(explanation), style = MaterialTheme.typography.bodySmall)
                                             }
                                             Switch(summaryEnabled, onCheckedChange = null,
-                                                enabled = editable && reasoningEffort != ModelReasoningEffort.OFF)
+                                                enabled = editable && summarySupported)
                                         }
                                     }
                                     val invalidTokens = stringResource(R.string.studio_settings_invalid_tokens)

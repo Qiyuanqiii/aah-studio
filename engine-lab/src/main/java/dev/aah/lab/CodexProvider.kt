@@ -46,6 +46,7 @@ class ProviderSettings private constructor(
     internal val chatGpt: ChatGptConnection?,
     private val requestPublicReasoningSummary: Boolean,
 ) {
+    @JvmOverloads
     constructor(base: String, model: String, key: String,
         reasoningEffort: ModelReasoningEffort = defaultReasoningEffort(base),
         maxOutputTokens: Int? = defaultMaxOutputTokens(base),
@@ -215,7 +216,7 @@ class CodexProvider @JvmOverloads internal constructor(
         }
 
         return try {
-            exchange(newCall(payload), offered, ::validatedResponse)
+            exchange(newCall(payload), offered, consume = ::validatedResponse)
         } catch (failure: ModelFailure) {
             reportFailure(failure.reason)
         }
@@ -239,7 +240,7 @@ class CodexProvider @JvmOverloads internal constructor(
             // The relay filters only the envelope. Preserve the already validated Responses
             // input verbatim: Android JSONObject escapes slashes again in HTML and images.
             val payload = JSONObject(JsonObject(request - "input").toString())
-            offered = filterRequest(payload)
+            offered = filterRequest(payload, kotlinResponses = true)
             val envelope = Json.parseToJsonElement(payload.toString()) as JsonObject
             val filtered = request["input"]?.let { JsonObject(envelope + ("input" to it)) } ?: envelope
             body = filtered.toString().toByteArray(Charsets.UTF_8)
@@ -261,8 +262,9 @@ class CodexProvider @JvmOverloads internal constructor(
             suspendCancellableCoroutine { continuation ->
                 continuation.invokeOnCancellation { call.cancel() }
                 continuation.resumeWith(runCatching {
-                    exchange(call, offered) { source, names, preview ->
-                        readResponsesEvents(source, names, MAX_RESPONSE_BYTES, usage, usageDetails, nanoTime, preview) {}
+                    exchange(call, offered, exposePublicSummary = publicSummaryEnabled) { source, names, preview ->
+                        val output = readResponsesEvents(source, names, MAX_RESPONSE_BYTES, usage, usageDetails, nanoTime, preview) {}
+                        if (publicSummaryEnabled) output.withoutPublishedSummaries() else output
                     }
                 })
             }
@@ -303,13 +305,14 @@ class CodexProvider @JvmOverloads internal constructor(
     private fun <T> exchange(
         call: Call,
         offered: Set<String>,
+        exposePublicSummary: Boolean = false,
         consume: (BufferedSource, Set<String>, StudioVisibleTextPreview?) -> T,
     ): T {
         val preview = liveText?.let { sink ->
             runCatching {
                 StudioVisibleTextPreview(visibleRequestIds.incrementAndGet(),
                     listOf(settings.key, liveTextRedactionKey, token), sink,
-                    publicSummary = publishPublicSummary.takeIf { publicSummaryEnabled }).also { it.start() }
+                    publicSummary = publishPublicSummary.takeIf { exposePublicSummary }).also { it.start() }
             }.getOrNull()
         }
         var reading = false
@@ -357,7 +360,7 @@ class CodexProvider @JvmOverloads internal constructor(
         }
     }
 
-    private fun filterRequest(payload: JSONObject): Set<String> {
+    private fun filterRequest(payload: JSONObject, kotlinResponses: Boolean = false): Set<String> {
         require(payload.getString("model") == settings.model)
         val selected = JSONArray()
         val names = mutableSetOf<String>()
@@ -382,7 +385,7 @@ class CodexProvider @JvmOverloads internal constructor(
         if (tokenLimit == null) payload.remove("max_output_tokens") else payload.put("max_output_tokens", tokenLimit)
         val reasoning = payload.optJSONObject("reasoning") ?: JSONObject()
         reasoning.put("effort", settings.reasoningEffort.wireValue)
-        if (officialOpenAiResponses(settings.base)) {
+        if (kotlinResponses && officialOpenAiResponses(settings.base)) {
             if (publicSummaryEnabled) reasoning.put("summary", "auto") else reasoning.remove("summary")
         }
         if (reasoning.length() == 0) payload.remove("reasoning") else payload.put("reasoning", reasoning)

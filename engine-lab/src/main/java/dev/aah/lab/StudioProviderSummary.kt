@@ -6,7 +6,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 // Exact model identifiers with documented Responses summary support; never guess a gateway.
-private val summaryModels = setOf("gpt-6.3-astra", "gpt-6.2-sol", "o4-mini")
+private val summaryModels = setOf("gpt-6.3-astra", "o4-mini")
 internal const val MAX_PROVIDER_SUMMARY_CHARS = 2_000
 private const val MAX_PROVIDER_SUMMARY_INPUT = 12_000
 
@@ -38,3 +38,11 @@ internal fun completedProviderSummary(response: JsonObject): String? {
     }
     return parts.joinToString("\n").takeUnless { it.isBlank() }
 }
+
+/** Keep API continuation identity and encrypted data, but never replay our display-only summary. */
+internal fun JsonArray.withoutPublishedSummaries(): JsonArray = JsonArray(map { entry ->
+    val item = entry as? JsonObject
+    if (item != null && item["type"] == JsonPrimitive("reasoning") && "summary" in item) {
+        JsonObject(item + ("summary" to JsonArray(emptyList())))
+    } else entry
+})

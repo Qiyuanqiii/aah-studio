@@ -1,6 +1,7 @@
 package dev.aah.lab
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.*
@@ -77,22 +78,52 @@ class StudioProviderSummaryTest {
         val enabled = ProviderSettings(endpoint, model, "local-test-token", publicReasoningSummary = true)
         val disabled = ProviderSettings(endpoint, model, "local-test-token")
         val scope = StudioTaskScope(TaskMode.CODE, null, enabled.responsesUrl.toString(), model)
-        val run = StudioRun(RunKind.MODEL, "fixture", ApprovalMode.REQUEST, phase = RunPhase.ACTIVE, attempt = 1)
+        val run = StudioRun(RunKind.MODEL, "fixture", ApprovalMode.REQUEST, phase = RunPhase.ACTIVE, attempt = 1,
+            engine = AgentEngineKind.KOTLIN)
         val record = StudioTaskRecord(scope, "Synthetic turn", run = run)
         try {
-            StudioProviderSummaryPresentation.publish(record, "Public recap")
+            StudioProviderSummaryPresentation.begin(record, 91L)
+            StudioProviderSummaryPresentation.publish(record, 91L, "Public recap")
             val presentation = requireNotNull(StudioProviderSummaryPresentation.current.value)
             assertEquals("Public recap", presentation.forConversation(record, enabled))
+            assertEquals(91L, presentation.requestId)
             assertNull(presentation.forConversation(record, disabled))
             assertNull(presentation.forConversation(record.copy(changeId = "other"), enabled))
             assertNull(presentation.forConversation(record.copy(run = run.copy(attempt = 2)), enabled))
             assertNull(presentation.forConversation(record.copy(run = run.copy(testsOnly = true)), enabled))
             assertNull(presentation.forConversation(record.copy(scope = scope.copy(model = "other")), enabled))
+            StudioProviderSummaryPresentation.begin(record, 92L)
+            assertNull("New request must not show the old summary", StudioProviderSummaryPresentation.current.value)
+            StudioProviderSummaryPresentation.publish(record, 91L, "stale old summary")
+            assertNull(StudioProviderSummaryPresentation.current.value)
+            StudioProviderSummaryPresentation.publish(record, 92L, "new summary")
+            StudioProviderSummaryPresentation.reject(record, 91L)
+            assertEquals("new summary", StudioProviderSummaryPresentation.current.value?.text)
+            StudioProviderSummaryPresentation.reject(record, 92L)
+            assertNull(StudioProviderSummaryPresentation.current.value)
             StudioProviderSummaryPresentation.clear()
             assertNull(StudioProviderSummaryPresentation.current.value)
         } finally {
             StudioProviderSummaryPresentation.clear()
         }
+    }
+
+    @Test fun displayOnlySummaryIsNotReplayedInTheNextKotlinRequest() {
+        val output = Json.parseToJsonElement("""
+            [{"type":"reasoning","id":"rs1","encrypted_content":"opaque-continuation",
+                "summary":[{"type":"summary_text","text":"PUBLIC_SUMMARY_FIXTURE_DO_NOT_REPLAY"}]},
+             {"type":"message","id":"m1","role":"assistant","content":[{"type":"output_text","text":"Done."}]}]
+        """.trimIndent()) as JsonArray
+        val state = AahResponses(aahTestTurn(mode = TaskMode.CODE, toolNames = emptySet()) { _, _ ->
+            error("Synthetic fixture performs no tool call")
+        })
+        assertEquals("Done.", state.accept(output.withoutPublishedSummaries()).answer)
+        state.addUserInput("continue")
+        val next = state.request().toString()
+        assertFalse(next.contains("PUBLIC_SUMMARY_FIXTURE_DO_NOT_REPLAY"))
+        assertTrue(next.contains("opaque-continuation"))
+        assertTrue(next.contains("rs1"))
+        assertTrue(next.contains("\"summary\":[]"))
     }
 
     private fun completedFrame(id: String, sequence: Int): String =

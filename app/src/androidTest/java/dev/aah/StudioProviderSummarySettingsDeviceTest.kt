@@ -19,6 +19,7 @@ class StudioProviderSummarySettingsDeviceTest : StudioUiFixture() {
         check(args.getString("studioSummary") == "true")
         val vault = ModelVault(app)
         assertNull("Use an empty QA profile without credentials", vault.load())
+        chooseKotlinEngine()
         val label = app.getString(R.string.studio_provider_summary_enable)
         openModel()
         edit("Base URL", "https://api.openai.com/v1")
@@ -41,6 +42,16 @@ class StudioProviderSummarySettingsDeviceTest : StudioUiFixture() {
         openModel()
         scrollTo(label)
         assertFalse(selected())
+        click(app.getString(R.string.studio_settings_close))
+        find("任务指令")
+    }
+
+    private fun chooseKotlinEngine() {
+        click("设置")
+        val enginePage = app.getString(R.string.studio_settings_engine)
+        scrollTo(enginePage)
+        click(enginePage)
+        if (!radio("AAH").chosen()) selectRadio("AAH")
         click(app.getString(R.string.studio_settings_close))
         find("任务指令")
     }
