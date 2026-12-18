@@ -5,10 +5,20 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import dev.aah.lab.StudioThemeMode.*
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StudioThemeTest {
+    @Test fun movingGlassMasksUnderlyingForegroundWithoutChangingOtherThemes() {
+        for (mode in StudioThemeMode.entries) {
+            assertEquals(mode == StudioThemeMode.MIST,
+                studioMasksMovingGlassPanels(mode, highContrast = false, moving = true))
+            assertFalse(studioMasksMovingGlassPanels(mode, highContrast = true, moving = true))
+            assertFalse(studioMasksMovingGlassPanels(mode, highContrast = false, moving = false))
+        }
+    }
+
     @Test fun missingOrUnknownPreferencesKeepTheOriginalPurpleTheme() {
         for (value in listOf(null, "", "system", "future-theme")) {
             assertEquals(NATIVE, StudioThemeMode.fromPreference(value))

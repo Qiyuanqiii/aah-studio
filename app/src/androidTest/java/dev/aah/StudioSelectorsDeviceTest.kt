@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.aah.lab.BuildConfig
+import dev.aah.lab.R
 import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -25,7 +26,7 @@ class StudioSelectorsDeviceTest : StudioUiFixture() {
     private fun openSettings() {
         if (current().any { it.matches("打开导航") }) click("打开导航")
         click("设置")
-        find("API Key")
+        find(app.getString(R.string.studio_settings_title))
     }
 
     private fun activate(label: String) {
@@ -35,34 +36,34 @@ class StudioSelectorsDeviceTest : StudioUiFixture() {
 
     @Test fun localPlanEntryFollowsTheBuildFlagAndLeavesThemeSettingsReachable() = withStudio {
         openSettings()
-        val plan = "ChatGPT 方案"
+        val plan = app.getString(R.string.studio_settings_plan)
         if (BuildConfig.LOCAL_CHATGPT) {
             activate(plan)
             scrollTo("管理 ChatGPT 用量")
-            click("返回")
-            find("API Key")
+            click(app.getString(R.string.studio_settings_back))
+            find(app.getString(R.string.studio_settings_title))
         } else {
             assertFalse(current().any { it.matches(plan) })
         }
-        activate("主题")
+        activate(app.getString(R.string.studio_settings_theme))
         scrollTo("原生")
-        click("返回")
-        scrollTo("API Key")
-        click("关闭")
+        click(app.getString(R.string.studio_settings_back))
+        scrollTo(app.getString(R.string.studio_settings_model))
+        click(app.getString(R.string.studio_settings_close))
         find("任务指令")
     }
 
     @Test fun modelChoicesAreExclusiveAndCancellingApprovalRestoresTheSavedMode() = withStudio {
         openSettings()
-        activate("模型与连接")
+        activate(app.getString(R.string.studio_settings_model))
         // Selected radios need not expose ACTION_CLICK to accessibility services.
-        if (radio("低").chosen()) selectRadio("高")
-        selectRadio("低")
-        selectRadio("最高")
+        if (radio(app.getString(R.string.studio_settings_reasoning_low)).chosen()) selectRadio(app.getString(R.string.studio_settings_reasoning_high))
+        selectRadio(app.getString(R.string.studio_settings_reasoning_low))
+        selectRadio(app.getString(R.string.studio_settings_reasoning_max))
         if (args.getString("studioUiEmpty") == "true") capture("reasoning")
-        assertFalse(radio("低").chosen())
-        click("返回")
-        activate("工具审批")
+        assertFalse(radio(app.getString(R.string.studio_settings_reasoning_low)).chosen())
+        click(app.getString(R.string.studio_settings_back))
+        activate(app.getString(R.string.studio_settings_approvals))
         val preferences = app.getSharedPreferences("studio-approval", Context.MODE_PRIVATE)
         val before = preferences.getString("mode", null)
         val alternative = if (before == "FULL") "自动审批" else "完全权限"
@@ -70,16 +71,16 @@ class StudioSelectorsDeviceTest : StudioUiFixture() {
         scrollTo(if (before == "FULL") "保存" else "启用完全权限")
         capture("approval-draft")
         activate("取消")
-        activate("工具审批")
+        activate(app.getString(R.string.studio_settings_approvals))
         assertFalse(radio(alternative).chosen())
         assertEquals(before, preferences.getString("mode", null))
-        click("返回")
-        click("关闭")
+        click(app.getString(R.string.studio_settings_back))
+        click(app.getString(R.string.studio_settings_close))
     }
 
     @Test fun taskLockClearsAnUnconfirmedApprovalAndDisablesModelChoices() = withStudio {
         openSettings()
-        activate("工具审批")
+        activate(app.getString(R.string.studio_settings_approvals))
         val before = app.getSharedPreferences("studio-approval", Context.MODE_PRIVATE).getString("mode", null)
         val alternative = if (before == "AUTO") "完全权限" else "自动审批"
         selectRadio(alternative)
@@ -88,11 +89,11 @@ class StudioSelectorsDeviceTest : StudioUiFixture() {
             StudioPromptFixture.background(app, directory.resolve("turn.json"), "Lock fixture").use {
                 val locked = checkNotNull(find(alternative) { it.radioControl()?.isEnabled == false }.radioControl())
                 assertFalse(locked.chosen())
-                click("返回")
-                activate("模型与连接")
-                assertFalse(radio("最高").isEnabled)
-                click("返回")
-                click("关闭")
+                click(app.getString(R.string.studio_settings_back))
+                activate(app.getString(R.string.studio_settings_model))
+                assertFalse(radio(app.getString(R.string.studio_settings_reasoning_max)).isEnabled)
+                click(app.getString(R.string.studio_settings_back))
+                click(app.getString(R.string.studio_settings_close))
             }
         } finally {
             directory.deleteRecursively()

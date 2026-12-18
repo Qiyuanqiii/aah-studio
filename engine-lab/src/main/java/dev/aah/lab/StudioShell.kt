@@ -44,10 +44,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.compositeOver
@@ -117,6 +119,9 @@ internal fun StudioDestinations(
     }
 }
 
+internal fun studioMasksMovingGlassPanels(mode: StudioThemeMode, highContrast: Boolean, moving: Boolean) =
+    mode == StudioThemeMode.MIST && !highContrast && moving
+
 // Keep editor and scroll state below a full-page destination without drawing an obscured workspace.
 @Composable
 internal fun StudioWorkspaceLayer(
@@ -126,15 +131,38 @@ internal fun StudioWorkspaceLayer(
     workspace: @Composable () -> Unit,
 ) {
     val panels = updateTransition(panel, "studio panels")
-    Box(Modifier.fillMaxSize().studioActive(panel == null).drawWithContent {
-        if (panels.currentState == null || panels.targetState == null) drawContent()
-    }) {
-        CompositionLocalProvider(LocalStudioActive provides (active && panel == null)) { workspace() }
-    }
-    CompositionLocalProvider(LocalStudioActive provides active) {
-        StudioSwitch(panel, "studio panels", layered = true, transition = panels, keyOf = { it?.first },
-            order = { it?.first?.ordinal ?: 0 }) { displayed ->
-            if (displayed != null) overlays(displayed)
+    val visuals = LocalStudioVisuals.current
+    val layeredGlass = studioMasksMovingGlassPanels(
+        visuals.mode, visuals.highContrast, panels.isRunning || panels.currentState != panel,
+    )
+    Box(
+        Modifier.fillMaxSize().then(if (layeredGlass) {
+            // Only the moving foregrounds belong to this layer. Clearing it cannot erase the
+            // window-sized backdrop (or any app-owned wallpaper scrim) behind this stack.
+            Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        } else Modifier),
+    ) {
+        Box(Modifier.fillMaxSize().studioActive(panel == null).drawWithContent {
+            if (panels.currentState == null || panels.targetState == null) drawContent()
+        }) {
+            CompositionLocalProvider(LocalStudioActive provides (active && panel == null)) { workspace() }
+        }
+        CompositionLocalProvider(LocalStudioActive provides active) {
+            StudioSwitch(panel, "studio panels", layered = true, transition = panels, keyOf = { it?.first },
+                order = { it?.first?.ordinal ?: 0 }) { displayed ->
+                if (displayed != null) {
+                    Box(
+                        Modifier.fillMaxSize().then(if (layeredGlass) Modifier.drawWithContent {
+                            // Draw order is the slide's Z order, including back and interrupted
+                            // transitions. Erase only the part of the lower foreground covered
+                            // by this pane; exposed content and the stationary backdrop remain.
+                            drawRect(Color.Transparent, blendMode = BlendMode.Clear)
+                            drawContent()
+                        } else Modifier),
+                        propagateMinConstraints = true,
+                    ) { overlays(displayed) }
+                }
+            }
         }
     }
 }
