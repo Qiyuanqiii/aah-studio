@@ -3,7 +3,12 @@ package dev.aah.lab
 import android.app.Activity
 import android.app.KeyguardManager
 import android.app.WallpaperManager
+import android.graphics.BlendMode
+import android.graphics.Canvas
+import android.graphics.ColorFilter
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.Display
@@ -45,10 +50,26 @@ internal class StudioWallpaperWindow(private val activity: Activity) {
     private var topResumed = false
     private var focused = false
     private var failed = false
+    private var alphaPrepared = false
     private var updatingWindow = false
 
     var showing by mutableStateOf(false)
         private set
+
+    /** Allocate an alpha-capable buffer before decor attach, with no wallpaper flag
+     * and the normal opaque theme background. This never makes the Activity translucent.
+     */
+    fun prepareMainSurface() {
+        if (Build.VERSION.SDK_INT < 34) return
+        val window = activity.window
+        if (window.attributes.flags and LayoutParams.FLAG_SHOW_WALLPAPER != 0) return
+        try {
+            window.setFormat(PixelFormat.RGBA_8888)
+            alphaPrepared = window.attributes.format == PixelFormat.RGBA_8888
+        } catch (_: RuntimeException) {
+            failed = true
+        }
+    }
 
     fun offer(tint: Int?) {
         // Status, focus, and resize callbacks separately recheck window eligibility.
@@ -84,7 +105,7 @@ internal class StudioWallpaperWindow(private val activity: Activity) {
                 restore(window)
             } else if (tint != activeTint) {
                 if (original == null && !request(window)) return
-                window.setBackgroundDrawable(ColorDrawable(tint))
+                window.setBackgroundDrawable(WallpaperScrim(tint))
                 if (!safeWallpaperAttributes(window.attributes)) {
                     failed = true
                     restore(window)
@@ -105,13 +126,13 @@ internal class StudioWallpaperWindow(private val activity: Activity) {
 
     @RequiresApi(34)
     private fun safeWallpaperAttributes(attributes: LayoutParams): Boolean =
-        PixelFormat.formatHasAlpha(attributes.format) && attributes.alpha == 1f &&
+        attributes.format == PixelFormat.RGBA_8888 && attributes.alpha == 1f &&
             attributes.flags and LayoutParams.FLAG_SHOW_WALLPAPER != 0 &&
             !attributes.areWallpaperTouchEventsEnabled()
 
     @RequiresApi(34)
     private fun confirmedMainWindow(window: Window): Boolean {
-        if (!resumed || !topResumed || !focused || activity.isFinishing || activity.isDestroyed ||
+        if (!alphaPrepared || !resumed || !topResumed || !focused || activity.isFinishing || activity.isDestroyed ||
             !activity.isTaskRoot || activity.isInMultiWindowMode || activity.isInPictureInPictureMode ||
             activity.display?.displayId != Display.DEFAULT_DISPLAY || window.isFloating ||
             activity.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false) return false
@@ -119,6 +140,7 @@ internal class StudioWallpaperWindow(private val activity: Activity) {
         if (!decor.isAttachedToWindow || !decor.hasWindowFocus()) return false
         val attributes = window.attributes
         if (attributes.type != LayoutParams.TYPE_BASE_APPLICATION || attributes.alpha != 1f ||
+            attributes.format != PixelFormat.RGBA_8888 ||
             attributes.flags and LayoutParams.FLAG_SECURE != 0) return false
         val manager = activity.windowManager
         return manager.currentWindowMetrics.bounds == manager.maximumWindowMetrics.bounds
@@ -168,4 +190,27 @@ internal class StudioWallpaperWindow(private val activity: Activity) {
         }
         original = null
     }
+}
+
+/**
+ * Paint only the owned decor background, before views/Compose draw any content.
+ * SRC writes the actual alpha into the buffer instead of preblending over decor
+ * backing pixels. The Compose tree never gets a SRC layer that could clear the
+ * restored opaque background during a secure transition.
+ */
+private class WallpaperScrim(color: Int) : Drawable() {
+    private val paint = Paint().apply {
+        this.color = color
+        blendMode = BlendMode.SRC
+    }
+
+    override fun draw(canvas: Canvas) {
+        canvas.drawRect(bounds, paint)
+    }
+
+    // Keep the proven contrast floor even if a drawable host tries to fade or tint it.
+    override fun setAlpha(alpha: Int) = Unit
+    override fun setColorFilter(colorFilter: ColorFilter?) = Unit
+    @Suppress("DEPRECATION")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }

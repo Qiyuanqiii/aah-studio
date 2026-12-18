@@ -89,7 +89,13 @@ class StudioSystemWallpaperDeviceTest : StudioUiFixture() {
         find(opacityLabel) { it.rangeInfo?.current == value.toFloat() }
     }
 
-    private data class WindowState(val flags: Int, val touchToWallpaper: Boolean, val softInputMode: Int, val format: Int) {
+    private data class WindowState(
+        val flags: Int,
+        val touchToWallpaper: Boolean,
+        val softInputMode: Int,
+        val format: Int,
+        val opaqueBackground: Boolean,
+    ) {
         val hasWallpaper get() = flags and LayoutParams.FLAG_SHOW_WALLPAPER != 0
         val unrelatedFlags get() = flags and LayoutParams.FLAG_SHOW_WALLPAPER.inv()
     }
@@ -98,8 +104,10 @@ class StudioSystemWallpaperDeviceTest : StudioUiFixture() {
         lateinit var state: WindowState
         instrumentation.runOnMainSync {
             val attributes = window.attributes
+            @Suppress("DEPRECATION")
+            val opaque = window.decorView.background?.opacity == PixelFormat.OPAQUE
             state = WindowState(attributes.flags, attributes.areWallpaperTouchEventsEnabled(), attributes.softInputMode,
-                attributes.format)
+                attributes.format, opaque)
         }
         return state
     }
@@ -172,6 +180,8 @@ class StudioSystemWallpaperDeviceTest : StudioUiFixture() {
                         .filterIsInstance<MainActivity>().single()
                 }
                 val original = host.waitForWallpaper(active = false)
+                assertEquals("Alpha buffer is prepared before attach", PixelFormat.RGBA_8888, original.format)
+                assertTrue("Default-off must still have an opaque background", original.opaqueBackground)
                 val local = workspacePixels()
                 capture("wallpaper-fixture-local")
                 openThemes()
@@ -181,6 +191,8 @@ class StudioSystemWallpaperDeviceTest : StudioUiFixture() {
                 val active = host.waitForWallpaper(active = true)
                 assertEquals(original.unrelatedFlags, active.unrelatedFlags)
                 assertEquals(original.softInputMode, active.softInputMode)
+                assertEquals(original.format, active.format)
+                assertFalse("The actual app decor must have an alpha scrim", active.opaqueBackground)
                 val visible = workspacePixels()
                 capture("wallpaper-fixture-active")
                 assertTrue("Synthetic wallpaper must change actual workspace pixels: ${visible.map { Integer.toHexString(it) }}",
@@ -197,7 +209,8 @@ class StudioSystemWallpaperDeviceTest : StudioUiFixture() {
                     val secureFallback = host.waitForWallpaper(active = false)
                     assertTrue(secureFallback.flags and LayoutParams.FLAG_SECURE != 0)
                     assertEquals(original.touchToWallpaper, secureFallback.touchToWallpaper)
-                    assertFalse("The secure window must already be opaque", PixelFormat.formatHasAlpha(secureFallback.format))
+                    assertEquals(original.format, secureFallback.format)
+                    assertTrue("The secure window must already have an opaque drawable", secureFallback.opaqueBackground)
                 } finally {
                     instrumentation.runOnMainSync { host.window.clearFlags(LayoutParams.FLAG_SECURE) }
                 }
@@ -214,7 +227,8 @@ class StudioSystemWallpaperDeviceTest : StudioUiFixture() {
                 assertTrue("The Android document picker must actually open",
                     ui.rootInActiveWindow?.packageName?.toString()?.contains("documentsui", ignoreCase = true) == true)
                 val pickerFallback = host.waitForWallpaper(active = false)
-                assertFalse(PixelFormat.formatHasAlpha(pickerFallback.format))
+                assertEquals(original.format, pickerFallback.format)
+                assertTrue("The file chooser must leave an opaque app drawable", pickerFallback.opaqueBackground)
                 assertEquals(original.touchToWallpaper, pickerFallback.touchToWallpaper)
                 back()
                 find("任务指令")

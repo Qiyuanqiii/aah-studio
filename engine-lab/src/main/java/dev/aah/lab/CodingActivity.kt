@@ -95,9 +95,10 @@ open class CodingActivity : ComponentActivity() {
         center = if (savedInstanceState != null) savedInstanceState.getString(TASK_DESTINATION)
             else intent.getStringExtra(OPEN_STUDIO_TASK)
         queue.attach(this)
-        enableEdgeToEdge()
         val wallpaperWindow = StudioWallpaperWindow(this)
+        wallpaperWindow.prepareMainSurface()
         wallpaperController = wallpaperWindow
+        enableEdgeToEdge()
         lifecycleScope.launch(Dispatchers.IO) {
             try { cleanInterruptedSqliteImports(applicationContext) }
             catch (failure: SqliteReadException) { Log.w("AAH", failure.message.orEmpty()) }
