@@ -30,6 +30,17 @@ internal data class StudioPublicWorkPage(
     val before: StudioPublicWorkCursor?,
 )
 
+internal data class StudioDisplayScopeMove(
+    val sessionId: String,
+    val changeId: String,
+    val from: StudioTaskScope,
+    val to: StudioTaskScope,
+    val reply: String?,
+    val finished: Boolean = false,
+) {
+    fun permits(scope: StudioTaskScope): Boolean = if (finished) scope != from else scope != to
+}
+
 /**
  * App-private display history. Access is serialized by StudioTaskStore. Independent of
  * model history/compaction; no provider response envelopes, raw tool data, or live drafts.
@@ -41,7 +52,50 @@ internal class StudioConversationLedger(private val root: File) {
 
     fun finishMigration() = File(root, "legacy-v1.json").writeLedger(buildJsonObject { put("complete", true) })
 
-    fun moveScope(from: StudioTaskScope, to: StudioTaskScope, sessionId: String) {
+    // Withdrawn/uncommitted plans cannot publish a reply or create a destination partition.
+    // The task store checks the authoritative, committed owner before calling finishScopeMove.
+    fun stageScopeMove(record: StudioTaskRecord, destination: StudioTaskScope, reply: String?) {
+        val move = StudioDisplayScopeMove(record.sessionId, record.changeId, record.scope, destination,
+            reply?.let { redactTaskText(it) })
+        saveScopeMove(move)
+    }
+
+    fun scopeMove(sessionId: String): StudioDisplayScopeMove? {
+        val item = scopeMoveFile(sessionId).readLedger() ?: return null
+        val sameSession = item.ledgerText("sessionId")?.takeIf { it == sessionId } ?: error("无效的显示会话迁移")
+        val changeId = item.ledgerText("changeId") ?: error("无效的显示会话迁移")
+        val from = (item["from"] as? JsonObject)?.readScope() ?: error("无效的显示会话迁移")
+        val to = (item["to"] as? JsonObject)?.readScope() ?: error("无效的显示会话迁移")
+        return StudioDisplayScopeMove(sameSession, changeId, from, to, item.ledgerText("reply"),
+            item["finished"] == JsonPrimitive(true))
+    }
+
+    fun finishScopeMove(move: StudioDisplayScopeMove, committed: StudioTaskRecord): StudioDisplayScopeMove {
+        check(!move.finished && committed.sessionId == move.sessionId && committed.changeId == move.changeId &&
+            committed.status == StudioTaskStatus.COMPLETED && committed.scope == move.to) { "无效的显示会话迁移" }
+        moveScope(move.from, move.to, move.sessionId)
+        // Also repair an interruption after the atomic directory move but before the final reply/work.
+        saveTurn(committed, move.reply)
+        for (attempt in committed.publicWork.sortedBy { it.number }) {
+            attempt.steps.sortedBy { it.id }.forEach { work(committed, attempt.number, it) }
+            attempt.outcome?.let { finishAttempt(committed, attempt.number, it) }
+        }
+        return move.copy(reply = null, finished = true).also(::saveScopeMove)
+    }
+
+    private fun scopeMoveFile(sessionId: String): File =
+        File(File(root, "scope-moves"), "${studioDigest(sessionId)}.json")
+
+    private fun saveScopeMove(move: StudioDisplayScopeMove) = scopeMoveFile(move.sessionId).writeLedger(buildJsonObject {
+        put("sessionId", move.sessionId)
+        put("changeId", move.changeId)
+        put("from", move.from.ledgerScope())
+        put("to", move.to.ledgerScope())
+        move.reply?.let { put("reply", it) }
+        if (move.finished) put("finished", true)
+    })
+
+    private fun moveScope(from: StudioTaskScope, to: StudioTaskScope, sessionId: String) {
         if (from == to) return
         val old = session(from, sessionId)
         if (!old.isDirectory) return
@@ -135,6 +189,15 @@ internal class StudioConversationLedger(private val root: File) {
 
     fun hasWork(record: StudioTaskRecord): Boolean =
         workHead(workDirectory(session(record.scope, record.sessionId), record.changeId)) != null
+
+    fun conversationReply(scope: StudioTaskScope, sessionId: String, changeId: String): String? {
+        val session = session(scope, sessionId)
+        session.replayLedger()
+        val item = turn(session, changeId).readLedger() ?: return null
+        return item.ledgerText("reply")?.takeIf {
+            item.ledgerText("changeId") == changeId && item.ledgerText("status") == StudioTaskStatus.COMPLETED.name
+        }
+    }
 
     fun conversationPage(
         scope: StudioTaskScope,
@@ -344,13 +407,7 @@ internal class StudioConversationLedger(private val root: File) {
     }
 
     private fun session(scope: StudioTaskScope, sessionId: String): File {
-        val scopeKey = buildJsonObject {
-            put("mode", scope.mode.conversationMode.name)
-            put("target", scope.target)
-            put("endpoint", scope.endpoint)
-            put("model", scope.model)
-            put("planProfile", scope.planProfile)
-        }.toString()
+        val scopeKey = scope.ledgerScope().toString()
         return File(File(root, studioDigest(scopeKey)), studioDigest(sessionId))
     }
 
@@ -359,6 +416,21 @@ internal class StudioConversationLedger(private val root: File) {
     private fun attemptDirectory(work: File, attempt: Int) = File(work, attempt.toString())
     private fun attemptMeta(work: File, attempt: Int) = File(attemptDirectory(work, attempt), "meta.json")
     private fun workRow(work: File, attempt: Int, id: Long) = File(attemptDirectory(work, attempt), "$id.json")
+}
+
+private fun StudioTaskScope.ledgerScope() = buildJsonObject {
+    put("mode", mode.conversationMode.name)
+    put("target", target)
+    put("endpoint", endpoint)
+    put("model", model)
+    put("planProfile", planProfile)
+}
+
+private fun JsonObject.readScope(): StudioTaskScope? {
+    val mode = ledgerText("mode")?.let { safeEnum<TaskMode>(it) } ?: return null
+    val endpoint = ledgerText("endpoint") ?: return null
+    val model = ledgerText("model") ?: return null
+    return StudioTaskScope(mode, ledgerText("target"), endpoint, model, ledgerText("planProfile"))
 }
 
 private fun StudioTaskRecord.legacyDisplayReply(): String? {

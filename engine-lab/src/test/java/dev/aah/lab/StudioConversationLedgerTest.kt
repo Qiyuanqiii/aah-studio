@@ -3,6 +3,9 @@ package dev.aah.lab
 import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -58,6 +61,8 @@ class StudioConversationLedgerTest {
             before = requireNotNull(first.before), limit = 2)
         assertEquals(listOf("user 1"), next.turns.map { it.task })
         assertEquals(giantReply, next.turns.single().reply)
+        assertEquals(giantReply, cold.conversationReply(scope, session, all.first().changeId))
+        assertNull(cold.conversationReply(scope, other.record.sessionId, all.first().changeId))
         assertNull(next.before)
         val fromSecond = cold.conversationPage(scope, session, excludeChangeId = all[1].changeId)
         assertEquals(listOf("user 1"), fromSecond.turns.map { it.task })
@@ -150,6 +155,7 @@ class StudioConversationLedgerTest {
         val turns = migrated.conversationPage(scope, session).turns
         assertEquals(listOf(first.record.changeId, next.record.changeId), turns.map { it.changeId })
         assertEquals(listOf("first final", null), turns.map { it.reply })
+        assertNull(migrated.conversationReply(scope, session, next.record.changeId))
         assertEquals(StudioJUnitCounts(3, 0),
             migrated.publicWorkPage(scope, session, first.record.changeId).attempts.single().steps.single().junit)
         assertFalse(File(coldDir, "studio-conversation-display-v1").walkTopDown().filter { it.isFile }
@@ -274,6 +280,55 @@ class StudioConversationLedgerTest {
                 put("value", Json.parseToJsonElement(File(directory, path).readText()))
             } }))
         }.toString())
+    }
+
+    @Test fun interruptedCreatedProjectMoveReplaysOnlyAfterMatchingPrimaryCompletion() {
+        val file = File(folders.newFolder(), "studio-task.json")
+        val store = StudioTaskStore(file)
+        val origin = scope.copy(mode = TaskMode.NEW_PROJECT, target = "content://fixture/workspace")
+        val destination = scope.copy(mode = TaskMode.PROJECT, target = "content://fixture/created")
+        val run = StudioTaskExecution(store, StudioTaskRecord(origin, "create fixture", run = active))
+        run.start()
+        val record = run.record
+        for (id in 1L..32L)
+            store.recordDisplayWork(record, 1, StudioTimelineEntry(id, "准备工程目录", StudioTimelineState.PASSED))
+
+        val reply = "a".repeat(220_000) + "end of the complete display reply"
+        val ledger = StudioConversationLedger(File(file.parentFile, "studio-conversation-display-v1"))
+        ledger.stageScopeMove(record, destination, reply)
+        // Killing the process before the primary task write must not publish the staged answer.
+        assertNull(StudioTaskStore(file).conversationReply(destination, record.sessionId, record.changeId))
+        assertTrue(StudioTaskStore(file).publicWorkPage(destination, record.sessionId, record.changeId).attempts.isEmpty())
+        assertEquals(32, StudioTaskStore(file).publicWorkPage(origin, record.sessionId, record.changeId, limit = 64)
+            .attempts.single().steps.size)
+
+        // Write only the authoritative JSON, as if interrupted before the directory rename.
+        val serial = Json.parseToJsonElement(file.readText()).jsonObject
+        val prior = (serial["sessions"] as JsonArray).single().jsonObject
+        fun authoritative(target: String) {
+            val changed = JsonObject(prior + mapOf(
+                "mode" to JsonPrimitive("PROJECT"), "target" to JsonPrimitive(target),
+                "status" to JsonPrimitive("COMPLETED"),
+            ))
+            file.writeText(JsonObject(serial + ("sessions" to JsonArray(listOf(changed)))).toString())
+        }
+        authoritative("content://fixture/different")
+        assertNull(StudioTaskStore(file).conversationReply(destination, record.sessionId, record.changeId))
+        authoritative(requireNotNull(destination.target))
+
+        val cold = StudioTaskStore(file)
+        assertEquals(reply, cold.conversationReply(destination, record.sessionId, record.changeId))
+        assertEquals((1L..32L).toList(), cold.publicWorkPage(destination, record.sessionId, record.changeId, limit = 64)
+            .attempts.single().steps.map { it.id })
+        assertTrue(cold.publicWorkPage(origin, record.sessionId, record.changeId).attempts.isEmpty())
+        assertNull(cold.conversationReply(origin, record.sessionId, record.changeId))
+        assertNull(cold.conversationReply(destination, record.sessionId, "other change"))
+        assertNull(cold.conversationReply(destination, "other session", record.changeId))
+        // Completed replay is idempotent and drops the redundant staged copy.
+        assertEquals(reply, StudioTaskStore(file).conversationReply(destination, record.sessionId, record.changeId))
+        val finished = requireNotNull(ledger.scopeMove(record.sessionId))
+        assertTrue(finished.finished)
+        assertNull(finished.reply)
     }
 
     @Test fun projectCreationMovesOnlyTheAuthorizedConversationPartition() {

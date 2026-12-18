@@ -177,10 +177,30 @@ internal class StudioTaskStore @JvmOverloads constructor(
         }
     }
 
+    private fun recoverDisplayScope(sessionId: String, state: Sessions? = null): StudioDisplayScopeMove? {
+        val move = displayLedger.scopeMove(sessionId) ?: return null
+        if (move.finished) return move
+        fun StudioTaskRecord.matchesMove() = this.sessionId == move.sessionId && this.changeId == move.changeId
+        val committed = (state ?: read()).records.firstOrNull { it.matchesMove() }
+            ?: File(archive, "${studioDigest(move.changeId)}.json").takeIf { it.isFile }?.let {
+                Json.parseToJsonElement(it.readText()).jsonObject.toRecord().takeIf { item -> item.matchesMove() }
+            }
+        if (committed == null || committed.scope != move.to || !move.from.createdProject(committed.scope, committed.status))
+            return move // The authoritative write did not commit; keep the source where it was.
+        return displayLedger.finishScopeMove(move, committed)
+    }
+
+    fun conversationReply(scope: StudioTaskScope, sessionId: String, changeId: String): String? = synchronized(lock) {
+        if (recoverDisplayScope(sessionId)?.permits(scope) == false) return@synchronized null
+        if (!displayLedger.migrated) ensureDisplayLedger()
+        displayLedger.conversationReply(scope, sessionId, changeId)
+    }
+
     fun conversationPage(
         scope: StudioTaskScope, sessionId: String, excludeChangeId: String? = null,
         before: String? = null, limit: Int = 8,
     ): StudioConversationPage = synchronized(lock) {
+        if (recoverDisplayScope(sessionId)?.permits(scope) == false) return@synchronized StudioConversationPage(emptyList(), null)
         if (!displayLedger.migrated) ensureDisplayLedger()
         displayLedger.conversationPage(scope, sessionId, excludeChangeId, before, limit)
     }
@@ -189,6 +209,7 @@ internal class StudioTaskStore @JvmOverloads constructor(
         scope: StudioTaskScope, sessionId: String, changeId: String,
         before: StudioPublicWorkCursor? = null, limit: Int = 16,
     ): StudioPublicWorkPage = synchronized(lock) {
+        if (recoverDisplayScope(sessionId)?.permits(scope) == false) return@synchronized StudioPublicWorkPage(emptyList(), null)
         if (!displayLedger.migrated) ensureDisplayLedger()
         displayLedger.publicWorkPage(scope, sessionId, changeId, before, limit)
     }
@@ -197,6 +218,7 @@ internal class StudioTaskStore @JvmOverloads constructor(
         if (record.run?.kind != RunKind.MODEL || record.run.attempt != attempt || record.status != StudioTaskStatus.RUNNING)
             return@synchronized
         val step = row.publicWorkStep() ?: return@synchronized
+        if (recoverDisplayScope(record.sessionId)?.permits(record.scope) == false) return@synchronized
         if (!displayLedger.migrated) ensureDisplayLedger()
         displayLedger.work(record, attempt, step)
     }
@@ -281,15 +303,31 @@ internal class StudioTaskStore @JvmOverloads constructor(
             val kept = updated.records.mapTo(hashSetOf()) { it.changeId }
             state.records.filterNot { it.changeId in kept }.forEach(::archive)
         }
-        // The original task state remains authoritative; never publish a display turn
-        // for an uncommitted task, or retry model work because optional display I/O failed.
+        val scopeSource = sameTurn?.takeIf { it.scope != saved.scope }
+        if (scopeSource != null) {
+            // Stage only private recovery metadata before the authoritative write.
+            // No destination is visible until the completed, same-identity record commits.
+            displayBestEffort { displayLedger.stageScopeMove(scopeSource, saved.scope, displayReply) }
+        }
+        // Never retry model work because optional display I/O failed.
         write(updated)
         displayBestEffort {
+            // Bootstrap older history in its original scope before moving its partition.
             if (!displayLedger.migrated) ensureDisplayLedger(state)
-            val oldScope = sameTurn?.scope
-            if (oldScope != null && oldScope != saved.scope) displayLedger.moveScope(oldScope, saved.scope, saved.sessionId)
+            var recovered = recoverDisplayScope(saved.sessionId, updated)
+            if (scopeSource != null) {
+                if (recovered == null) {
+                    // A temporary stage failure may have cleared now. The validated main write has committed.
+                    displayLedger.stageScopeMove(scopeSource, saved.scope, displayReply)
+                    recovered = recoverDisplayScope(saved.sessionId, updated)
+                }
+                check(recovered?.finished == true && recovered.changeId == saved.changeId && recovered.to == saved.scope) {
+                    "显示会话迁移尚未完成"
+                }
+                return@displayBestEffort // Replay already saved the full display reply and terminal work.
+            }
             if (sameTurn == null) previous?.let { displayLedger.repairTurn(it) }
-            if (sameTurn == null || sameTurn.status != saved.status || oldScope != saved.scope || displayReply != null)
+            if (sameTurn == null || sameTurn.status != saved.status || displayReply != null)
                 displayLedger.saveTurn(saved, displayReply)
             val previousWork = sameTurn?.publicWork.orEmpty()
             saved.publicWork.filter { it.outcome != null && it !in previousWork }.forEach { attempt ->
