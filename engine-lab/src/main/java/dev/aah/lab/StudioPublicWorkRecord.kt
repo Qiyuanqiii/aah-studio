@@ -75,26 +75,27 @@ internal data class StudioPublicWorkAttempt(
             outcome: StudioPublicWorkState? = null,
             showPending: Boolean = false,
         ): StudioPublicWorkAttempt {
-            val steps = rows.takeLast(MAX_WORK_STEPS).mapNotNull { row ->
-                val kind = StudioPublicWorkKind.forHostTitle(row.label) ?: return@mapNotNull null
-                val state = when (row.state) {
-                    StudioTimelineState.WAITING -> StudioPublicWorkState.WAITING
-                    StudioTimelineState.RUNNING -> StudioPublicWorkState.RUNNING
-                    StudioTimelineState.PASSED -> StudioPublicWorkState.PASSED
-                    StudioTimelineState.FAILED -> StudioPublicWorkState.FAILED
-                    StudioTimelineState.CANCELLED -> StudioPublicWorkState.CANCELLED
-                    StudioTimelineState.UNCONFIRMED -> StudioPublicWorkState.UNCONFIRMED
-                    StudioTimelineState.OBSERVED -> StudioPublicWorkState.OBSERVED
-                }
-                // Pending is valid for a matching live attempt only. A persisted checkpoint
-                // can prove the host started the step, not that the work is still running.
-                val settled = if (state.pending && !showPending) StudioPublicWorkState.UNCONFIRMED else state
-                val junit = row.junit?.takeIf { kind.acceptsJUnitCounts && it.matches(settled) }
-                StudioPublicWorkStep(row.id, kind, settled, junit)
-            }
+            val steps = rows.takeLast(MAX_WORK_STEPS).mapNotNull { it.publicWorkStep(showPending) }
             return StudioPublicWorkAttempt(number, steps, outcome)
         }
     }
+}
+
+internal fun StudioTimelineEntry.publicWorkStep(showPending: Boolean = false): StudioPublicWorkStep? {
+    val kind = StudioPublicWorkKind.forHostTitle(label) ?: return null
+    val state = when (this.state) {
+        StudioTimelineState.WAITING -> StudioPublicWorkState.WAITING
+        StudioTimelineState.RUNNING -> StudioPublicWorkState.RUNNING
+        StudioTimelineState.PASSED -> StudioPublicWorkState.PASSED
+        StudioTimelineState.FAILED -> StudioPublicWorkState.FAILED
+        StudioTimelineState.CANCELLED -> StudioPublicWorkState.CANCELLED
+        StudioTimelineState.UNCONFIRMED -> StudioPublicWorkState.UNCONFIRMED
+        StudioTimelineState.OBSERVED -> StudioPublicWorkState.OBSERVED
+    }
+    // A persisted start is not proof that the work is still running after cold start.
+    val settled = if (state.pending && !showPending) StudioPublicWorkState.UNCONFIRMED else state
+    val junit = this.junit?.takeIf { kind.acceptsJUnitCounts && it.matches(settled) }
+    return StudioPublicWorkStep(id, kind, settled, junit)
 }
 
 /** Only changed host projections reach the store; while throttled, keep the newest. */

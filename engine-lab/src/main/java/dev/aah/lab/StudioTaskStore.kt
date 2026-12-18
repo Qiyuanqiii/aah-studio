@@ -140,12 +140,65 @@ internal data class StudioTaskRecord(
     fun reply() = history.lastOrNull()?.messageText()
 }
 
-internal class StudioTaskStore(private val file: File) {
+internal class StudioTaskStore @JvmOverloads constructor(
+    private val file: File,
+    private val onDisplayWriteFailed: () -> Unit = {},
+) {
     private val archive = File(file.parentFile, "task-history")
+    private val displayLedger = StudioConversationLedger(File(file.parentFile, "studio-conversation-display-v1"))
     fun tasks(): List<StudioTaskRecord> = synchronized(lock) {
-        (read().records + archive.listFiles().orEmpty().filter { it.extension == "json" }.map {
+        val state = read()
+        val records = (state.records + archivedTasks()).distinctBy { it.changeId }
+        displayBestEffort { if (!displayLedger.migrated) importDisplayRecords(state, records) }
+        records
+    }
+
+    private fun archivedTasks(): List<StudioTaskRecord> =
+        archive.listFiles().orEmpty().filter { it.extension == "json" }.map {
             Json.parseToJsonElement(it.readText()).jsonObject.toRecord()
-        }).distinctBy { it.changeId }
+        }
+
+    private fun ensureDisplayLedger(state: Sessions = read()) {
+        if (!displayLedger.migrated) importDisplayRecords(state, (state.records + archivedTasks()).distinctBy { it.changeId })
+    }
+
+    private fun importDisplayRecords(state: Sessions, records: List<StudioTaskRecord>) {
+        val present = state.records.mapTo(hashSetOf()) { it.changeId }
+        displayLedger.importLegacy(records.sortedWith(compareBy({ it.updatedAtMillis }, { it.changeId in present }, { it.changeId })))
+    }
+
+    private inline fun displayBestEffort(write: () -> Unit) {
+        try {
+            write()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            runCatching(onDisplayWriteFailed)
+        }
+    }
+
+    fun conversationPage(
+        scope: StudioTaskScope, sessionId: String, excludeChangeId: String? = null,
+        before: String? = null, limit: Int = 8,
+    ): StudioConversationPage = synchronized(lock) {
+        if (!displayLedger.migrated) ensureDisplayLedger()
+        displayLedger.conversationPage(scope, sessionId, excludeChangeId, before, limit)
+    }
+
+    fun publicWorkPage(
+        scope: StudioTaskScope, sessionId: String, changeId: String,
+        before: StudioPublicWorkCursor? = null, limit: Int = 16,
+    ): StudioPublicWorkPage = synchronized(lock) {
+        if (!displayLedger.migrated) ensureDisplayLedger()
+        displayLedger.publicWorkPage(scope, sessionId, changeId, before, limit)
+    }
+
+    fun recordDisplayWork(record: StudioTaskRecord, attempt: Int, row: StudioTimelineEntry) = synchronized(lock) {
+        if (record.run?.kind != RunKind.MODEL || record.run.attempt != attempt || record.status != StudioTaskStatus.RUNNING)
+            return@synchronized
+        val step = row.publicWorkStep() ?: return@synchronized
+        if (!displayLedger.migrated) ensureDisplayLedger()
+        displayLedger.work(record, attempt, step)
     }
 
     // An outgoing turn must be durable before its slot is reused or evicted.
@@ -180,6 +233,9 @@ internal class StudioTaskStore(private val file: File) {
 
     fun save(record: StudioTaskRecord): StudioTaskRecord = save(record, starting = false)
 
+    fun saveDisplayedCompletion(record: StudioTaskRecord, reply: String): StudioTaskRecord =
+        save(record, starting = false, displayReply = reply)
+
     fun claim(record: StudioTaskRecord): StudioTaskRecord? = synchronized(lock) {
         val current = read().scoped(record.scope, record.sessionId) ?: return@synchronized null
         if (current.changeId != record.changeId || current.phase != RunPhase.QUEUED) return@synchronized null
@@ -191,7 +247,7 @@ internal class StudioTaskStore(private val file: File) {
 
     fun start(record: StudioTaskRecord): StudioTaskRecord = save(record, starting = true)
 
-    private fun save(record: StudioTaskRecord, starting: Boolean): StudioTaskRecord = synchronized(lock) {
+    private fun save(record: StudioTaskRecord, starting: Boolean, displayReply: String? = null): StudioTaskRecord = synchronized(lock) {
         val state = read()
         val previous = state.records.firstOrNull { it.sessionId == record.sessionId }
         val sameTurn = previous?.takeIf { it.changeId == record.changeId }
@@ -225,7 +281,24 @@ internal class StudioTaskStore(private val file: File) {
             val kept = updated.records.mapTo(hashSetOf()) { it.changeId }
             state.records.filterNot { it.changeId in kept }.forEach(::archive)
         }
+        // The original task state remains authoritative; never publish a display turn
+        // for an uncommitted task, or retry model work because optional display I/O failed.
         write(updated)
+        displayBestEffort {
+            if (!displayLedger.migrated) ensureDisplayLedger(state)
+            val oldScope = sameTurn?.scope
+            if (oldScope != null && oldScope != saved.scope) displayLedger.moveScope(oldScope, saved.scope, saved.sessionId)
+            if (sameTurn == null) previous?.let { displayLedger.repairTurn(it) }
+            if (sameTurn == null || sameTurn.status != saved.status || oldScope != saved.scope || displayReply != null)
+                displayLedger.saveTurn(saved, displayReply)
+            val previousWork = sameTurn?.publicWork.orEmpty()
+            saved.publicWork.filter { it.outcome != null && it !in previousWork }.forEach { attempt ->
+                // Normal dispatch has already persisted every row. This also covers
+                // older fixture/import paths that finish with a typed bounded attempt.
+                attempt.steps.sortedBy { it.id }.forEach { displayLedger.work(saved, attempt.number, it) }
+                attempt.outcome?.let { displayLedger.finishAttempt(saved, attempt.number, it) }
+            }
+        }
         saved
     }
 
@@ -402,7 +475,7 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
     }
 
     fun complete(reply: String, scope: StudioTaskScope, testsOnly: Boolean? = null,
-        outcome: String? = null, elapsed: Long? = null, work: StudioPublicWorkAttempt? = null) = update {
+        outcome: String? = null, elapsed: Long? = null, work: StudioPublicWorkAttempt? = null) = update(displayReply = reply) {
         if (testsOnly != null && it.run?.testsOnly != testsOnly)
             throw TaskHold(RunPhase.REVIEW, "已更改为只跑测试，请继续当前任务；不会重新执行已完成的操作。")
         val final = if (outcome != null && elapsed != null) it.copy(
@@ -472,12 +545,12 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
         if (!started || record.status != StudioTaskStatus.RUNNING) throw CancellationException("任务已结束")
     }
 
-    @Synchronized private fun update(transform: (StudioTaskRecord) -> StudioTaskRecord) {
+    @Synchronized private fun update(displayReply: String? = null, transform: (StudioTaskRecord) -> StudioTaskRecord) {
         val previous = record
         if (!started || previous.status != StudioTaskStatus.RUNNING) return
         val next = transform(previous)
         if (next != previous) {
-            current.value = store.save(next)
+            current.value = if (displayReply == null) store.save(next) else store.saveDisplayedCompletion(next, displayReply)
             publish(record)
         }
     }

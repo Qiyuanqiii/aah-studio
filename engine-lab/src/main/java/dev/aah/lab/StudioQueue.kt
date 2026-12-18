@@ -47,7 +47,10 @@ private class StudioLiveAttempt(val task: StudioTaskExecution, val attempt: Int,
 
 /** The session store owns the durable state. Only the foreground service drains the queue. */
 internal class StudioQueue private constructor(val app: Context) {
-    val store = StudioTaskStore(File(app.filesDir, "studio-task.json"))
+    val error = MutableStateFlow("")
+    val store = StudioTaskStore(File(app.filesDir, "studio-task.json")) {
+        error.value = "未能完整保存对话显示历史"
+    }
     val project = ProjectSession(app)
     val library = StudioLibrary(File(app.filesDir, "library"))
     val interactions = StudioAgentInteractionController()
@@ -58,7 +61,6 @@ internal class StudioQueue private constructor(val app: Context) {
     private val _liveProgress = MutableStateFlow<StudioLiveProgress?>(null)
     val liveProgress = _liveProgress.asStateFlow()
     @Volatile private var liveAttempt: StudioLiveAttempt? = null
-    val error = MutableStateFlow("")
     private var current: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     @Volatile private var screen = WeakReference<CodingActivity>(null)
@@ -238,7 +240,16 @@ internal class StudioQueue private constructor(val app: Context) {
             val timing = RunClock(run.elapsed, SystemClock.elapsedRealtime())
             clock = timing
             fun elapsed() = timing.elapsed(SystemClock.elapsedRealtime())
-            val progress = if (run.kind == RunKind.MODEL) StudioLiveAttempt(task, run.attempt, StudioTaskTimeline()) else null
+            val progress = if (run.kind == RunKind.MODEL) {
+                StudioLiveAttempt(task, run.attempt, StudioTaskTimeline { entry ->
+                    try {
+                        // Persist each host-dispatched step before it can roll out of the preview.
+                        store.recordDisplayWork(task.record, run.attempt, entry)
+                    } catch (_: Exception) {
+                        error.value = "未能保存一项对话工作记录"
+                    }
+                })
+            } else null
             liveAttempt = progress
             _liveProgress.value = progress?.snapshot()
             val followProgress = progress?.let { attempt ->

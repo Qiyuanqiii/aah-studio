@@ -26,13 +26,17 @@ internal data class StudioLiveSnapshot(
  * and use a new one after a retry. Receipts and authorization remain with their existing hosts.
  * Only pass user-visible assistant text and host-owned labels/details, never tool inputs/results.
  */
-internal class StudioTaskTimeline {
+internal class StudioTaskTimeline @JvmOverloads constructor(
+    private val persistRow: (StudioTimelineEntry) -> Unit = {},
+) {
     private val current = MutableStateFlow(StudioLiveSnapshot())
     val state: StateFlow<StudioLiveSnapshot> = current.asStateFlow()
 
     private var lastRequest = 0L
     private var textOpen = false
     private var lastRow = 0L
+    // Track actual in-flight work separately from the rolling live UI preview.
+    private val inFlight = mutableMapOf<Long, StudioTimelineEntry>()
     private var closed = false
 
     /** Called only when the main provider starts an actual request. */
@@ -79,7 +83,10 @@ internal class StudioTaskTimeline {
             val drop = existing.indexOfFirst { it.state.terminal }.takeIf { it >= 0 } ?: 0
             existing.filterIndexed { index, _ -> index != drop }
         } else existing
-        publishRows(retained + StudioTimelineEntry(id, label.oneLine(MAX_LABEL_CHARS), status))
+        val row = StudioTimelineEntry(id, label.oneLine(MAX_LABEL_CHARS), status)
+        inFlight[id] = row
+        persistRow(row)
+        publishRows(retained + row)
         return id
     }
 
@@ -112,6 +119,7 @@ internal class StudioTaskTimeline {
         val rows = current.value.rows.map { row ->
             if (row.state.terminal) row else row.copy(state = StudioTimelineState.UNCONFIRMED)
         }
+        inFlight.clear() // persisted starts already mean “unconfirmed” after cold launch
         current.value = StudioLiveSnapshot(rows = Collections.unmodifiableList(rows))
     }
 
@@ -121,11 +129,15 @@ internal class StudioTaskTimeline {
 
     private fun updateRow(id: Long, transform: (StudioTimelineEntry) -> StudioTimelineEntry?): Boolean {
         if (closed || id == NO_ROW) return false
+        val previous = inFlight[id] ?: return false
+        val next = transform(previous) ?: return false
+        if (next.state.terminal) {
+            inFlight.remove(id)
+            persistRow(next)
+        } else inFlight[id] = next
         val rows = current.value.rows
         val index = rows.indexOfFirst { it.id == id }
-        if (index < 0 || rows[index].state.terminal) return false
-        val next = transform(rows[index]) ?: return false
-        publishRows(rows.toMutableList().apply { this[index] = next })
+        if (index >= 0) publishRows(rows.toMutableList().apply { this[index] = next })
         return true
     }
 
