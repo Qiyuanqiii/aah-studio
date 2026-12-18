@@ -103,7 +103,7 @@ class StudioTaskTimelineTest {
         timeline.close(StudioTimelineState.PASSED)
         val snapshot = timeline.state.value
         assertNull(snapshot.text)
-        assertEquals(listOf(StudioTimelineState.PASSED, StudioTimelineState.CANCELLED, StudioTimelineState.CANCELLED),
+        assertEquals(listOf(StudioTimelineState.PASSED, StudioTimelineState.UNCONFIRMED, StudioTimelineState.UNCONFIRMED),
             snapshot.rows.map { it.state })
         assertFalse(timeline.finish(tests, StudioTimelineState.PASSED))
         assertFalse(timeline.start(approval))
@@ -191,7 +191,7 @@ class StudioTaskTimelineTest {
             assertNull(timeline.state.value.text)
             assertTrue(timeline.state.value.rows.size <= 24)
             assertTrue(timeline.state.value.rows.all {
-                it.state == StudioTimelineState.FAILED || it.state == StudioTimelineState.CANCELLED
+                it.state == StudioTimelineState.FAILED || it.state == StudioTimelineState.UNCONFIRMED
             })
         } finally {
             workers.shutdownNow()

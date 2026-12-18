@@ -47,8 +47,8 @@ internal class StudioRunner(
         val live = timeline ?: return {}
         val id = live.begin(studioToolTimelineLabel(name), StudioTimelineState.RUNNING)
         return { result ->
-            val (status, detail) = studioToolTimelineOutcome(name, result)
-            live.finish(id, status, detail)
+            val (status, detail, junit) = studioToolTimelineOutcome(name, result)
+            live.finish(id, status, detail, junit)
         }
     }
 
@@ -98,7 +98,7 @@ internal class StudioRunner(
             if (approval != null) timeline?.finish(approval, StudioTimelineState.CANCELLED, "旧审批随范围更改失效")
             throw changed
         } finally {
-            if (approval != null) timeline?.finish(approval, StudioTimelineState.CANCELLED, "本次确认未完成")
+            if (approval != null) timeline?.finish(approval, StudioTimelineState.UNCONFIRMED, "本次确认未完成")
         }
     }
 
@@ -650,15 +650,15 @@ internal class StudioRunner(
                 val step = timeline?.begin("运行内置 JUnit", StudioTimelineState.RUNNING)
                 val output = try { projectTools().testProject() }
                     catch (cancelled: CancellationException) {
-                        if (step != null) timeline?.finish(step, StudioTimelineState.CANCELLED)
+                        if (step != null) timeline?.finish(step, StudioTimelineState.UNCONFIRMED)
                         throw cancelled
                     } catch (failure: Exception) {
-                        if (step != null) timeline?.finish(step, StudioTimelineState.FAILED, "未确认有实际完成的测试")
+                        if (step != null) timeline?.finish(step, StudioTimelineState.UNCONFIRMED, "未确认有实际完成的测试")
                         throw TaskHold(RunPhase.REVIEW, "测试未完成 · " + safe(failure.message.orEmpty()).take(220))
                     }
                 if (step != null) {
-                    val (status, detail) = studioProjectTestTimelineOutcome(output)
-                    timeline?.finish(step, status, detail)
+                    val (status, detail, junit) = studioProjectTestTimelineOutcome(output)
+                    timeline?.finish(step, status, detail, junit)
                 }
                 development.recordProjectTest(output)
                 state.fact("liveTestReceipt")

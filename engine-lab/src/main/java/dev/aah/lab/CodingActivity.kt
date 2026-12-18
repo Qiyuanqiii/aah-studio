@@ -682,6 +682,7 @@ open class CodingActivity : ComponentActivity() {
                         onOpen = { chooseTree.launch(project.uri) }, onBuild = ::localBuild,
                         onWorkspace = { chooseWorkspace.launch(project.workspaceUri) },
                         onRun = ::submit, onCancel = ::cancelTask,
+                        conversationStore = taskStore,
                         onChangeRequirements = if (testsOnlyTarget != null) {
                             { hideKeyboard(); showTestsOnly = true }
                         } else null,
