@@ -27,7 +27,29 @@ internal enum class StudioThemeMode(val wire: String, val label: String) {
     }
 }
 
+/** Independent 0–100 controls for the app-owned glass material. */
+internal data class StudioMistAppearance(
+    val opacity: Int = DEFAULT_OPACITY,
+    val depth: Int = DEFAULT_DEPTH,
+) {
+    init {
+        require(opacity in 0..100 && depth in 0..100)
+    }
+
+    companion object {
+        const val DEFAULT_OPACITY = 20
+        const val DEFAULT_DEPTH = 11
+
+        fun fromPreferences(opacity: Any?, depth: Any?) = StudioMistAppearance(
+            (opacity as? Int)?.coerceIn(0, 100) ?: DEFAULT_OPACITY,
+            (depth as? Int)?.coerceIn(0, 100) ?: DEFAULT_DEPTH,
+        )
+    }
+}
+
 private const val ModeKey = "mode"
+private const val MistOpacityKey = "mist-glass-opacity"
+private const val MistDepthKey = "mist-depth"
 private fun Context.themePreferences() = getSharedPreferences("studio-theme", Context.MODE_PRIVATE)
 
 internal fun readStudioTheme(context: Context): StudioThemeMode =
@@ -50,6 +72,33 @@ internal fun rememberStudioThemeMode(context: Context): StudioThemeMode {
         onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     return mode
+}
+
+private fun SharedPreferences.mistAppearance(): StudioMistAppearance {
+    val values = all
+    return StudioMistAppearance.fromPreferences(values[MistOpacityKey], values[MistDepthKey])
+}
+
+internal fun saveStudioMistAppearance(context: Context, appearance: StudioMistAppearance) {
+    context.themePreferences().edit()
+        .putInt(MistOpacityKey, appearance.opacity)
+        .putInt(MistDepthKey, appearance.depth)
+        .apply()
+}
+
+@Composable
+internal fun rememberStudioMistAppearance(context: Context): StudioMistAppearance {
+    val preferences = remember(context) { context.themePreferences() }
+    var appearance by remember(preferences) { mutableStateOf(preferences.mistAppearance()) }
+    DisposableEffect(preferences) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == MistOpacityKey || key == MistDepthKey || key == null) appearance = preferences.mistAppearance()
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        appearance = preferences.mistAppearance()
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return appearance
 }
 
 // Android exposes the system color contrast setting from API 34 and the separate
