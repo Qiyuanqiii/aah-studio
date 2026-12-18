@@ -161,11 +161,12 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
         find(app.getString(R.string.studio_settings_application))
         selectSettingsPage(R.string.studio_settings_theme)
         val theme = app.getString(R.string.studio_settings_theme)
-        find(theme) { it.control()?.isSelected == true }
+        find(theme) { it.control()?.chosen() == true }
         find("雾透")
         capture("settings-wide-appearance")
         selectSettingsPage(R.string.studio_settings_model)
-        find(app.getString(R.string.studio_settings_model)) { it.control()?.isSelected == true }
+        find(app.getString(R.string.studio_settings_model)) { it.control()?.chosen() == true }
+        find(theme) { it.control()?.chosen() == false }
         find("API Key")
         back()
         find(app.getString(R.string.studio_settings_choose_section))

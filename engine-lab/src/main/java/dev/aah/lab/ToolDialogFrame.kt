@@ -126,6 +126,7 @@ internal fun ToolRow(
     supporting: String? = null,
     enabled: Boolean = true,
     selected: Boolean? = null,
+    selectionRole: Role = Role.Button,
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = if (selected == null) MaterialTheme.shapes.medium else studioSelectionShape()
@@ -147,7 +148,7 @@ internal fun ToolRow(
         onClick == null -> Modifier
         selected == null -> Modifier.clickable(enabled = enabled, role = Role.Button,
             interactionSource = interactions, indication = ripple(), onClick = onClick)
-        else -> Modifier.selectable(selected = selected, enabled = enabled, role = Role.Button,
+        else -> Modifier.selectable(selected = selected, enabled = enabled, role = selectionRole,
             interactionSource = interactions, indication = ripple(), onClick = onClick)
     }
     Surface(

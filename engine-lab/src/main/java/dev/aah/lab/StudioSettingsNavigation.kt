@@ -1,6 +1,7 @@
 package dev.aah.lab
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -9,6 +10,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -65,7 +67,7 @@ internal fun StudioSettingsNavigation(
     onSelect: (SettingsPage) -> Unit,
 ) {
     Column(
-        modifier.verticalScroll(scroll).padding(vertical = 14.dp),
+        modifier.then(if (wide) Modifier.selectableGroup() else Modifier).verticalScroll(scroll).padding(vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         SettingsPage.navigation(showPlan).forEachIndexed { index, (title, pages) ->
@@ -83,6 +85,7 @@ internal fun StudioSettingsNavigation(
                         stringResource(item.title), item.symbol, { onSelect(item) },
                         supporting = item.description?.takeUnless { wide }?.let { stringResource(it) },
                         selected = if (wide) page == item else null,
+                        selectionRole = Role.Tab,
                     )
                 }
             }
