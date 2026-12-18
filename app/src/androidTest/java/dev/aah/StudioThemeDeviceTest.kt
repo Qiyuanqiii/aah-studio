@@ -1,6 +1,7 @@
 package dev.aah
 
 import android.content.Context
+import dev.aah.lab.R
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -14,10 +15,10 @@ class StudioThemeDeviceTest : StudioUiFixture() {
     private fun openThemes() {
         if (current().any { it.matches("打开导航") }) click("打开导航")
         click("设置")
-        find("API Key")
-        scrollTo("主题")
-        click("主题")
-        find("返回")
+        val appearance = app.getString(R.string.studio_settings_theme)
+        scrollTo(appearance)
+        click(appearance)
+        find(app.getString(R.string.studio_settings_back))
     }
 
     private fun selected(label: String): Boolean {
@@ -44,15 +45,15 @@ class StudioThemeDeviceTest : StudioUiFixture() {
                     assertEquals(wire, preferences.getString("mode", null))
                     for (candidate in choices.keys) assertEquals(candidate, candidate == label, selected(candidate))
                 }
-                click("返回")
-                scrollTo("速写本")
-                click("关闭")
+                click(app.getString(R.string.studio_settings_back))
+                scrollTo(app.getString(R.string.studio_settings_theme))
+                click(app.getString(R.string.studio_settings_close))
                 find("任务指令")
             }
             withStudio {
                 openThemes()
                 assertTrue(selected("速写本"))
-                click("关闭")
+                click(app.getString(R.string.studio_settings_close))
             }
         } finally {
             assertTrue(preferences.edit().putString("mode", original).commit())

@@ -83,8 +83,8 @@ class StudioInteractionPolishDeviceTest : StudioUiFixture() {
         val directory = Files.createTempDirectory(app.cacheDir.toPath(), "studio-polish-").toFile()
         try {
             click("设置")
-            scrollTo("工具审批")
-            click("工具审批")
+            scrollTo(app.getString(dev.aah.lab.R.string.studio_settings_approvals))
+            click(app.getString(dev.aah.lab.R.string.studio_settings_approvals))
             find("请求审批") { it.control()?.isEnabled == true }
             StudioPromptFixture.background(app, directory.resolve("turn.json"), "Local fixture").use {
                 find("请求审批") { it.control()?.isEnabled == false }
@@ -92,7 +92,7 @@ class StudioInteractionPolishDeviceTest : StudioUiFixture() {
             }
             find("请求审批") { it.control()?.isEnabled == true }
             back()
-            click("关闭")
+            click(app.getString(dev.aah.lab.R.string.studio_settings_close))
             find("任务指令")
         } finally {
             directory.deleteRecursively()

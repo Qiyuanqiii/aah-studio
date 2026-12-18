@@ -6,6 +6,7 @@ import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.aah.lab.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -16,6 +17,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.nio.file.Files
@@ -122,21 +124,51 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
         find(draft)
     }
 
-    @Test fun settingsSubpagesReturnToTheSameForm() = withStudio(phone = true) {
+    private fun selectSettingsPage(title: Int) {
+        val label = app.getString(title)
+        scrollTo(label)
+        click(label)
+    }
+
+    @Test fun settingsSubpagesReturnToTheSameIndex() = withStudio(phone = true) {
         click("设置")
-        find("API Key")
-        click("模型与连接")
+        find(app.getString(R.string.studio_settings_application))
+        assertFalse(current().any { it.matches("API Key") || it.isEditable })
+        selectSettingsPage(R.string.studio_settings_model)
         find("Base URL")
+        find("API Key")
+        capture("settings-compact-model")
         back()
-        click("工具审批")
+        selectSettingsPage(R.string.studio_settings_approvals)
         find("完全权限")
-        click("返回")
-        click("联网与 MCP")
+        click(app.getString(R.string.studio_settings_back))
+        selectSettingsPage(R.string.studio_settings_connections)
+        scrollTo(app.getString(R.string.studio_settings_connections_open))
+        click(app.getString(R.string.studio_settings_connections_open))
         find("MCP 端点")
         back()
-        find("API Key")
-        click("关闭")
+        find(app.getString(R.string.studio_settings_connections_open))
+        back()
+        find(app.getString(R.string.studio_settings_title))
+        click(app.getString(R.string.studio_settings_close))
         find("任务指令")
+    }
+
+    @Test fun wideSettingsKeepTheSelectedSectionInTheRail() = withStudio {
+        assumeTrue(app.resources.configuration.screenWidthDp >= 800)
+        if (current().any { it.matches("打开导航") }) click("打开导航")
+        click("设置")
+        find(app.getString(R.string.studio_settings_application))
+        selectSettingsPage(R.string.studio_settings_theme)
+        val theme = app.getString(R.string.studio_settings_theme)
+        find(theme) { it.control()?.isSelected == true }
+        find("雾透")
+        capture("settings-wide-appearance")
+        selectSettingsPage(R.string.studio_settings_model)
+        find(app.getString(R.string.studio_settings_model)) { it.control()?.isSelected == true }
+        find("API Key")
+        back()
+        find(app.getString(R.string.studio_settings_choose_section))
     }
 
     @Test fun backgroundProgressStaysOutOfTheDisplayedConversation() = withStudio(phone = true) {
@@ -147,14 +179,16 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
             if (args.getString("studioUiBuiltProject") == "true") find("已完成")
             StudioPromptFixture.background(app, directory.resolve("turn.json"), goal).use {
                 click("设置")
-                find("任务结束后可更改模型。")
-                click("关闭")
+                selectSettingsPage(R.string.studio_settings_model)
+                find(app.getString(R.string.studio_settings_model_locked))
+                click(app.getString(R.string.studio_settings_close))
                 find("任务指令")
                 assertFalse(current().any { it.matches(goal) || it.matches("取消任务") })
             }
             click("设置")
-            find("保存模型")
-            click("关闭")
+            selectSettingsPage(R.string.studio_settings_model)
+            scrollTo(app.getString(R.string.studio_settings_save_model))
+            click(app.getString(R.string.studio_settings_close))
         } finally {
             directory.deleteRecursively()
         }
@@ -163,6 +197,7 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
     @Test fun promptOverSettingsSavesTheChoiceAndPlanWithoutClosingTheForm() = withStudio {
         if (current().any { it.matches("打开导航") }) click("打开导航")
         click("设置")
+        selectSettingsPage(R.string.studio_settings_model)
         find("API Key")
         val directory = Files.createTempDirectory(app.cacheDir.toPath(), "studio-prompt-").toFile()
         try {
@@ -194,7 +229,7 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
                 }
             }
             find("API Key")
-            click("关闭")
+            click(app.getString(R.string.studio_settings_close))
             find("任务指令")
         } finally {
             directory.deleteRecursively()
