@@ -1,6 +1,5 @@
 package dev.aah.lab
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -14,6 +13,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -25,11 +25,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-private enum class SettingsPage(val title: String) {
-    ROOT("设置"), MODEL("模型与连接"), APPROVALS("工具审批"),
-    THEME("主题"), PLAN("ChatGPT 方案"),
-}
-
 @Composable
 internal fun StudioSettings(
     current: ProviderSettings?, approvalMode: ApprovalMode, editable: Boolean, saveApproval: (ApprovalMode) -> Unit,
@@ -39,10 +34,10 @@ internal fun StudioSettings(
     apiKeySettings: () -> ProviderSettings? = { null }, onAccountChange: () -> Unit = {},
     save: (ProviderSettings) -> Unit,
 ) {
-    var page by rememberSaveable { mutableStateOf(SettingsPage.ROOT) }
+    var page by rememberSaveable { mutableStateOf(if (submitAfterSettings) SettingsPage.MODEL else SettingsPage.ROOT) }
     var showLicense by rememberSaveable { mutableStateOf(false) }
     var showSigning by rememberSaveable { mutableStateOf(false) }
-    val rootScroll = rememberScrollState()
+    val navigationScroll = rememberScrollState()
     val api = remember(current, plans) {
         current?.takeIf { it.chatGpt == null } ?: try { apiKeySettings() } catch (_: java.io.IOException) { null }
     }
@@ -68,125 +63,161 @@ internal fun StudioSettings(
         unfocusedContainerColor = colors.surfaceContainerLowest,
         focusedContainerColor = colors.surfaceContainerLowest,
     )
-    ToolDialogFrame(page.title, StudioSymbol.Settings, dismiss, onBack = back, onRequestDismiss = back ?: dismiss) {
+    val closeLabel = stringResource(R.string.studio_settings_close)
+    val backLabel = stringResource(R.string.studio_settings_back)
+    ToolDialogFrame(
+        stringResource(page.title), StudioSymbol.Settings, dismiss, onBack = back, onRequestDismiss = back ?: dismiss,
+        navigationBackLabel = backLabel, dismissLabel = closeLabel,
+    ) {
         val focus = LocalFocusManager.current
         val keyboard = LocalSoftwareKeyboardController.current
         LaunchedEffect(page) {
-            // The outgoing page is still composed during the transition.
+            // Do not carry input focus or the keyboard from one settings page to another.
             focus.clearFocus()
             keyboard?.hide()
         }
-        StudioSwitch(page, "settings", layered = true, order = { it.ordinal }) { shown ->
-            val root = shown == SettingsPage.ROOT
-            Column(Modifier.fillMaxSize().background(colors.surface), horizontalAlignment = Alignment.CenterHorizontally) {
-                Column(
-                    Modifier.widthIn(max = 600.dp).fillMaxWidth()
-                        .verticalScroll(if (root) rootScroll else rememberScrollState()).padding(vertical = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) form@{
-                    if (shown == SettingsPage.THEME) {
-                        StudioThemePicker()
-                        return@form
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val wide = maxWidth >= 680.dp
+            Row(Modifier.fillMaxSize()) {
+                if (wide) {
+                    StudioSettingsNavigation(
+                        page, plans != null, true, Modifier.width(230.dp).fillMaxHeight(), navigationScroll,
+                    ) { page = it }
+                    VerticalDivider(Modifier.fillMaxHeight().padding(vertical = 12.dp), color = colors.outlineVariant)
+                }
+                if (wide && page == SettingsPage.ROOT) {
+                    Box(Modifier.weight(1f).fillMaxHeight().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Text(stringResource(R.string.studio_settings_choose_section), color = colors.onSurfaceVariant)
                     }
-                    if (shown == SettingsPage.APPROVALS) {
-                        StudioApprovalSettings(approvalMode, editable,
-                            onSave = { saveApproval(it); goBack() }, onClose = goBack)
-                        return@form
-                    }
-                    if (shown == SettingsPage.PLAN) {
-                        if (plans != null) StudioPlanSettings(plans, editable, submitAfterSettings, onAccountChange, save)
-                        return@form
-                    }
-                    if (root && plans != null) {
-                        ToolRow("ChatGPT 方案", StudioSymbol.Chat, { page = SettingsPage.PLAN },
-                            current?.chatGpt?.let { "使用中 · ${it.model} · 管理用量" } ?: "登录或选择账户")
-                        HorizontalDivider(color = colors.outlineVariant)
-                        Text(if (current?.chatGpt != null) "API Key 连接（未使用）" else "API Key 连接",
-                            style = MaterialTheme.typography.titleSmall)
-                    }
-                    if (!root) {
-                        OutlinedTextField(base, { base = it }, Modifier.fillMaxWidth(), label = { Text("Base URL") },
-                            singleLine = true, enabled = editable, shape = fieldShape, colors = fieldColors,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next))
-                        OutlinedTextField(model, { model = it }, Modifier.fillMaxWidth(), label = { Text("模型") },
-                            singleLine = true, enabled = editable, shape = fieldShape, colors = fieldColors,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next))
-                    }
-                    val keyFocus = remember { FocusRequester() }
-                    val keyHint = when {
-                        !editable -> "任务结束后可更改模型。"
-                        missingKey -> "请填写 API Key"
-                        key.isNotBlank() -> null
-                        saved != null -> "留空沿用已保存的密钥"
-                        api != null || address != ProviderSettings.DEFAULT_BASE -> "更换服务地址后，请重新填写 API Key。"
-                        else -> null
-                    }
-                    OutlinedTextField(key, { key = it }, Modifier.fillMaxWidth().focusRequester(keyFocus),
-                        label = { Text("API Key") }, isError = editable && missingKey,
-                        leadingIcon = { StudioMark(StudioSymbol.Key, Modifier.size(20.dp)) },
-                        supportingText = if (keyHint == null) null else {
-                            { Text(keyHint, Modifier.semantics { if (missingKey) liveRegion = LiveRegionMode.Polite }) }
-                        },
-                        singleLine = true, enabled = editable, shape = fieldShape, colors = fieldColors,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-                        visualTransformation = PasswordVisualTransformation())
-                    if (root) {
-                        val host = address.toHttpUrlOrNull()?.let { if (it.port == 443) it.host else "${it.host}:${it.port}" }
-                        ToolRow("模型与连接", StudioSymbol.Layers, { page = SettingsPage.MODEL },
-                            supporting = listOfNotNull(model.trim().ifEmpty { null }, host).joinToString(" · "))
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("思考强度", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-                            StudioChoices(ModelReasoningEffort.entries.map { it.studioLabel }, reasoningEffort.ordinal,
-                                enabled = editable, role = Role.RadioButton) { index ->
-                                reasoningOverride = ModelReasoningEffort.entries[index]
-                                keyboard?.hide()
+                } else if (page == SettingsPage.ROOT) {
+                    StudioSettingsNavigation(
+                        page, plans != null, false, Modifier.fillMaxSize(), navigationScroll,
+                    ) { page = it }
+                } else {
+                    androidx.compose.runtime.key(page) {
+                        Column(
+                            Modifier.weight(1f).fillMaxHeight().padding(start = if (wide) 16.dp else 0.dp)
+                                .verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            when (page) {
+                                SettingsPage.THEME -> StudioThemePicker()
+                                SettingsPage.APPROVALS -> StudioApprovalSettings(
+                                    approvalMode, editable, onSave = { saveApproval(it); goBack() }, onClose = goBack,
+                                )
+                                SettingsPage.PLAN -> plans?.let {
+                                    StudioPlanSettings(it, editable, submitAfterSettings, onAccountChange, save)
+                                } ?: Unit
+                                SettingsPage.CONNECTIONS -> SettingsPageAction(
+                                    page, R.string.studio_settings_connections_open, openExtensions,
+                                )
+                                SettingsPage.ACCESSIBILITY -> SettingsPageAction(
+                                    page, R.string.studio_settings_accessibility_open, openAccessibility,
+                                )
+                                SettingsPage.SIGNING -> SettingsPageAction(
+                                    page, R.string.studio_settings_signing_open, { showSigning = true },
+                                )
+                                SettingsPage.LICENSE -> SettingsPageAction(
+                                    page, R.string.studio_settings_license_open, { showLicense = true },
+                                )
+                                SettingsPage.ENGINE -> {
+                                    Text(stringResource(R.string.studio_settings_engine_description),
+                                        color = colors.onSurfaceVariant)
+                                    // This only changes the default for future tasks, including while a task is running.
+                                    StudioChoices(AgentEngineKind.entries.map { it.title }, engine.ordinal,
+                                        role = Role.RadioButton) { index ->
+                                        val selected = AgentEngineKind.entries[index]
+                                        if (selected != engine) saveEngine(selected)
+                                    }
+                                }
+                                SettingsPage.MODEL -> {
+                                    OutlinedTextField(base, { base = it }, Modifier.fillMaxWidth(), label = { Text("Base URL") },
+                                        singleLine = true, enabled = editable, shape = fieldShape, colors = fieldColors,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next))
+                                    OutlinedTextField(model, { model = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.studio_settings_model_name)) },
+                                        singleLine = true, enabled = editable, shape = fieldShape, colors = fieldColors,
+                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next))
+                                    val keyFocus = remember { FocusRequester() }
+                                    val keyHint = when {
+                                        !editable -> stringResource(R.string.studio_settings_model_locked)
+                                        missingKey -> stringResource(R.string.studio_settings_key_required)
+                                        key.isNotBlank() -> null
+                                        saved != null -> stringResource(R.string.studio_settings_key_saved)
+                                        api != null || address != ProviderSettings.DEFAULT_BASE -> stringResource(R.string.studio_settings_key_changed)
+                                        else -> null
+                                    }
+                                    OutlinedTextField(key, { key = it }, Modifier.fillMaxWidth().focusRequester(keyFocus),
+                                        label = { Text("API Key") }, isError = editable && missingKey,
+                                        leadingIcon = { StudioMark(StudioSymbol.Key, Modifier.size(20.dp)) },
+                                        supportingText = if (keyHint == null) null else {
+                                            { Text(keyHint, Modifier.semantics { if (missingKey) liveRegion = LiveRegionMode.Polite }) }
+                                        },
+                                        singleLine = true, enabled = editable, shape = fieldShape, colors = fieldColors,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                                        visualTransformation = PasswordVisualTransformation())
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(stringResource(R.string.studio_settings_reasoning),
+                                            Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                                        StudioChoices(ModelReasoningEffort.entries.map { stringResource(it.studioLabel) },
+                                            reasoningEffort.ordinal, enabled = editable, role = Role.RadioButton) { index ->
+                                            reasoningOverride = ModelReasoningEffort.entries[index]
+                                            keyboard?.hide()
+                                        }
+                                    }
+                                    OutlinedTextField(
+                                        outputTokens, { outputOverride = it }, Modifier.fillMaxWidth(),
+                                        label = { Text(stringResource(R.string.studio_settings_tokens)) },
+                                        placeholder = { Text(stringResource(R.string.studio_settings_tokens_default)) },
+                                        singleLine = true, enabled = editable, shape = fieldShape, colors = fieldColors,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                                    )
+                                    val invalidTokens = stringResource(R.string.studio_settings_invalid_tokens)
+                                    val invalidEndpoint = stringResource(R.string.studio_settings_invalid_endpoint)
+                                    val invalidModelKey = stringResource(R.string.studio_settings_invalid_model_key)
+                                    val saveError = stringResource(R.string.studio_settings_save_error)
+                                    if (error.isNotBlank()) ToolNotice(error, error = true)
+                                    if (editable) StudioButton(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = fieldShape, onClick = {
+                                        val secret = key.trim().ifBlank { saved?.key.orEmpty() }
+                                        if (secret.isEmpty()) {
+                                            missingKey = true
+                                            keyFocus.requestFocus()
+                                            return@StudioButton
+                                        }
+                                        val endpoint = address.toHttpUrlOrNull()
+                                        if (endpoint == null || !endpoint.isHttps || endpoint.username.isNotEmpty() ||
+                                            endpoint.password.isNotEmpty() || endpoint.query != null || endpoint.fragment != null
+                                        ) {
+                                            error = invalidEndpoint
+                                            return@StudioButton
+                                        }
+                                        val modelName = model.trim()
+                                        if (modelName.isEmpty() || modelName.any(Char::isISOControl) ||
+                                            secret.any { it.code !in 33..126 }
+                                        ) {
+                                            error = invalidModelKey
+                                            return@StudioButton
+                                        }
+                                        val requestedLimit = outputTokens.trim()
+                                        val tokens = requestedLimit.toIntOrNull()?.takeIf { it > 0 }
+                                        if (requestedLimit.isNotEmpty() && tokens == null) {
+                                            error = invalidTokens
+                                            return@StudioButton
+                                        }
+                                        try {
+                                            save(ProviderSettings(address, modelName, secret, reasoningEffort, tokens))
+                                            key = ""
+                                        } catch (_: Exception) {
+                                            // Do not expose exception details from the connection or credential store in the form.
+                                            error = saveError
+                                        }
+                                    }) { Text(when {
+                                        submitAfterSettings -> stringResource(R.string.studio_settings_save_send)
+                                        current?.chatGpt != null -> stringResource(R.string.studio_settings_switch_key)
+                                        else -> stringResource(R.string.studio_settings_save_model)
+                                    }) }
+                                }
+                                SettingsPage.ROOT -> Unit
                             }
-                        }
-                        OutlinedTextField(outputTokens, { outputOverride = it }, Modifier.fillMaxWidth(),
-                            label = { Text("单次输出上限（token）") }, placeholder = { Text("留空跟随模型") },
-                            singleLine = true, enabled = editable, shape = fieldShape, colors = fieldColors,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done))
-                    }
-                    if (error.isNotBlank()) ToolNotice(error, error = true)
-                    if (editable) StudioButton(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = fieldShape, onClick = {
-                        val secret = key.trim().ifBlank { saved?.key.orEmpty() }
-                        if (secret.isEmpty()) {
-                            missingKey = true
-                            keyFocus.requestFocus()
-                            return@StudioButton
-                        }
-                        try {
-                            val tokens = outputTokens.trim().takeIf(String::isNotEmpty)?.let {
-                                requireNotNull(it.toIntOrNull()?.takeIf { count -> count > 0 }) { "单次输出上限须为正整数，或留空" }
-                            }
-                            save(ProviderSettings(address, model.trim(), secret, reasoningEffort, tokens))
-                            key = ""
-                        } catch (e: Exception) { error = e.message ?: "无法保存设置" }
-                    }) { Text(when {
-                        submitAfterSettings -> "保存并发送"
-                        current?.chatGpt != null -> "切换到 API Key"
-                        else -> "保存模型"
-                    }) }
-                    if (root) {
-                        HorizontalDivider(Modifier.padding(vertical = 4.dp), color = colors.outlineVariant)
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("新任务引擎", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-                            // Independent of the running task's model and approval lock.
-                            StudioChoices(AgentEngineKind.entries.map { it.title }, engine.ordinal, role = Role.RadioButton) { index ->
-                                val selected = AgentEngineKind.entries[index]
-                                if (selected != engine) saveEngine(selected)
-                                keyboard?.hide()
-                            }
-                        }
-                        Column {
-                            ToolRow("工具审批", StudioSymbol.Shield, { page = SettingsPage.APPROVALS }, approvalMode.studioTitle)
-                            ToolRow("联网与 MCP", StudioSymbol.Link, openExtensions)
-                            ToolRow("签名密钥", StudioSymbol.Key, { showSigning = true }, "导入自有 keystore，用于 release 构建")
-                            ToolRow(SettingsPage.THEME.title, StudioSymbol.Palette,
-                                { page = SettingsPage.THEME }, LocalStudioVisuals.current.mode.label)
-                            ToolRow("无障碍设置", StudioSymbol.Device, openAccessibility)
-                            ToolRow("字体许可", StudioSymbol.Palette, { showLicense = true }, "OPPO Sans 4.0")
                         }
                     }
                 }
@@ -197,10 +228,20 @@ internal fun StudioSettings(
     if (showSigning) ReleaseSigningDialog(onDismiss = { showSigning = false })
 }
 
-private val ModelReasoningEffort.studioLabel: String get() = when (this) {
-    ModelReasoningEffort.DEFAULT -> "跟随模型"
-    ModelReasoningEffort.OFF -> "关闭"
-    ModelReasoningEffort.LOW -> "低"
-    ModelReasoningEffort.HIGH -> "高"
-    ModelReasoningEffort.MAX -> "最高"
+@Composable
+private fun SettingsPageAction(page: SettingsPage, action: Int, open: () -> Unit) {
+    page.description?.let {
+        Text(stringResource(it), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    StudioButton(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), onClick = open) {
+        Text(stringResource(action))
+    }
+}
+
+private val ModelReasoningEffort.studioLabel: Int get() = when (this) {
+    ModelReasoningEffort.DEFAULT -> R.string.studio_settings_reasoning_default
+    ModelReasoningEffort.OFF -> R.string.studio_settings_reasoning_off
+    ModelReasoningEffort.LOW -> R.string.studio_settings_reasoning_low
+    ModelReasoningEffort.HIGH -> R.string.studio_settings_reasoning_high
+    ModelReasoningEffort.MAX -> R.string.studio_settings_reasoning_max
 }

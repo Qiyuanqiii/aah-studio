@@ -45,6 +45,8 @@ internal fun ToolDialogFrame(
     backEnabled: Boolean = true,
     onRequestDismiss: () -> Unit = onDismiss,
     fullScreen: Boolean = false,
+    navigationBackLabel: String = "返回",
+    dismissLabel: String = "关闭",
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Dialog(
@@ -83,7 +85,7 @@ internal fun ToolDialogFrame(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             if (onBack != null) {
-                                StudioIconButton(StudioSymbol.Back, "返回", onClick = onBack, enabled = backEnabled)
+                                StudioIconButton(StudioSymbol.Back, navigationBackLabel, onClick = onBack, enabled = backEnabled)
                             } else if (floating) {
                                 StudioIconTile(symbol, size = 36.dp, accented = true)
                             } else {
@@ -92,7 +94,7 @@ internal fun ToolDialogFrame(
                             Text(title, Modifier.weight(1f).semantics { heading() },
                                 style = if (short) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                                 maxLines = if (short) 1 else 2, overflow = TextOverflow.Ellipsis)
-                            StudioIconButton(StudioSymbol.Close, "关闭", onClick = onDismiss, enabled = dismissEnabled)
+                            StudioIconButton(StudioSymbol.Close, dismissLabel, onClick = onDismiss, enabled = dismissEnabled)
                         }
                         Box(Modifier.fillMaxWidth().padding(horizontal = inset).height(2.dp), contentAlignment = Alignment.BottomCenter) {
                             HorizontalDivider(color = colors.outlineVariant)
@@ -124,6 +126,7 @@ internal fun ToolRow(
     supporting: String? = null,
     enabled: Boolean = true,
     selected: Boolean? = null,
+    selectionRole: Role = Role.Button,
 ) {
     val colors = MaterialTheme.colorScheme
     val shape = if (selected == null) MaterialTheme.shapes.medium else studioSelectionShape()
@@ -145,7 +148,7 @@ internal fun ToolRow(
         onClick == null -> Modifier
         selected == null -> Modifier.clickable(enabled = enabled, role = Role.Button,
             interactionSource = interactions, indication = ripple(), onClick = onClick)
-        else -> Modifier.selectable(selected = selected, enabled = enabled, role = Role.Button,
+        else -> Modifier.selectable(selected = selected, enabled = enabled, role = selectionRole,
             interactionSource = interactions, indication = ripple(), onClick = onClick)
     }
     Surface(
