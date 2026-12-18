@@ -1,6 +1,10 @@
 package dev.aah.lab
 
 import java.io.File
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -166,6 +170,110 @@ class StudioConversationLedgerTest {
         val restored = requireNotNull(StudioTaskStore(file).load(scope, task.record.sessionId))
         assertEquals(StudioTaskStatus.COMPLETED, restored.status)
         assertEquals("the real answer", restored.reply())
+    }
+
+    @Test fun coldReadReplaysAPartiallyAppliedTurnAndRebuildsADeletedHead() {
+        val file = File(folders.newFolder(), "studio-task.json")
+        val store = StudioTaskStore(file)
+        val first = StudioTaskExecution(store, StudioTaskRecord(scope, "first", run = active))
+        first.start()
+        first.complete("first answer", scope)
+        val second = StudioTaskExecution(store, first.record.forNext("second", scope, false).copy(run = active))
+        second.start()
+        second.complete("second answer", scope)
+        val sessionId = first.record.sessionId
+        val session = displaySession(file, sessionId)
+        val newestName = studioDigest(second.record.changeId) + ".json"
+        val head = File(session, "head.json")
+        simulatePending(session, newestName, "head.json")
+        // The row was already installed, but the process exited before replacing the head.
+        head.writeText(buildJsonObject { put("changeId", first.record.changeId) }.toString())
+
+        val cold = StudioTaskStore(file)
+        assertEquals(listOf("first answer", "second answer"), cold.conversationPage(scope, sessionId).turns.map { it.reply })
+        assertFalse(File(session, "pending.json").exists())
+        assertTrue(head.delete())
+        assertEquals(listOf(first.record.changeId, second.record.changeId),
+            StudioTaskStore(file).conversationPage(scope, sessionId).turns.map { it.changeId })
+        assertTrue(head.isFile)
+        // Pre-journal builds could leave a valid-looking, but obsolete predecessor head.
+        head.writeText(buildJsonObject { put("changeId", first.record.changeId) }.toString())
+        assertEquals(listOf(first.record.changeId, second.record.changeId),
+            StudioTaskStore(file).conversationPage(scope, sessionId).turns.map { it.changeId })
+    }
+
+    @Test fun coldReadRepairsAttemptIndexesAndLateFirstRowPagesExactlyOnce() {
+        val file = File(folders.newFolder(), "studio-task.json")
+        val store = StudioTaskStore(file)
+        val run = StudioTaskExecution(store, StudioTaskRecord(scope, "restore work rows", run = active))
+        run.start()
+        val record = run.record
+        val first = StudioTimelineEntry(1, "运行工程 JUnit", StudioTimelineState.FAILED, "not saved", StudioJUnitCounts(5, 2))
+        // The first write was never installed, so row 2 has no existing link to row 1.
+        for (id in 2L..32L) {
+            store.recordDisplayWork(record, 1, StudioTimelineEntry(id, "调用工具", StudioTimelineState.PASSED))
+        }
+        val work = File(displaySession(file, record.sessionId), studioDigest(record.changeId) + ".work")
+        val head = File(work, "head.json")
+        val meta = File(work, "1/meta.json")
+        simulatePending(work, "1/32.json", "1/meta.json", "head.json")
+        assertTrue(head.delete())
+        // This is an index loss, not loss of the actual structured row files.
+        assertTrue(meta.delete())
+        assertEquals((2L..32L).toList(), allSteps(StudioTaskStore(file), record).map { it.id })
+        assertFalse(File(work, "pending.json").exists())
+
+        // Rebuild absent indexes even without a journal. A missing actual row is not claimed.
+        assertTrue(head.delete())
+        assertTrue(meta.delete())
+        assertFalse(File(work, "1/1.json").isFile)
+        assertEquals((2L..32L).toList(), allSteps(StudioTaskStore(file), record).map { it.id })
+        val resumed = StudioTaskStore(file)
+        resumed.recordDisplayWork(record, 1, first)
+        resumed.recordDisplayWork(record, 1, first) // repeated terminal receipt must not duplicate it
+        val restored = allSteps(StudioTaskStore(file), record)
+        assertEquals((1L..32L).toList(), restored.map { it.id })
+        assertEquals(StudioJUnitCounts(5, 2), restored.first().junit)
+        assertEquals(StudioPublicWorkState.FAILED, restored.first().state)
+        val firstFile = File(work, "1/1.json")
+        assertFalse(firstFile.readText().contains("not saved"))
+
+        // Simulate a pre-journal attempt with an existing early row that no later row reaches.
+        val secondFile = File(work, "1/2.json")
+        secondFile.writeText(buildJsonObject {
+            put("id", 2)
+            put("kind", "GENERIC_TOOL")
+            put("state", "PASSED")
+        }.toString())
+        meta.writeText(buildJsonObject { put("row", 32) }.toString())
+        assertEquals((1L..32L).toList(), allSteps(StudioTaskStore(file), record).map { it.id })
+    }
+
+    private fun allSteps(store: StudioTaskStore, record: StudioTaskRecord): List<StudioPublicWorkStep> {
+        val pages = mutableListOf<StudioPublicWorkPage>()
+        var before: StudioPublicWorkCursor? = null
+        do {
+            val page = store.publicWorkPage(scope, record.sessionId, record.changeId, before = before, limit = 7)
+            check(page.before == null || page.before != before)
+            pages += page
+            before = page.before
+        } while (before != null)
+        return pages.asReversed().flatMap { page -> page.attempts.flatMap { it.steps } }
+    }
+
+    private fun displaySession(file: File, sessionId: String): File =
+        File(file.parentFile, "studio-conversation-display-v1").listFiles().orEmpty()
+            .map { File(it, studioDigest(sessionId)) }.single { it.isDirectory }
+
+    private fun simulatePending(directory: File, vararg paths: String) {
+        // App-private fixture filesystem only. Write the exact pending shape left by a stopped writer.
+        File(directory, "pending.json").writeText(buildJsonObject {
+            put("sync", false)
+            put("writes", JsonArray(paths.map { path -> buildJsonObject {
+                put("path", path)
+                put("value", Json.parseToJsonElement(File(directory, path).readText()))
+            } }))
+        }.toString())
     }
 
     @Test fun projectCreationMovesOnlyTheAuthorizedConversationPartition() {
