@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
@@ -23,12 +24,30 @@ class StudioMistControlsDeviceTest : StudioUiFixture() {
     private val depth get() = if (chinese) "玻璃深度" else "Glass depth"
     private val reset get() = if (chinese) "恢复雾透默认值" else "Reset glass settings"
     private val setProgress = AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS
+    private val themeLabels = arrayOf("主题", "Appearance")
+    private val dismissLabels = arrayOf("关闭", "关闭设置", "Close settings", "Close")
 
     private fun openThemes() {
         if (current().any { it.matches("打开导航") }) click("打开导航")
         click("设置")
-        clickSettingsControl("主题", "Appearance", allowScroll = true)
-        find("原生") { it.radioControl() != null }
+        // waitForIdle() can return while accessibility still exposes the outgoing
+        // destination window. Wait for evidence of the settings dialog itself.
+        val deadline = SystemClock.uptimeMillis() + 12_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            val nodes = current()
+            val onThemePage = nodes.any { node ->
+                (node.isHeading && themeLabels.any { node.matches(it) }) ||
+                    (node.matches("原生") && node.radioControl() != null)
+            }
+            if (onThemePage || nodes.any { node -> dismissLabels.any { node.matches(it) } }) {
+                if (!onThemePage) clickSettingsControl(*themeLabels, allowScroll = true)
+                scrollTo("原生")
+                find("原生") { it.radioControl() != null }
+                return
+            }
+            SystemClock.sleep(80)
+        }
+        error("Settings window did not open: ${visibleNavigation()}")
     }
 
     // Match the existing theme entry and grouped-settings entry without
@@ -55,11 +74,16 @@ class StudioMistControlsDeviceTest : StudioUiFixture() {
                 }
             }
         }
-        error("Missing clickable settings control: ${labels.joinToString()}")
+        error("Missing clickable settings control: ${labels.joinToString()}; visible: ${visibleNavigation()}")
     }
 
+    private fun visibleNavigation() = current()
+        .filter { it.isHeading || it.isClickable || it.isCheckable }
+        .mapNotNull { it.text?.toString() ?: it.contentDescription?.toString() }
+        .distinct().take(20).joinToString()
+
     private fun closeThemes() {
-        clickSettingsControl("关闭", "关闭设置", "Close settings", "Close")
+        clickSettingsControl(*dismissLabels)
         find("任务指令")
     }
 
