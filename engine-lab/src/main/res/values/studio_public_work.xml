@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="studio_public_work_close">关闭</string>
+    <string name="studio_public_work_title">工作记录</string>
+    <string name="studio_public_work_collapse">收起工作记录</string>
+    <string name="studio_public_work_expand">展开工作记录</string>
+    <string name="studio_public_work_view_all">查看保留的工作记录</string>
+    <string name="studio_public_work_all">保留的工作记录</string>
+    <string name="studio_public_work_saved_reply">已保存最终答复</string>
+    <string name="studio_public_work_attempt">第 %1$d 次执行</string>
+    <string name="studio_public_work_status_pair">%1$s · %2$s</string>
+    <string name="studio_public_work_junit_counts">JUnit · %1$s</string>
+    <string name="studio_public_work_junit_failure">JUnit · %1$s · %2$s</string>
+    <string name="studio_public_work_kind_read_file">读取工程文件</string>
+    <string name="studio_public_work_kind_list_files">查看工程目录</string>
+    <string name="studio_public_work_kind_search">搜索工程</string>
+    <string name="studio_public_work_kind_edit_file">修改工程文件</string>
+    <string name="studio_public_work_kind_apply_patch">应用工程补丁</string>
+    <string name="studio_public_work_kind_prepare_project">准备工程目录</string>
+    <string name="studio_public_work_kind_read_git">查看 Git</string>
+    <string name="studio_public_work_kind_compile_test">编译并运行测试</string>
+    <string name="studio_public_work_kind_junit">运行工程 JUnit</string>
+    <string name="studio_public_work_kind_build">构建 APK</string>
+    <string name="studio_public_work_kind_submit_gradle">提交 Gradle 作业</string>
+    <string name="studio_public_work_kind_check_gradle">查询 Gradle 状态</string>
+    <string name="studio_public_work_kind_read_gradle_log">读取 Gradle 日志</string>
+    <string name="studio_public_work_kind_request_stop_gradle">请求取消 Gradle 作业</string>
+    <string name="studio_public_work_kind_install">安装工程 APK</string>
+    <string name="studio_public_work_kind_verify_ui">核验工程界面</string>
+    <string name="studio_public_work_kind_delivery">记录交付物</string>
+    <string name="studio_public_work_kind_progress">任务进度工具</string>
+    <string name="studio_public_work_kind_user_decision">请求用户决定</string>
+    <string name="studio_public_work_kind_child_task">执行工程子任务</string>
+    <string name="studio_public_work_kind_project_script">执行工程脚本</string>
+    <string name="studio_public_work_kind_skill">查看技能</string>
+    <string name="studio_public_work_kind_attachment">读取选定附件</string>
+    <string name="studio_public_work_kind_database">读取选定数据库</string>
+    <string name="studio_public_work_kind_web">查询网页</string>
+    <string name="studio_public_work_kind_mcp">调用 MCP</string>
+    <string name="studio_public_work_kind_approval">工具审批</string>
+    <string name="studio_public_work_kind_scope_change">执行要求已收窄</string>
+    <string name="studio_public_work_kind_model_request">模型请求</string>
+    <string name="studio_public_work_kind_direct_junit">运行内置 JUnit</string>
+    <string name="studio_public_work_kind_generic_tool">调用工具</string>
+    <string name="studio_public_work_state_waiting">等待</string>
+    <string name="studio_public_work_state_running">进行中</string>
+    <string name="studio_public_work_state_passed">已完成</string>
+    <string name="studio_public_work_state_failed">失败</string>
+    <string name="studio_public_work_state_cancelled">已取消</string>
+    <string name="studio_public_work_state_blocked">待处理</string>
+    <string name="studio_public_work_state_unconfirmed">未确认结果</string>
+    <string name="studio_public_work_state_observed">仅观察</string>
+    <plurals name="studio_public_work_junit_passed">
+        <item quantity="one">%1$d 项测试通过</item>
+        <item quantity="other">%1$d 项测试通过</item>
+    </plurals>
+    <plurals name="studio_public_work_junit_tests">
+        <item quantity="one">%1$d 项测试</item>
+        <item quantity="other">%1$d 项测试</item>
+    </plurals>
+    <plurals name="studio_public_work_junit_failed">
+        <item quantity="one">%1$d 项失败</item>
+        <item quantity="other">%1$d 项失败</item>
+    </plurals>
+    <string name="studio_public_work_retention">最多保留最近 %1$d 次执行，每次最近 %2$d 步。</string>
+</resources>

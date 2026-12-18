@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="studio_public_work_close">Close</string>
+    <string name="studio_public_work_title">Work record</string>
+    <string name="studio_public_work_collapse">Collapse work record</string>
+    <string name="studio_public_work_expand">Expand work record</string>
+    <string name="studio_public_work_view_all">View retained work record</string>
+    <string name="studio_public_work_all">Retained work record</string>
+    <string name="studio_public_work_saved_reply">Final reply saved</string>
+    <string name="studio_public_work_attempt">Attempt %1$d</string>
+    <string name="studio_public_work_status_pair">%1$s · %2$s</string>
+    <string name="studio_public_work_junit_counts">JUnit · %1$s</string>
+    <string name="studio_public_work_junit_failure">JUnit · %1$s · %2$s</string>
+    <string name="studio_public_work_kind_read_file">Read project file</string>
+    <string name="studio_public_work_kind_list_files">List project files</string>
+    <string name="studio_public_work_kind_search">Search project</string>
+    <string name="studio_public_work_kind_edit_file">Edit project file</string>
+    <string name="studio_public_work_kind_apply_patch">Apply project patch</string>
+    <string name="studio_public_work_kind_prepare_project">Prepare project folder</string>
+    <string name="studio_public_work_kind_read_git">Inspect Git</string>
+    <string name="studio_public_work_kind_compile_test">Compile and run tests</string>
+    <string name="studio_public_work_kind_junit">Run project JUnit</string>
+    <string name="studio_public_work_kind_build">Build APK</string>
+    <string name="studio_public_work_kind_submit_gradle">Submit Gradle job</string>
+    <string name="studio_public_work_kind_check_gradle">Check Gradle status</string>
+    <string name="studio_public_work_kind_read_gradle_log">Read Gradle log</string>
+    <string name="studio_public_work_kind_request_stop_gradle">Request Gradle cancellation</string>
+    <string name="studio_public_work_kind_install">Install project APK</string>
+    <string name="studio_public_work_kind_verify_ui">Verify project UI</string>
+    <string name="studio_public_work_kind_delivery">Record deliverables</string>
+    <string name="studio_public_work_kind_progress">Task progress tool</string>
+    <string name="studio_public_work_kind_user_decision">Ask for a decision</string>
+    <string name="studio_public_work_kind_child_task">Run project subtask</string>
+    <string name="studio_public_work_kind_project_script">Run project script</string>
+    <string name="studio_public_work_kind_skill">View skill</string>
+    <string name="studio_public_work_kind_attachment">Read selected attachment</string>
+    <string name="studio_public_work_kind_database">Read selected database</string>
+    <string name="studio_public_work_kind_web">Search or read the web</string>
+    <string name="studio_public_work_kind_mcp">Call MCP</string>
+    <string name="studio_public_work_kind_approval">Tool approval</string>
+    <string name="studio_public_work_kind_scope_change">Scope narrowed</string>
+    <string name="studio_public_work_kind_model_request">Model request</string>
+    <string name="studio_public_work_kind_direct_junit">Run built-in JUnit</string>
+    <string name="studio_public_work_kind_generic_tool">Call tool</string>
+    <string name="studio_public_work_state_waiting">Waiting</string>
+    <string name="studio_public_work_state_running">Running</string>
+    <string name="studio_public_work_state_passed">Completed</string>
+    <string name="studio_public_work_state_failed">Failed</string>
+    <string name="studio_public_work_state_cancelled">Cancelled</string>
+    <string name="studio_public_work_state_blocked">Action needed</string>
+    <string name="studio_public_work_state_unconfirmed">Result unconfirmed</string>
+    <string name="studio_public_work_state_observed">Observed only</string>
+    <plurals name="studio_public_work_junit_passed">
+        <item quantity="one">%1$d test passed</item>
+        <item quantity="other">%1$d tests passed</item>
+    </plurals>
+    <plurals name="studio_public_work_junit_tests">
+        <item quantity="one">%1$d test</item>
+        <item quantity="other">%1$d tests</item>
+    </plurals>
+    <plurals name="studio_public_work_junit_failed">
+        <item quantity="one">%1$d failed</item>
+        <item quantity="other">%1$d failed</item>
+    </plurals>
+    <string name="studio_public_work_retention">Keeps up to %1$d recent attempts and %2$d steps per attempt.</string>
+</resources>

@@ -72,6 +72,11 @@ final class StudioPublicWorkRecordFixture {
 
         StudioTaskExecution first = start(context, store, FIRST);
         StudioTaskTimeline work = new StudioTaskTimeline();
+        // 26 synthetic outcomes: only the last 24 may appear in the retained view.
+        observed(work, "list_project_files", true, SECRET);
+        observed(work, "search_project", true, SECRET);
+        observed(work, "read_project_lines", true, SECRET);
+        for (int step = 0; step < 20; step++) observed(work, "git_status", true, SECRET);
         observed(work, "read_current_screen", true, SECRET);
         observed(work, "test_project", false,
                 new JSONObject().put("status", "failed").put("tests_run", 2).put("failures", 1)

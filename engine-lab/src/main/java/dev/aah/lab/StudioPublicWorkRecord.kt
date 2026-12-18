@@ -14,8 +14,8 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
-private const val MAX_WORK_ATTEMPTS = 3
-private const val MAX_WORK_STEPS = 24
+internal const val MAX_WORK_ATTEMPTS = 3
+internal const val MAX_WORK_STEPS = 24
 
 // The durable vocabulary is closed. Even display labels are regenerated, never stored as text.
 internal enum class StudioPublicWorkKind(val title: String, private val hostTitle: String = title) {

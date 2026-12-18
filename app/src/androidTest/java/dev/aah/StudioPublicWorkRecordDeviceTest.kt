@@ -29,15 +29,18 @@ class StudioPublicWorkRecordDeviceTest : StudioUiFixture() {
         assertEquals(setOf("attempt", "steps", "outcome"), attempt.keys().asSequence().toSet())
         assertEquals("CANCELLED", attempt.getString("outcome"))
         val steps = attempt.getJSONArray("steps")
-        assertEquals("GENERIC_TOOL", steps.getJSONObject(0).getString("kind"))
-        assertEquals(2, steps.getJSONObject(1).getInt("tests"))
-        assertEquals(1, steps.getJSONObject(1).getInt("failures"))
+        assertEquals(24, steps.length())
+        assertEquals("READ_FILE", steps.getJSONObject(0).getString("kind"))
+        assertEquals("GENERIC_TOOL", steps.getJSONObject(21).getString("kind"))
+        assertEquals(2, steps.getJSONObject(22).getInt("tests"))
+        assertEquals(1, steps.getJSONObject(22).getInt("failures"))
         assertEquals(listOf("PASSED", "FAILED", "UNCONFIRMED"),
-            (0 until steps.length()).map { steps.getJSONObject(it).getString("state") })
+            (21 until steps.length()).map { steps.getJSONObject(it).getString("state") })
 
         withStudio(phone = true) {
             openSaved(FIRST)
             assertFirstExpanded()
+            assertRetainedWorkDialog()
             // Switch while the first record is still open: the next record starts folded.
             openSaved(ARCHIVED)
             scrollTo(REPLY)
@@ -102,6 +105,25 @@ class StudioPublicWorkRecordDeviceTest : StudioUiFixture() {
         find("任务指令")
         assertFalse(current().any { it.matches("搜索工程") })
         assertNoPayload()
+    }
+
+    private fun assertRetainedWorkDialog() {
+        assertFalse(current().any { it.matches("读取工程文件") })
+        scrollTo("查看保留的工作记录")
+        click("查看保留的工作记录")
+        find("保留的工作记录")
+        scrollTo("最多保留最近 3 次执行，每次最近 24 步。")
+        scrollTo("读取工程文件")
+        assertFalse(current().any { it.matches("查看工程目录") || it.matches("搜索工程") })
+        capture("work-retained-top")
+        scrollTo("构建 APK")
+        scrollTo("未确认结果")
+        assertNoPayload()
+        capture("work-retained-bottom")
+        click("关闭")
+        find("任务指令")
+        scrollTo("收起工作记录")
+        capture("work-retained-return")
     }
 
     private fun assertNoPayload() {
