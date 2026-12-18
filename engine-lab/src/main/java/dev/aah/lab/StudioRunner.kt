@@ -534,9 +534,26 @@ internal class StudioRunner(
             compactConversation(execution, providerSettings, work)
             val turnExtensions = scopedExtensions + orchestration + deviceTools + attachmentTools.tools()
             val allowed = delegated + turnExtensions.map(AgentExtensionTool::name)
+            val showProviderSummary = state.engine == AgentEngineKind.KOTLIN &&
+                providerSettings.publicReasoningSummary && liveModel != null
             CodexProvider(providerSettings, allowed, mode, ::line, OkHttpClient.Builder(),
                 reserveRequest = { reserveRequest(main = true) }, usageDetails = { usage(it, main = true) },
-                liveText = liveModel?.let { it::accept }, liveTextRedactionKey = redactionKey).use { provider ->
+                liveText = liveModel?.let { observer -> { event ->
+                    observer.accept(event)
+                    if (showProviderSummary && queue.active.value === execution && !state.testsOnly) {
+                        if (event is StudioVisibleTextEvent.Started && timeline?.state?.value?.requestId == event.requestId) {
+                            StudioProviderSummaryPresentation.begin(execution.record, event.requestId)
+                        } else if (event is StudioVisibleTextEvent.Finished && !event.accepted) {
+                            StudioProviderSummaryPresentation.reject(execution.record, event.requestId)
+                        }
+                    }
+                } }, liveTextRedactionKey = redactionKey,
+                publishPublicSummary = if (!showProviderSummary) null else { request, text ->
+                    // This callback is only emitted for an accepted, completely read main response.
+                    if (queue.active.value === execution && !state.testsOnly) {
+                        StudioProviderSummaryPresentation.publish(execution.record, request, text)
+                    }
+                }, summaryAllowed = { queue.active.value === execution && !state.testsOnly }).use { provider ->
                 val result = engine.run(provider = provider, tools = tools,
                     workspace = work, log = ::line, task = modelTask, model = providerSettings.model, mode = mode,
                     enableProjectScripts = scripts,

@@ -25,6 +25,7 @@ internal class StudioVisibleTextPreview(
     private val requestId: Long,
     secrets: List<String>,
     private val emit: (StudioVisibleTextEvent) -> Unit,
+    private val capturePublicSummary: Boolean = false,
     private val clockNanos: () -> Long = System::nanoTime,
 ) {
     private data class Item(val index: Long, val id: String)
@@ -42,6 +43,7 @@ internal class StudioVisibleTextPreview(
     private var finished = false
     private var lastAttempt: Long? = null
     private var displayed = ""
+    private var finalPublicSummary: String? = null
 
     fun start() {
         if (started) return
@@ -56,9 +58,13 @@ internal class StudioVisibleTextPreview(
         lastSequence = seq
 
         if (type in responseIdentityEvents) {
-            val id = (event["response"] as? JsonObject)?.identifier("id") ?: return
+            val response = event["response"] as? JsonObject ?: return
+            val id = response.identifier("id") ?: return
             if (type == "response.created" && responseId == null) responseId = id
             else if (responseId != null && responseId != id) discard()
+            else if (type == "response.completed" && responseId == id && capturePublicSummary) {
+                finalPublicSummary = completedProviderSummary(response)
+            }
             return
         }
         val response = responseId ?: return
@@ -117,12 +123,22 @@ internal class StudioVisibleTextPreview(
         }
     }
 
-    fun finish(accepted: Boolean) {
-        if (!started || finished) return
+    fun finish(accepted: Boolean): StudioPendingProviderSummary? {
+        if (!started || finished) return null
         finished = true
-        if (accepted && !invalid) flush()
+        val pending = if (accepted && !invalid) {
+            flush()
+            finalPublicSummary?.let { summary ->
+                val cleaned = cleanPublishedText(summary.filterNot { Character.getType(it) == Character.FORMAT.toInt() },
+                    MAX_PROVIDER_SUMMARY_CHARS, holdIncompleteMarker = false)
+                cleaned.takeUnless(String::isBlank)?.let { StudioPendingProviderSummary(requestId, it) }
+            }
+        } else null
+        finalPublicSummary = null
         raw.clear()
         send(StudioVisibleTextEvent.Finished(requestId, accepted))
+        // A successful transport is necessary, but only the Kotlin engine can accept the batch.
+        return pending
     }
 
     private fun matches(event: JsonObject, index: Long) = current?.let {
@@ -134,24 +150,30 @@ internal class StudioVisibleTextPreview(
         current = null
         currentPart = null
         raw.clear()
+        finalPublicSummary = null
         publish("")
     }
 
     private fun flush() {
         // Never redact independently per frame: a credential may straddle many deltas.
-        val compact = raw.filter { !it.isISOControl() || it in "\t\r\n" }.toString()
-        val scrubbed = redactTaskText(scrubExact(compact))
-        val hold = generic.maxOf { it.suffixLength(scrubbed) }
-        publish(scrubbed.dropLast(hold).take(MAX_VISIBLE_TEXT_CHARS).dropLastWhile(Char::isHighSurrogate))
+        publish(cleanPublishedText(raw, MAX_VISIBLE_TEXT_CHARS))
     }
 
-    private fun scrubExact(text: String): String {
+    private fun cleanPublishedText(source: CharSequence, limit: Int, holdIncompleteMarker: Boolean = true): String {
+        val compact = source.filter { !it.isISOControl() || it in "\t\r\n" }.toString()
+        val scrubbed = redactTaskText(scrubExact(compact, holdIncompleteMarker))
+        val hold = if (holdIncompleteMarker) generic.maxOf { it.suffixLength(scrubbed) } else 0
+        return scrubbed.dropLast(hold).take(limit).dropLastWhile(Char::isHighSurrogate)
+    }
+
+    private fun scrubExact(text: String, holdIncompleteMarker: Boolean): String {
         if (exact.isEmpty()) return text
         val marks = IntArray(text.length + 1)
         var hold = 0
         for (pattern in exact) {
             // Mark the full extents in the original text, even where two credentials overlap.
-            hold = maxOf(hold, pattern.markMatches(text, marks))
+            val suffix = pattern.markMatches(text, marks)
+            if (holdIncompleteMarker) hold = maxOf(hold, suffix)
         }
         return buildString(text.length) {
             var covered = 0
