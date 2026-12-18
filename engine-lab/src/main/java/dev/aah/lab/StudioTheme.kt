@@ -17,6 +17,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
@@ -114,15 +115,19 @@ internal val LocalStudioMistSave = staticCompositionLocalOf<(StudioMistAppearanc
 }
 
 @Composable
-internal fun StudioTheme(content: @Composable () -> Unit) {
+internal fun StudioTheme(wallpaperShowing: Boolean = false, content: @Composable () -> Unit) {
     val context = LocalContext.current.applicationContext
     val mode = rememberStudioThemeMode(context)
     val systemDark = isSystemInDarkTheme()
     val highContrast = studioHighContrast(context)
     val mist = rememberStudioMistAppearance(context)
     val appliedMist = mist.takeIf { mode == StudioThemeMode.MIST && !highContrast } ?: StudioMistAppearance()
-    val visual = remember(mode, systemDark, highContrast, appliedMist) {
-        studioVisuals(mode, systemDark, highContrast, appliedMist)
+    val wallpaperPalette = wallpaperShowing && mode == StudioThemeMode.MIST && !highContrast &&
+        mist.useSystemWallpaper && mist.opacity < 100
+    val visual = remember(mode, systemDark, highContrast, appliedMist, wallpaperPalette) {
+        studioVisuals(mode, systemDark, highContrast, appliedMist).let {
+            if (wallpaperPalette) studioWallpaperVisuals(it) else it
+        }
     }
     val select = remember(context) { { chosen: StudioThemeMode -> saveStudioTheme(context, chosen) } }
     val saveMist = remember(context) { { chosen: StudioMistAppearance -> saveStudioMistAppearance(context, chosen) } }
@@ -144,6 +149,17 @@ internal fun StudioTheme(content: @Composable () -> Unit) {
             content = content,
         )
     }
+}
+
+/** Keep readable overlays dark even over white wallpaper and linear-light blending. */
+internal fun studioWallpaperVisuals(visual: StudioVisuals): StudioVisuals {
+    val darkCover = Color(0xFF24262B)
+    return visual.copy(
+        colors = visual.colors.copy(error = Color(0xFFFFD0CE)),
+        panel = darkCover.copy(alpha = .25f),
+        bubble = darkCover.copy(alpha = .55f),
+        disabledSendBackground = darkCover.copy(alpha = .45f),
+    )
 }
 
 @Composable
