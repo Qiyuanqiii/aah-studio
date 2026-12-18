@@ -651,13 +651,13 @@ open class CodingActivity : ComponentActivity() {
                         onOpen = { chooseTree.launch(project.uri) }, onBuild = ::localBuild,
                         onWorkspace = { chooseWorkspace.launch(project.workspaceUri) },
                         onRun = ::submit, onCancel = ::cancelTask,
+                        conversationStore = taskStore,
                         onChangeRequirements = if (testsOnlyTarget != null) {
                             { hideKeyboard(); showTestsOnly = true }
                         } else null,
                         onArtifact = { if (wide) deskTab = DeskTab.BUILD else openArtifactActions() },
                         onSource = ::openProjectFile, record = displayedRecord, journal = changeJournal,
-                        revision = fileRevision, wide = wide, inputFocus = inputFocus, live = live,
-                        conversationStore = taskStore, onReview = {
+                        revision = fileRevision, wide = wide, inputFocus = inputFocus, live = live, onReview = {
                             reviewId = displayedRecord?.changeId
                             reviewingChanges = true
                         },
