@@ -7,11 +7,21 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
-internal class AahEngine(
+internal class AahEngine private constructor(
     private val reportLocalLimit: (String) -> Unit,
-    private val request: suspend (JsonObject) -> JsonArray,
+    private val transport: Transport,
 ) : AgentEngine {
-    constructor(request: suspend (JsonObject) -> JsonArray) : this({}, request)
+    private fun interface Transport {
+        suspend fun request(body: JsonObject): AahResponse
+    }
+
+    constructor(reportLocalLimit: (String) -> Unit = {}, request: suspend (JsonObject) -> JsonArray) :
+        this(reportLocalLimit, Transport { AahResponse(request(it)) })
+
+    companion object {
+        fun withTransport(reportLocalLimit: (String) -> Unit = {}, request: suspend (JsonObject) -> AahResponse) =
+            AahEngine(reportLocalLimit, Transport { request(it) })
+    }
 
     override suspend fun run(turn: AgentTurn): RunResult {
         val context = currentCoroutineContext()
@@ -29,7 +39,7 @@ internal class AahEngine(
         for (number in 1..turn.mode.modelRequests) {
             context.ensureActive()
             adjustment.pending()?.let(::appendAdjustment)
-            val output = try {
+            val response = try {
                 send(responses)
             } catch (failure: AahRequestFailure) {
                 context.ensureActive()
@@ -71,10 +81,13 @@ internal class AahEngine(
             context.ensureActive()
             retries = 0
             val batch = try {
-                responses.accept(output)
+                responses.accept(response.output, omitPublicSummaryFromReplay = response.publicSummaryRequested)
             } catch (failure: IOException) {
                 return RunResult("failed", failure.message.orEmpty())
             }
+            context.ensureActive()
+            // Display only after the complete original batch and tool arguments have been validated.
+            runCatching { response.publishPublicSummary?.invoke() }
             // Dispatch and repair may pause the task, deny approval or cancel it. Never retry them.
             for (call in batch.calls) {
                 context.ensureActive()
@@ -95,14 +108,14 @@ internal class AahEngine(
         return RunResult("failed", "已达到本次任务的模型请求上限")
     }
 
-    private suspend fun send(responses: AahResponses): JsonArray = try {
-        request(responses.request())
+    private suspend fun send(responses: AahResponses): AahResponse = try {
+        transport.request(responses.request())
     } catch (failure: AahRequestFailure) {
         // Provider options may add bytes at the boundary. Only a local, unsent request can
         // be repacked once; an upstream rejection must never replay a one-shot POST.
         val limit = failure.localInputLimit ?: throw failure
         currentCoroutineContext().ensureActive()
-        request(responses.request(limit))
+        transport.request(responses.request(limit))
     }
 
     private fun displayedAnswer(answer: String): String {
@@ -112,3 +125,9 @@ internal class AahEngine(
         return answer.take(limit - marker.length).dropLastWhile(Character::isHighSurrogate) + marker
     }
 }
+
+internal data class AahResponse(
+    val output: JsonArray,
+    val publicSummaryRequested: Boolean = false,
+    val publishPublicSummary: (() -> Unit)? = null,
+)

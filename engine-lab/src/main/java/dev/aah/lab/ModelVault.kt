@@ -42,12 +42,12 @@ class ModelVault(context: Context) {
             val effort = ModelReasoningEffort.entries.firstOrNull { it.name == json.optString("reasoningEffort") }
                 ?: ModelReasoningEffort.DEFAULT
             // Older versions omitted an unset budget. An explicit null now preserves a cleared field.
-            if (effort == ModelReasoningEffort.DEFAULT && !json.has("maxOutputTokens")) {
-                ProviderSettings(base, model, key)
-            } else {
-                ProviderSettings(base, model, key, effort,
-                    if (json.isNull("maxOutputTokens")) null else json.getInt("maxOutputTokens"))
-            }
+            val legacyDefaults = effort == ModelReasoningEffort.DEFAULT && !json.has("maxOutputTokens")
+            ProviderSettings(base, model, key,
+                if (legacyDefaults) ProviderSettings.defaultReasoningEffort(base) else effort,
+                if (legacyDefaults) ProviderSettings.defaultMaxOutputTokens(base)
+                else if (json.isNull("maxOutputTokens")) null else json.getInt("maxOutputTokens"),
+                publicReasoningSummary = json.optBoolean("publicReasoningSummary", false))
         }
     } catch (_: Exception) {
         throw IOException("无法读取加密模型配置，请重新保存设置")
@@ -66,6 +66,8 @@ class ModelVault(context: Context) {
                 put("key", settings.key)
                 put("reasoningEffort", settings.reasoningEffort.name)
                 put("maxOutputTokens", settings.maxOutputTokens ?: JSONObject.NULL)
+                if (settings.publicReasoningSummaryRequested && supportsProviderSummary(settings.base, settings.model))
+                    put("publicReasoningSummary", true)
             })
             plans.useApiKey()
         } catch (_: Exception) {

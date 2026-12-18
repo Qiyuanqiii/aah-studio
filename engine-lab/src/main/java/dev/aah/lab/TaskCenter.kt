@@ -55,10 +55,12 @@ internal fun StudioPageFrame(title: String, back: () -> Unit, actions: @Composab
     // Match the phone destination header. A tablet drawer has no persistent bottom navigation.
     val root = !detail && LocalConfiguration.current.screenWidthDp < 600
     val colors = MaterialTheme.colorScheme
-    val mist = LocalStudioVisuals.current.mode == StudioThemeMode.MIST
-    val page = if (mist) Modifier.studioWindowBackground() else Modifier
-    Surface(Modifier.fillMaxSize().then(page),
-        color = if (mist) Color.Transparent else if (root) colors.background else colors.surface,
+    val visual = LocalStudioVisuals.current
+    // Both task and library destinations live under StudioDestinations. Use its
+    // window-sized glass backdrop rather than reprojecting it into this pane.
+    val glass = visual.mode == StudioThemeMode.MIST && !visual.highContrast
+    Surface(Modifier.fillMaxSize(),
+        color = if (glass) Color.Transparent else if (root) colors.background else colors.surface,
         contentColor = if (root) colors.onBackground else colors.onSurface) {
         Box(Modifier.safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = 1100.dp).fillMaxSize()) {
