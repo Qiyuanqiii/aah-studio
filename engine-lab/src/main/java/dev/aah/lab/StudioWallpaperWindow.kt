@@ -45,6 +45,7 @@ internal class StudioWallpaperWindow(private val activity: Activity) {
     private var topResumed = false
     private var focused = false
     private var failed = false
+    private var updatingWindow = false
 
     var showing by mutableStateOf(false)
         private set
@@ -73,19 +74,18 @@ internal class StudioWallpaperWindow(private val activity: Activity) {
     }
 
     fun refresh() {
-        if (Build.VERSION.SDK_INT < 34) return
+        if (Build.VERSION.SDK_INT < 34 || updatingWindow) return
+        updatingWindow = true
         val window = activity.window
         try {
             val tint = offeredTint?.takeIf { !failed && confirmedMainWindow(window) }
-            if (tint == null) {
+            if (activeTint != null && !safeWallpaperAttributes(window.attributes)) failed = true
+            if (tint == null || failed) {
                 restore(window)
             } else if (tint != activeTint) {
                 if (original == null && !request(window)) return
                 window.setBackgroundDrawable(ColorDrawable(tint))
-                val attributes = window.attributes
-                if (!PixelFormat.formatHasAlpha(attributes.format) ||
-                    attributes.flags and LayoutParams.FLAG_SHOW_WALLPAPER == 0 ||
-                    attributes.areWallpaperTouchEventsEnabled()) {
+                if (!safeWallpaperAttributes(window.attributes)) {
                     failed = true
                     restore(window)
                     return
@@ -98,8 +98,16 @@ internal class StudioWallpaperWindow(private val activity: Activity) {
             failed = true
             showing = false
             runCatching { restore(window) }
+        } finally {
+            updatingWindow = false
         }
     }
+
+    @RequiresApi(34)
+    private fun safeWallpaperAttributes(attributes: LayoutParams): Boolean =
+        PixelFormat.formatHasAlpha(attributes.format) && attributes.alpha == 1f &&
+            attributes.flags and LayoutParams.FLAG_SHOW_WALLPAPER != 0 &&
+            !attributes.areWallpaperTouchEventsEnabled()
 
     @RequiresApi(34)
     private fun confirmedMainWindow(window: Window): Boolean {
@@ -147,6 +155,9 @@ internal class StudioWallpaperWindow(private val activity: Activity) {
         val saved = original ?: return
         // Cover with opaque app material before removing the wallpaper. Attribute
         // copy starts from current values so this never reverts system bar or IME changes.
+        // Set the live value before changing the drawable: its format callback must
+        // not dispatch a flagged window with touch forwarding enabled, even on drift.
+        window.attributes.setWallpaperTouchEventsEnabled(false)
         window.setBackgroundDrawable(saved.opaqueBackground)
         showing = false
         activeTint = null

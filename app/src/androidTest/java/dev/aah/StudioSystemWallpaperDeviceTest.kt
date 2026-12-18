@@ -3,6 +3,7 @@ package dev.aah
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -88,7 +89,7 @@ class StudioSystemWallpaperDeviceTest : StudioUiFixture() {
         find(opacityLabel) { it.rangeInfo?.current == value.toFloat() }
     }
 
-    private data class WindowState(val flags: Int, val touchToWallpaper: Boolean, val softInputMode: Int) {
+    private data class WindowState(val flags: Int, val touchToWallpaper: Boolean, val softInputMode: Int, val format: Int) {
         val hasWallpaper get() = flags and LayoutParams.FLAG_SHOW_WALLPAPER != 0
         val unrelatedFlags get() = flags and LayoutParams.FLAG_SHOW_WALLPAPER.inv()
     }
@@ -97,7 +98,8 @@ class StudioSystemWallpaperDeviceTest : StudioUiFixture() {
         lateinit var state: WindowState
         instrumentation.runOnMainSync {
             val attributes = window.attributes
-            state = WindowState(attributes.flags, attributes.areWallpaperTouchEventsEnabled(), attributes.softInputMode)
+            state = WindowState(attributes.flags, attributes.areWallpaperTouchEventsEnabled(), attributes.softInputMode,
+                attributes.format)
         }
         return state
     }
@@ -186,6 +188,37 @@ class StudioSystemWallpaperDeviceTest : StudioUiFixture() {
                 val ink = luminance(0xFFE8E9ED.toInt())
                 assertTrue("Sampled wallpaper background must keep the caption color readable",
                     visible.all { (ink + .05) / (luminance(it) + .05) >= 4.5 })
+
+                // Mutate only the owned sandbox Activity's secure bit. No screenshot
+                // or wallpaper state inspection is performed while the bit is set.
+                assertFalse(active.flags and LayoutParams.FLAG_SECURE != 0)
+                instrumentation.runOnMainSync { host.window.addFlags(LayoutParams.FLAG_SECURE) }
+                try {
+                    val secureFallback = host.waitForWallpaper(active = false)
+                    assertTrue(secureFallback.flags and LayoutParams.FLAG_SECURE != 0)
+                    assertEquals(original.touchToWallpaper, secureFallback.touchToWallpaper)
+                    assertFalse("The secure window must already be opaque", PixelFormat.formatHasAlpha(secureFallback.format))
+                } finally {
+                    instrumentation.runOnMainSync { host.window.clearFlags(LayoutParams.FLAG_SECURE) }
+                }
+                host.waitForWallpaper(active = true)
+
+                // Visit the actual Android directory chooser and cancel without
+                // granting access or capturing any of the system picker's contents.
+                click("打开工程")
+                val pickerDeadline = SystemClock.uptimeMillis() + 12_000
+                while (SystemClock.uptimeMillis() < pickerDeadline &&
+                    ui.rootInActiveWindow?.packageName?.toString()?.contains("documentsui", ignoreCase = true) != true) {
+                    SystemClock.sleep(80)
+                }
+                assertTrue("The Android document picker must actually open",
+                    ui.rootInActiveWindow?.packageName?.toString()?.contains("documentsui", ignoreCase = true) == true)
+                val pickerFallback = host.waitForWallpaper(active = false)
+                assertFalse(PixelFormat.formatHasAlpha(pickerFallback.format))
+                assertEquals(original.touchToWallpaper, pickerFallback.touchToWallpaper)
+                back()
+                find("任务指令")
+                host.waitForWallpaper(active = true)
 
                 openThemes()
                 val dialogFallback = host.waitForWallpaper(active = false)
