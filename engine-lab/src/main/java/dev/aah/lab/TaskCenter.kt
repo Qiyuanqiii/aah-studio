@@ -252,7 +252,12 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
         if (details.isNotEmpty())
             Text(details.joinToString(" · "), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         StudioTestsOnlyStatus(run)
-        if (publicWork.isNotEmpty()) StudioPublicWorkRecordCard(id, publicWork, workExpanded) { workExpanded = it }
+        if (publicWork.isNotEmpty()) {
+            val reader = remember(queue, item.scope, item.sessionId, id) {
+                StudioConversationSource(queue.store, item.scope, item.sessionId, id).workReader(id)
+            }
+            StudioPublicWorkRecordCard(id, publicWork, workExpanded, { workExpanded = it }, readPage = reader)
+        }
         if (reason.isNotBlank() && !item.phase.ended) Text(reason)
         val resume = !missingAttachments && item.phase.group == 1 &&
             item.status == StudioTaskStatus.RUNNING && active?.record?.changeId != id
