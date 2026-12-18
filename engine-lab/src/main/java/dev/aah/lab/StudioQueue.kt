@@ -12,9 +12,9 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+
+private const val PUBLIC_WORK_CHECKPOINT_MILLIS = 1_500L
 
 internal data class StudioLiveProgress(val changeId: String, val attempt: Int, val snapshot: StudioLiveSnapshot)
 
@@ -248,18 +248,18 @@ internal class StudioQueue private constructor(val app: Context) {
             }
             val savePublicProgress = progress?.let { attempt ->
                 scope.launch(Dispatchers.IO) {
-                    // Assistant drafts do not cause writes. Checkpoint only the bounded host rows.
-                    attempt.timeline.state.map { it.rows }.distinctUntilChanged().collect { rows ->
-                        val work = StudioPublicWorkAttempt.capture(attempt.attempt, rows)
-                        if (work.steps.isNotEmpty()) {
-                            try {
-                                task.recordPublicWork(work)
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                // Presentation checkpoints must not stop the task or expose diagnostics.
-                                // The terminal result still saves its final snapshot.
-                            }
+                    attempt.timeline.state.collectPublicWorkCheckpoints(
+                        attempt.attempt,
+                        // A process kill may lose this in-memory window. Terminal writes do not
+                        // wait for the collector; they seal the current timeline in the task save.
+                        afterWrite = { delay(PUBLIC_WORK_CHECKPOINT_MILLIS) },
+                    ) { work ->
+                        try {
+                            task.recordPublicWork(work)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // Presentation checkpoints must not stop the task or expose diagnostics.
                         }
                     }
                 }

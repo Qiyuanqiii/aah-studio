@@ -34,15 +34,23 @@ class StudioPublicWorkRecordDeviceTest : StudioUiFixture() {
         withStudio(phone = true) {
             openSaved(FIRST)
             assertFirstExpanded()
-            back()
+            // Switch while the first record is still open: the next record starts folded.
             openSaved(SECOND)
             scrollTo(REPLY)
-            scrollTo("查看工作记录")
-            click("查看工作记录")
-            find("搜索工程")
-            find("第 1 次执行 · 已保存最终答复")
+            scrollTo("展开工作记录")
+            assertFalse(current().any { it.matches("搜索工程") })
+            click("展开工作记录")
+            scrollTo("搜索工程")
+            scrollTo("第 1 次执行 · 已保存最终答复")
+            find("任务指令") // The conversation remains in the active window, not behind a dialog.
             assertFalse(current().any { it.matches("运行工程 JUnit") || it.matches("未确认结果") })
             assertNoPayload()
+            scrollTo(REPLY)
+            scrollTo("收起工作记录")
+            click("收起工作记录")
+            find("展开工作记录")
+            assertFalse(current().any { it.matches("搜索工程") })
+            scrollTo(REPLY)
         }
         // Recreate the activity and reselect from the durable conversation list, not an in-memory draft.
         withStudio(phone = true) {
@@ -56,18 +64,19 @@ class StudioPublicWorkRecordDeviceTest : StudioUiFixture() {
         scrollTo(title)
         click(title)
         find("任务指令")
-        scrollTo("查看工作记录")
+        scrollTo("展开工作记录")
     }
 
     private fun assertFirstExpanded() {
         assertFalse("Details should initially be folded", current().any { it.matches("运行工程 JUnit") })
-        click("查看工作记录")
-        find("第 1 次执行 · 已取消")
-        find("读取工程文件")
-        find("运行工程 JUnit")
-        find("失败")
-        find("构建 APK")
-        find("未确认结果")
+        click("展开工作记录")
+        scrollTo("第 1 次执行 · 已取消")
+        scrollTo("读取工程文件")
+        scrollTo("运行工程 JUnit")
+        scrollTo("失败")
+        scrollTo("构建 APK")
+        scrollTo("未确认结果")
+        find("任务指令")
         assertFalse(current().any { it.matches("搜索工程") })
         assertNoPayload()
     }

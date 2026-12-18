@@ -16,16 +16,19 @@ class StudioTimelineReceiptTest {
         assertEquals(StudioTimelineState.PASSED to "JUnit · 3 项测试通过",
             studioToolTimelineOutcome("test_project", result(true, receipt)))
         assertEquals(StudioTimelineState.PASSED to "JUnit · 3 项测试通过", studioProjectTestTimelineOutcome(receipt))
-        assertEquals(StudioTimelineState.FAILED to "未确认有实际执行且通过的 JUnit 测试",
+        assertEquals(StudioTimelineState.UNCONFIRMED to "未确认有实际执行且通过的 JUnit 测试",
             studioToolTimelineOutcome("test_project", result(false, receipt)))
 
         for (body in listOf(
             """{"status":"passed","tests_run":0,"failures":0}""",
             """{"status":"passed","tests_run":"2","failures":0}""",
             """{"status":"passed","tests_run":2,"failures":1}""",
+            """{"status":"failed","tests_run":2,"failures":0}""",
+            """{"status":"failed","tests_run":2,"failures":3}""",
+            """{"status":"no_tests","tests_run":1,"failures":0}""",
             "全部测试都通过了",
         )) {
-            assertEquals(StudioTimelineState.FAILED to "未确认有实际执行且通过的 JUnit 测试",
+            assertEquals(StudioTimelineState.UNCONFIRMED to "未确认有实际执行且通过的 JUnit 测试",
                 studioToolTimelineOutcome("test_project", result(true, body)))
         }
     }
@@ -36,7 +39,7 @@ class StudioTimelineReceiptTest {
         val empty = """{"status":"no_tests","tests_run":0,"failures":0}"""
         assertEquals(StudioTimelineState.FAILED to "JUnit · 5 项测试 · 2 项失败",
             studioToolTimelineOutcome("test_project", result(false, failed)))
-        assertEquals(StudioTimelineState.FAILED to "没有实际执行的 JUnit 测试",
+        assertEquals(StudioTimelineState.UNCONFIRMED to "没有实际执行的 JUnit 测试",
             studioToolTimelineOutcome("test_project", result(false, empty)))
     }
 
@@ -59,7 +62,11 @@ class StudioTimelineReceiptTest {
         val knownCall = studioToolTimelineOutcome("read_file", result(false, ordinaryPayload))
         assertEquals(StudioTimelineState.FAILED to null, knownCall)
         assertFalse(knownCall.toString().contains("a document filename"))
-        assertEquals(StudioTimelineState.CANCELLED to null, studioToolTimelineOutcome("read_file", null))
+        assertEquals(StudioTimelineState.UNCONFIRMED to null, studioToolTimelineOutcome("read_file", null))
+        assertEquals(StudioTimelineState.UNCONFIRMED to null,
+            studioToolTimelineOutcome("read_file", JsonObject(emptyMap())))
+        assertEquals(StudioTimelineState.UNCONFIRMED to null,
+            studioToolTimelineOutcome("read_file", buildJsonObject { put("success", "false") }))
         assertEquals(StudioTimelineState.CANCELLED to "任务要求已变更",
             studioToolTimelineOutcome("build_apk", result(false, ordinaryPayload, scopeChanged = true)))
     }

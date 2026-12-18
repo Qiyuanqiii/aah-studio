@@ -81,7 +81,8 @@ internal fun StudioSession(
     val files = rememberStudioFiles(projectUri?.takeUnless { blank }, record, journal, running, revision)
     val scroll = key(mode, record?.changeId, title) { rememberScrollState() }
     val liveSnapshot = if (LocalStudioActive.current) live else null
-    StudioFollowConversation(scroll, running && liveSnapshot != null)
+    var workExpanded by remember(record?.changeId) { mutableStateOf(false) }
+    StudioFollowConversation(scroll, running && liveSnapshot != null && !workExpanded)
     var selected by rememberSaveable(projectUri, record?.changeId, title) { mutableStateOf<String?>(null) }
     var closed by rememberSaveable(projectUri, record?.changeId, title) { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -114,7 +115,7 @@ internal fun StudioSession(
                     if (title.isNotBlank()) key(title, record?.changeId) { StudioPrompt(title) }
                     StudioTestsOnlyStatus(record?.run)
                     key(record?.changeId, record?.run?.attempt, title) {
-                        StudioTaskResult(title, output, reply, running, record, liveSnapshot)
+                        StudioTaskResult(title, output, reply, running, record, liveSnapshot, workExpanded, { workExpanded = it })
                     }
                     progress()
                     if (!blank && projectUri != null && !running) {
@@ -153,7 +154,7 @@ internal fun StudioSession(
 @Composable
 private fun StudioTaskResult(
     title: String, output: String, reply: String, running: Boolean, record: StudioTaskRecord?,
-    live: StudioLiveSnapshot?,
+    live: StudioLiveSnapshot?, workExpanded: Boolean, setWorkExpanded: (Boolean) -> Unit,
 ) {
     val trace = remember(output, title, reply) {
         val withoutPrompt = if (title.isBlank()) output else output.removePrefix("$title\n")
@@ -170,7 +171,9 @@ private fun StudioTaskResult(
         }
     }
     val work = if (title.isNotBlank()) record.publicWorkForConversation(live) else emptyList()
-    if (work.isNotEmpty()) StudioPublicWorkRecordCard(work)
+    if (record != null && work.isNotEmpty()) {
+        StudioPublicWorkRecordCard(record.changeId, work, workExpanded, setWorkExpanded)
+    }
     val incoming = live?.text?.takeIf { running && it.isNotBlank() }
     val isLiveReply = incoming != null
     // Compose can coalesce a request ending and its replacement into a single nonempty update.

@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.conflate
 
 internal const val STUDIO_REPLY_BATCH_MILLIS = 80L
+private const val INLINE_WORK_STEPS = 4
 
 /** Coalesce real cumulative text; never synthesize characters or replay an already finished reply. */
 @Composable
@@ -82,40 +84,57 @@ internal fun StudioFollowConversation(scroll: ScrollState, enabled: Boolean) {
 }
 
 @Composable
-internal fun StudioPublicWorkRecordCard(attempts: List<StudioPublicWorkAttempt>) {
+internal fun StudioPublicWorkRecordCard(
+    changeId: String,
+    attempts: List<StudioPublicWorkAttempt>,
+    expanded: Boolean,
+    onExpanded: (Boolean) -> Unit,
+) {
     val latest = attempts.lastOrNull() ?: return
     val recent = latest.steps.lastOrNull()
-    var reviewing by remember { mutableStateOf(false) }
+    var reviewing by remember(changeId) { mutableStateOf(false) }
+    val toggleLabel = if (expanded) "收起工作记录" else "展开工作记录"
     val visual = LocalStudioVisuals.current
     val shape = MaterialTheme.shapes.medium
     Surface(Modifier.fillMaxWidth().testTag("studio-task-timeline"), shape = shape, color = visual.readingPanel) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .studioControl(shape, pressedScale = .985f, onClickLabel = "查看工作记录") { reviewing = true }
-                .semantics { contentDescription = "查看工作记录" }
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-        ) {
-            StudioMark(StudioSymbol.Layers, Modifier.size(17.dp), MaterialTheme.colorScheme.primary)
-            Column(Modifier.weight(1f)) {
-                Text("工作记录", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-                val summary = recent?.let { it.kind.title + " · " + it.state.title } ?: latest.attemptOutcomeTitle()
-                if (summary != null) Text(summary, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .studioControl(shape, pressedScale = .985f, onClickLabel = toggleLabel) { onExpanded(!expanded) }
+                    .semantics { contentDescription = toggleLabel }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
+                StudioMark(StudioSymbol.Layers, Modifier.size(17.dp), MaterialTheme.colorScheme.primary)
+                Column(Modifier.weight(1f)) {
+                    Text("工作记录", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                    val summary = recent?.let { it.kind.title + " · " + it.state.title } ?: latest.attemptOutcomeTitle()
+                    if (summary != null) Text(summary, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                StudioMark(StudioSymbol.Down, Modifier.size(14.dp).graphicsLayer { rotationZ = if (expanded) 180f else 0f },
+                    MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            StudioMark(StudioSymbol.Chevron, Modifier.size(14.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+            if (expanded) {
+                // Use the enclosing conversation's scroll; this bounded inline list never takes focus.
+                Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
+                    .testTag("studio-task-inline-work"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    StudioWorkAttemptHeading(latest)
+                    for (step in latest.steps.takeLast(INLINE_WORK_STEPS)) key(latest.number, step.id) {
+                        StudioPublicWorkRow(step, latest.number)
+                    }
+                    if (attempts.size > 1 || latest.steps.size > INLINE_WORK_STEPS) {
+                        TextButton(onClick = { reviewing = true }) { Text("查看全部工作记录") }
+                    }
+                }
+            }
         }
     }
-    if (reviewing) ToolDialogFrame("工作记录", StudioSymbol.Layers, onDismiss = { reviewing = false }) {
+    if (reviewing) ToolDialogFrame("全部工作记录", StudioSymbol.Layers, onDismiss = { reviewing = false }) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (attempt in attempts.asReversed()) {
-                item(key = "attempt-" + attempt.number) {
-                    val title = "第 " + attempt.number + " 次执行"
-                    val state = attempt.attemptOutcomeTitle()
-                    Text(if (state == null) title else "$title · $state",
-                        Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-                }
+                item(key = "attempt-" + attempt.number) { StudioWorkAttemptHeading(attempt) }
                 items(attempt.steps, key = { "step-" + attempt.number + "-" + it.id }) {
                     StudioPublicWorkRow(it, attempt.number)
                 }
@@ -126,6 +145,14 @@ internal fun StudioPublicWorkRecordCard(attempts: List<StudioPublicWorkAttempt>)
 
 private fun StudioPublicWorkAttempt.attemptOutcomeTitle(): String? =
     if (outcome == StudioPublicWorkState.PASSED) "已保存最终答复" else outcome?.title
+
+@Composable
+private fun StudioWorkAttemptHeading(attempt: StudioPublicWorkAttempt) {
+    val title = "第 " + attempt.number + " 次执行"
+    val state = attempt.attemptOutcomeTitle()
+    Text(if (state == null) title else "$title · $state",
+        Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+}
 
 @Composable
 private fun StudioPublicWorkRow(entry: StudioPublicWorkStep, attempt: Int) {

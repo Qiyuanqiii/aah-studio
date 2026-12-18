@@ -1,5 +1,10 @@
 package dev.aah.lab
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -64,22 +69,33 @@ internal data class StudioPublicWorkAttempt(
                     StudioTimelineState.RUNNING -> StudioPublicWorkState.RUNNING
                     StudioTimelineState.PASSED -> StudioPublicWorkState.PASSED
                     StudioTimelineState.FAILED -> StudioPublicWorkState.FAILED
-                    StudioTimelineState.CANCELLED -> when (row.detail) {
-                        "任务要求已变更", "旧审批随范围更改失效", "有更新的模型请求，不再显示此草稿" ->
-                            StudioPublicWorkState.CANCELLED
-                        else -> StudioPublicWorkState.UNCONFIRMED
-                    }
+                    StudioTimelineState.CANCELLED -> StudioPublicWorkState.CANCELLED
+                    StudioTimelineState.UNCONFIRMED -> StudioPublicWorkState.UNCONFIRMED
                 }
-                val settled = when {
-                    !state.pending || showPending -> state
-                    outcome != null -> StudioPublicWorkState.UNCONFIRMED
-                    else -> return@mapNotNull null
-                }
+                // Pending is valid for a matching live attempt only. A persisted checkpoint
+                // can prove the host started the step, not that the work is still running.
+                val settled = if (state.pending && !showPending) StudioPublicWorkState.UNCONFIRMED else state
                 StudioPublicWorkStep(row.id, kind, settled)
             }
             return StudioPublicWorkAttempt(number, steps, outcome)
         }
     }
+}
+
+/** Only changed host projections reach the store; while throttled, keep the newest. */
+internal suspend fun Flow<StudioLiveSnapshot>.collectPublicWorkCheckpoints(
+    attempt: Int,
+    afterWrite: suspend () -> Unit,
+    write: (StudioPublicWorkAttempt) -> Unit,
+) {
+    map { StudioPublicWorkAttempt.capture(attempt, it.rows) }
+        .filter { it.steps.isNotEmpty() }
+        .distinctUntilChanged()
+        .conflate()
+        .collect { work ->
+            write(work)
+            afterWrite()
+        }
 }
 
 internal fun studioPublicWorkOutcome(status: StudioTaskStatus, phase: RunPhase): StudioPublicWorkState? =
@@ -96,8 +112,14 @@ internal fun List<StudioPublicWorkAttempt>.retainingWorkAttempt(attempt: StudioP
     val previous = firstOrNull { it.number == attempt.number }
     if (previous?.outcome != null) return this
     // Preserve observed tool rows, even if a long run has rotated its in-memory window.
-    val rows = (previous?.steps.orEmpty() + attempt.steps)
-        .associateBy(StudioPublicWorkStep::id).values.sortedBy(StudioPublicWorkStep::id).takeLast(MAX_WORK_STEPS)
+    val byId = previous?.steps.orEmpty().associateBy(StudioPublicWorkStep::id).toMutableMap()
+    for (step in attempt.steps) {
+        val old = byId[step.id]?.state
+        // Background checkpoints and the presentation flow are observed independently. A stale
+        // live snapshot must not turn a previously confirmed completion back into "running".
+        if (old == null || old.pending || old == StudioPublicWorkState.UNCONFIRMED) byId[step.id] = step
+    }
+    val rows = byId.values.sortedBy(StudioPublicWorkStep::id).takeLast(MAX_WORK_STEPS)
     return (filterNot { it.number == attempt.number } + attempt.copy(steps = rows))
         .sortedBy(StudioPublicWorkAttempt::number).takeLast(MAX_WORK_ATTEMPTS)
 }

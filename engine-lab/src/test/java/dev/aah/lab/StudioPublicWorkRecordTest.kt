@@ -1,5 +1,9 @@
 package dev.aah.lab
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -12,11 +16,12 @@ class StudioPublicWorkRecordTest {
             StudioTimelineEntry(1, "读取工程文件", StudioTimelineState.PASSED, "secret path and tool output"),
             StudioTimelineEntry(2, "provider_reasoning_or_private_tool_name", StudioTimelineState.PASSED, "secret"),
             StudioTimelineEntry(3, "构建 APK", StudioTimelineState.RUNNING),
-            StudioTimelineEntry(4, "工具审批", StudioTimelineState.CANCELLED, "本次确认未完成"),
-            StudioTimelineEntry(5, "安装工程 APK", StudioTimelineState.CANCELLED, "任务要求已变更"),
+            StudioTimelineEntry(4, "工具审批", StudioTimelineState.UNCONFIRMED, "任意不落盘的诊断文本"),
+            StudioTimelineEntry(5, "安装工程 APK", StudioTimelineState.CANCELLED),
         )
         val checkpoint = StudioPublicWorkAttempt.capture(1, rows)
-        assertEquals(listOf(1L, 4L, 5L), checkpoint.steps.map { it.id })
+        assertEquals(listOf(1L, 3L, 4L, 5L), checkpoint.steps.map { it.id })
+        assertEquals(StudioPublicWorkState.UNCONFIRMED, checkpoint.steps.first { it.id == 3L }.state)
         val live = StudioPublicWorkAttempt.capture(1, rows, showPending = true)
         assertEquals(StudioPublicWorkState.RUNNING, live.steps.first { it.id == 3L }.state)
         val cancelled = StudioPublicWorkAttempt.capture(1, rows, outcome = StudioPublicWorkState.CANCELLED)
@@ -32,6 +37,33 @@ class StudioPublicWorkRecordTest {
             wire.toString(),
         )
         assertEquals(listOf(cancelled), wire.readPublicWork())
+    }
+
+    @Test fun checkpointsIgnoreDraftsAndConflateConfirmedToolBursts() = runBlocking {
+        withTimeout(5_000) {
+            val firstWritten = CompletableDeferred<Unit>()
+            val burstSent = CompletableDeferred<Unit>()
+            val writes = mutableListOf<StudioPublicWorkAttempt>()
+            val first = StudioTimelineEntry(1, "读取工程文件", StudioTimelineState.PASSED)
+            val second = StudioTimelineEntry(2, "查看工程目录", StudioTimelineState.PASSED)
+            val third = StudioTimelineEntry(3, "搜索工程", StudioTimelineState.PASSED)
+            flow {
+                emit(StudioLiveSnapshot("draft only"))
+                emit(StudioLiveSnapshot(rows = listOf(first)))
+                firstWritten.await()
+                try {
+                    emit(StudioLiveSnapshot("changed draft", rows = listOf(first.copy(detail = "different raw detail"))))
+                    emit(StudioLiveSnapshot(rows = listOf(first, second)))
+                    emit(StudioLiveSnapshot(rows = listOf(first, second, third)))
+                } finally {
+                    burstSent.complete(Unit)
+                }
+            }.collectPublicWorkCheckpoints(1, afterWrite = { if (writes.size == 1) burstSent.await() }) {
+                writes += it
+                firstWritten.complete(Unit)
+            }
+            assertEquals(listOf(listOf(1L), listOf(1L, 2L, 3L)), writes.map { item -> item.steps.map { it.id } })
+        }
     }
 
     @Test fun historyBucketsAreBoundedAndSealedAttemptCannotBeRewritten() {
@@ -70,6 +102,15 @@ class StudioPublicWorkRecordTest {
         ))
         assertEquals(StudioPublicWorkState.RUNNING, running.publicWorkForConversation(live).single().steps.single().state)
         assertTrue(running.publicWorkForConversation(null).isEmpty())
+        val checkpoint = StudioPublicWorkAttempt.capture(1, live.rows)
+        val restored = running.copy(publicWork = listOf(checkpoint))
+        assertEquals(StudioPublicWorkState.UNCONFIRMED,
+            restored.publicWorkForConversation(null).single().steps.single().state)
+        assertEquals(StudioPublicWorkState.RUNNING,
+            restored.publicWorkForConversation(live).single().steps.single().state)
+        val confirmed = StudioPublicWorkAttempt.capture(1, live.rows.map { it.copy(state = StudioTimelineState.PASSED) })
+        assertEquals(StudioPublicWorkState.PASSED,
+            running.copy(publicWork = listOf(confirmed)).publicWorkForConversation(live).single().steps.single().state)
         val sealed = StudioPublicWorkAttempt.capture(1, live.rows, StudioPublicWorkState.CANCELLED)
         val ended = running.copy(status = StudioTaskStatus.CANCELLED, publicWork = listOf(sealed))
         assertEquals(listOf(sealed), ended.publicWorkForConversation(live))

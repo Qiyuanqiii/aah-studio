@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal enum class StudioTimelineState { WAITING, RUNNING, PASSED, FAILED, CANCELLED }
+internal enum class StudioTimelineState { WAITING, RUNNING, PASSED, FAILED, CANCELLED, UNCONFIRMED }
 
 internal data class StudioTimelineEntry(
     val id: Long,
@@ -107,7 +107,7 @@ internal class StudioTaskTimeline {
         closed = true
         textOpen = false
         val rows = current.value.rows.map { row ->
-            if (row.state.terminal) row else row.copy(state = StudioTimelineState.CANCELLED)
+            if (row.state.terminal) row else row.copy(state = StudioTimelineState.UNCONFIRMED)
         }
         current.value = StudioLiveSnapshot(rows = Collections.unmodifiableList(rows))
     }
@@ -141,7 +141,7 @@ internal class StudioTaskTimeline {
 
 private val StudioTimelineState.terminal: Boolean
     get() = this == StudioTimelineState.PASSED || this == StudioTimelineState.FAILED ||
-        this == StudioTimelineState.CANCELLED
+        this == StudioTimelineState.CANCELLED || this == StudioTimelineState.UNCONFIRMED
 
 private fun String.boundedText(limit: Int): String {
     val end = minOf(length, limit)

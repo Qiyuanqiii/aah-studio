@@ -3,6 +3,7 @@ package dev.aah.lab
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 
 /** Presentation labels are fixed by the host; a provider's tool name is not a UI label. */
 internal fun studioToolTimelineLabel(name: String): String = when (name) {
@@ -43,10 +44,11 @@ internal fun studioToolTimelineOutcome(
     name: String,
     result: JsonObject?,
 ): Pair<StudioTimelineState, String?> {
-    if (result == null) return StudioTimelineState.CANCELLED to null
+    if (result == null) return StudioTimelineState.UNCONFIRMED to null
     if (result["scopeChanged"] == JsonPrimitive(true))
         return StudioTimelineState.CANCELLED to "任务要求已变更"
-    val success = result["success"] == JsonPrimitive(true)
+    val success = (result["success"] as? JsonPrimitive)?.takeUnless(JsonPrimitive::isString)?.booleanOrNull
+        ?: return StudioTimelineState.UNCONFIRMED to null
     if (name == "test_project") {
         val item = (result["contentItems"] as? JsonArray)?.singleOrNull() as? JsonObject
         val text = (item?.get("text") as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
@@ -69,6 +71,11 @@ internal fun studioProjectTestTimelineOutcome(
 ): Pair<StudioTimelineState, String> {
     val receipt = text?.takeIf { it.length <= 16 * 1024 }?.let(::projectTestReceipt)
     if (toolSucceeded && receipt?.passed == true) return StudioTimelineState.PASSED to receipt.headline
-    val detail = receipt?.takeUnless { it.passed }?.headline ?: "未确认有实际执行且通过的 JUnit 测试"
-    return StudioTimelineState.FAILED to detail
+    if (receipt != null && receipt.status == "failed" && receipt.failures in 1..receipt.tests) {
+        return StudioTimelineState.FAILED to receipt.headline
+    }
+    if (receipt != null && receipt.status == "no_tests" && receipt.tests == 0 && receipt.failures == 0) {
+        return StudioTimelineState.UNCONFIRMED to receipt.headline
+    }
+    return StudioTimelineState.UNCONFIRMED to "未确认有实际执行且通过的 JUnit 测试"
 }
