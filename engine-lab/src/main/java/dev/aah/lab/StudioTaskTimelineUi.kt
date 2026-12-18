@@ -23,7 +23,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.conflate
 
-private const val COLLAPSED_PROGRESS_ROWS = 3
 internal const val STUDIO_REPLY_BATCH_MILLIS = 80L
 
 /** Coalesce real cumulative text; never synthesize characters or replay an already finished reply. */
@@ -82,68 +81,71 @@ internal fun StudioFollowConversation(scroll: ScrollState, enabled: Boolean) {
 }
 
 @Composable
-internal fun StudioTaskTimeline(rows: List<StudioTimelineEntry>) {
-    if (rows.isEmpty()) return
+internal fun StudioPublicWorkRecordCard(attempts: List<StudioPublicWorkAttempt>) {
+    val latest = attempts.lastOrNull() ?: return
+    val recent = latest.steps.lastOrNull()
     var reviewing by remember { mutableStateOf(false) }
     val visual = LocalStudioVisuals.current
     val shape = MaterialTheme.shapes.medium
     Surface(Modifier.fillMaxWidth().testTag("studio-task-timeline"), shape = shape, color = visual.readingPanel) {
-        Column(Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 8.dp)) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
-            ) {
-                StudioMark(StudioSymbol.Layers, Modifier.size(17.dp), MaterialTheme.colorScheme.primary)
-                Text("任务进度", Modifier.weight(1f).semantics { heading() },
-                    style = MaterialTheme.typography.titleSmall)
-                if (rows.size > COLLAPSED_PROGRESS_ROWS) {
-                    StudioIconButton(StudioSymbol.Down, "展开任务进度", onClick = { reviewing = true })
-                }
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .studioControl(shape, pressedScale = .985f, onClickLabel = "查看工作记录") { reviewing = true }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StudioMark(StudioSymbol.Layers, Modifier.size(17.dp), MaterialTheme.colorScheme.primary)
+            Column(Modifier.weight(1f)) {
+                Text("工作记录", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                val summary = recent?.let { it.kind.title + " · " + it.state.title } ?: latest.attemptOutcomeTitle()
+                if (summary != null) Text(summary, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Column(Modifier.padding(end = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                for (entry in rows.takeLast(COLLAPSED_PROGRESS_ROWS)) key(entry.id) {
-                    StudioTaskTimelineRow(entry, expanded = false)
-                }
-            }
+            StudioMark(StudioSymbol.Chevron, Modifier.size(14.dp), MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    if (reviewing) ToolDialogFrame("任务进度", StudioSymbol.Layers, onDismiss = { reviewing = false }) {
+    if (reviewing) ToolDialogFrame("工作记录", StudioSymbol.Layers, onDismiss = { reviewing = false }) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(rows, key = StudioTimelineEntry::id) { StudioTaskTimelineRow(it, expanded = true) }
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (attempt in attempts.asReversed()) {
+                item(key = "attempt-" + attempt.number) {
+                    val title = "第 " + attempt.number + " 次执行"
+                    val state = attempt.attemptOutcomeTitle()
+                    Text(if (state == null) title else "$title · $state",
+                        Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                }
+                items(attempt.steps, key = { "step-" + attempt.number + "-" + it.id }) {
+                    StudioPublicWorkRow(it, attempt.number)
+                }
+            }
         }
     }
 }
 
+private fun StudioPublicWorkAttempt.attemptOutcomeTitle(): String? =
+    if (outcome == StudioPublicWorkState.PASSED) "已保存最终答复" else outcome?.title
+
 @Composable
-private fun StudioTaskTimelineRow(entry: StudioTimelineEntry, expanded: Boolean) {
+private fun StudioPublicWorkRow(entry: StudioPublicWorkStep, attempt: Int) {
     val colors = MaterialTheme.colorScheme
-    val (symbol, status) = when (entry.state) {
-        StudioTimelineState.WAITING -> StudioSymbol.History to "等待"
-        StudioTimelineState.RUNNING -> StudioSymbol.Play to "进行中"
-        StudioTimelineState.PASSED -> StudioSymbol.Check to "已完成"
-        StudioTimelineState.FAILED -> StudioSymbol.Warning to "失败"
-        StudioTimelineState.CANCELLED -> StudioSymbol.Close to "已取消"
+    val symbol = when (entry.state) {
+        StudioPublicWorkState.WAITING, StudioPublicWorkState.UNCONFIRMED -> StudioSymbol.History
+        StudioPublicWorkState.RUNNING -> StudioSymbol.Play
+        StudioPublicWorkState.PASSED -> StudioSymbol.Check
+        StudioPublicWorkState.FAILED, StudioPublicWorkState.BLOCKED -> StudioSymbol.Warning
+        StudioPublicWorkState.CANCELLED -> StudioSymbol.Close
     }
     val statusColor = when (entry.state) {
-        StudioTimelineState.FAILED -> colors.error
-        StudioTimelineState.WAITING, StudioTimelineState.CANCELLED -> colors.onSurfaceVariant
-        StudioTimelineState.RUNNING, StudioTimelineState.PASSED -> colors.primary
+        StudioPublicWorkState.FAILED -> colors.error
+        StudioPublicWorkState.RUNNING, StudioPublicWorkState.PASSED -> colors.primary
+        else -> colors.onSurfaceVariant
     }
     Row(
-        Modifier.fillMaxWidth().testTag("studio-progress-entry-${entry.id}").padding(vertical = 3.dp),
+        Modifier.fillMaxWidth().testTag("studio-progress-entry-$attempt-" + entry.id).padding(vertical = 3.dp),
         horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.Top,
     ) {
         StudioMark(symbol, Modifier.padding(top = 2.dp).size(14.dp), statusColor)
-        Column(Modifier.weight(1f)) {
-            Text(entry.label, style = MaterialTheme.typography.bodyMedium,
-                maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
-            val detail = entry.detail
-            if (!detail.isNullOrBlank() && detail != entry.label) {
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-                    maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        Text(status, style = MaterialTheme.typography.labelMedium, color = statusColor)
+        Text(entry.kind.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Text(entry.state.title, style = MaterialTheme.typography.labelMedium, color = statusColor)
     }
 }

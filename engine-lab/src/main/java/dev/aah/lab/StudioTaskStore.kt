@@ -88,6 +88,7 @@ internal data class StudioTaskRecord(
     val hasTurnAttachments: Boolean = false,
     val endNote: String? = null,
     val run: StudioRun? = null,
+    val publicWork: List<StudioPublicWorkAttempt> = emptyList(),
 ) {
     val hasAgentInteraction: Boolean get() = agentProgress.question?.changeId == changeId ||
         agentProgress.plan?.changeId == changeId
@@ -307,9 +308,12 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
     val record: StudioTaskRecord get() = current.value
     private var started = initial.run != null && initial.updatedAtMillis != 0L
 
-    @Synchronized fun checkpoint(transform: (StudioRun) -> StudioRun) = update {
-        it.copy(run = transform(requireNotNull(it.run)))
-    }
+    @Synchronized fun checkpoint(transform: (StudioRun) -> StudioRun) = checkpointWithPublicWork(null, transform)
+
+    @Synchronized fun checkpointWithPublicWork(work: StudioPublicWorkAttempt?, transform: (StudioRun) -> StudioRun) =
+        update { it.copy(run = transform(requireNotNull(it.run))).rememberPublicWork(work) }
+
+    @Synchronized fun recordPublicWork(work: StudioPublicWorkAttempt) = update { it.rememberPublicWork(work) }
 
     @Synchronized fun requestTestsOnly(changeId: String, attempt: Int): StudioTestScopeResult {
         val current = record
@@ -398,21 +402,25 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
     }
 
     fun complete(reply: String, scope: StudioTaskScope, testsOnly: Boolean? = null,
-        outcome: String? = null, elapsed: Long? = null) = update {
+        outcome: String? = null, elapsed: Long? = null, work: StudioPublicWorkAttempt? = null) = update {
         if (testsOnly != null && it.run?.testsOnly != testsOnly)
             throw TaskHold(RunPhase.REVIEW, "已更改为只跑测试，请继续当前任务；不会重新执行已完成的操作。")
         val final = if (outcome != null && elapsed != null) it.copy(
             run = it.run?.copy(elapsed = elapsed, step = outcome, reason = outcome),
         ) else it
-        final.complete(reply, scope)
+        final.complete(reply, scope).rememberPublicWork(work)
     }
 
-    @Synchronized fun finish(status: StudioTaskStatus, reason: String? = null) {
+    @Synchronized fun finish(
+        status: StudioTaskStatus,
+        reason: String? = null,
+        work: StudioPublicWorkAttempt? = null,
+    ) {
         val note = reason?.let { redactTaskText(it).take(280) }
         if (!started && status == StudioTaskStatus.CANCELLED && record.status == StudioTaskStatus.RUNNING) {
             current.value = record.copy(status = status, receipts = emptyList(), endNote = note)
         } else {
-            update { it.copy(status = status, receipts = emptyList(), endNote = note) }
+            update { it.copy(status = status, receipts = emptyList(), endNote = note).rememberPublicWork(work) }
         }
     }
 
@@ -475,6 +483,12 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
     }
 }
 
+private fun StudioTaskRecord.rememberPublicWork(work: StudioPublicWorkAttempt?): StudioTaskRecord {
+    if (work == null || run?.kind != RunKind.MODEL || run.attempt != work.number) return this
+    val next = publicWork.retainingWorkAttempt(work)
+    return if (next == publicWork) this else copy(publicWork = next)
+}
+
 private fun StudioTaskScope.createdProject(next: StudioTaskScope, status: StudioTaskStatus) =
     mode == TaskMode.NEW_PROJECT && next.mode == TaskMode.PROJECT && next.target != null &&
         endpoint == next.endpoint && model == next.model && planProfile == next.planProfile &&
@@ -499,6 +513,7 @@ private fun StudioTaskRecord.toJson() = buildJsonObject {
     put("history", JsonArray(history))
     put("receipts", JsonArray(receipts))
     if (!agentProgress.isEmpty) put("agentProgress", agentProgress.toJson())
+    if (publicWork.isNotEmpty()) put("publicWork", publicWork.publicWorkJson())
     delivery?.let { put("delivery", it) }
     if (memory != StudioConversationMemory()) put("conversationMemory", memory.toJson())
     if (hasTurnAttachments) put("hasTurnAttachments", true)
@@ -534,6 +549,7 @@ private fun JsonObject.toRecord(legacyId: String? = null, lastModified: Long = 0
     delivery = get("delivery")?.jsonObject,
     memory = StudioConversationMemory.fromJson(get("conversationMemory") as? JsonObject),
     hasTurnAttachments = get("hasTurnAttachments")?.jsonPrimitive?.boolean ?: false,
+    publicWork = get("publicWork").readPublicWork(),
 )
 
 internal val recoveryReadTools = setOf("read_source", "read_file", "read_project_lines", "list_files", "list_project_files",

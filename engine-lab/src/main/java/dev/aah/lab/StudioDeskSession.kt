@@ -169,8 +169,8 @@ private fun StudioTaskResult(
             else -> reply
         }
     }
-    val rows = live?.rows.orEmpty()
-    if (rows.isNotEmpty()) StudioTaskTimeline(rows)
+    val work = if (title.isNotBlank()) record.publicWorkForConversation(live) else emptyList()
+    if (work.isNotEmpty()) StudioPublicWorkRecordCard(work)
     val incoming = live?.text?.takeIf { running && it.isNotBlank() }
     val isLiveReply = incoming != null
     // Compose can coalesce a request ending and its replacement into a single nonempty update.
@@ -201,7 +201,7 @@ private fun StudioTaskResult(
         }, Modifier.background(LocalStudioVisuals.current.readingPanel, MaterialTheme.shapes.small),
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
     }
-    if (trace.isNotBlank() || (running && rows.isEmpty())) {
+    if (trace.isNotBlank() || (running && work.isEmpty())) {
         StudioExecutionRecord(trace, running, record)
     }
 }

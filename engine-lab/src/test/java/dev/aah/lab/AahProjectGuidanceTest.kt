@@ -81,6 +81,16 @@ class AahProjectGuidanceTest {
         assertFalse("write_file" in readOnly || "compile_test" in readOnly || "patch_source" in readOnly)
     }
 
+    @Test fun proactiveProgressIsScopedToTheAvailableToolAndDoesNotClaimExecution() {
+        for (mode in listOf(TaskMode.CODE, TaskMode.PROJECT, TaskMode.NEW_PROJECT)) {
+            val rules = aahCodingInstructions(mode, setOf(STUDIO_UPDATE_TASK_PROGRESS))
+            assertTrue("first meaningful step, verified milestones, and blockers only" in rules)
+            assertTrue("user's language" in rules && "tests run from planned or skipped tests" in rules)
+            assertTrue("Never share hidden reasoning or secrets" in rules && "not execution evidence" in rules)
+            assertFalse("first meaningful step" in aahCodingInstructions(mode, setOf("read_file")))
+        }
+    }
+
     @Test fun noToolsMeansNoInstructionsToAct() {
         for (mode in listOf(TaskMode.CODE, TaskMode.PROJECT, TaskMode.NEW_PROJECT)) {
             val rules = aahCodingInstructions(mode, emptySet())

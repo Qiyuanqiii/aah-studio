@@ -12,15 +12,22 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 
 internal data class StudioLiveProgress(val changeId: String, val attempt: Int, val snapshot: StudioLiveSnapshot)
 
-/** Holds the latest execution only; presentation data never enters the durable task store. */
+/** Holds the live presentation for one attempt; only the typed public projection can be saved. */
 private class StudioLiveAttempt(val task: StudioTaskExecution, val attempt: Int, val timeline: StudioTaskTimeline) {
     private val started = timeline.begin("本次执行", StudioTimelineState.RUNNING)
 
     fun snapshot() = StudioLiveProgress(task.record.changeId, attempt, timeline.state.value)
+
+    fun finalWork(status: StudioTaskStatus, phase: RunPhase): StudioPublicWorkAttempt? =
+        studioPublicWorkOutcome(status, phase)?.let { outcome ->
+            StudioPublicWorkAttempt.capture(attempt, timeline.state.value.rows, outcome)
+        }
 
     fun finish() {
         val record = task.record
@@ -199,7 +206,9 @@ internal class StudioQueue private constructor(val app: Context) {
         val task = jobs[id] ?: return
         val record = task.record
         if (record.phase.ended) return
-        task.finish(StudioTaskStatus.CANCELLED, "用户已取消")
+        val progress = liveAttempt?.takeIf { it.task === task }
+        task.finish(StudioTaskStatus.CANCELLED, "用户已取消",
+            progress?.finalWork(StudioTaskStatus.CANCELLED, RunPhase.CANCELLED))
         if (active.value == task) {
             liveAttempt?.takeIf { it.task === task }?.finish()
             current?.cancel()
@@ -237,6 +246,24 @@ internal class StudioQueue private constructor(val app: Context) {
                     attempt.timeline.state.collect { if (liveAttempt === attempt) _liveProgress.value = attempt.snapshot() }
                 }
             }
+            val savePublicProgress = progress?.let { attempt ->
+                scope.launch(Dispatchers.IO) {
+                    // Assistant drafts do not cause writes. Checkpoint only the bounded host rows.
+                    attempt.timeline.state.map { it.rows }.distinctUntilChanged().collect { rows ->
+                        val work = StudioPublicWorkAttempt.capture(attempt.attempt, rows)
+                        if (work.steps.isNotEmpty()) {
+                            try {
+                                task.recordPublicWork(work)
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                // Presentation checkpoints must not stop the task or expose diagnostics.
+                                // The terminal result still saves its final snapshot.
+                            }
+                        }
+                    }
+                }
+            }
             val runner = StudioRunner(this, task, files[record.changeId] ?: StudioTurnAttachments(), progress?.timeline)
             val job = scope.launch(start = CoroutineStart.LAZY) {
                 try {
@@ -247,7 +274,8 @@ internal class StudioQueue private constructor(val app: Context) {
                         val target = task.record.target
                         val completed = if (target != null && record.scope.mode == TaskMode.NEW_PROJECT)
                             record.scope.copy(mode = TaskMode.PROJECT, target = target) else record.scope
-                        task.complete(reply, completed, testsOnly, outcome, elapsed())
+                        task.complete(reply, completed, testsOnly, outcome, elapsed(),
+                            progress?.finalWork(StudioTaskStatus.COMPLETED, RunPhase.DONE))
                     }
                 } catch (failure: Exception) {
                     val message = runner.safe(failure.message ?: failure.javaClass.simpleName).take(STUDIO_FAILURE_LIMIT)
@@ -258,12 +286,14 @@ internal class StudioQueue private constructor(val app: Context) {
                         failure is CancellationException -> TaskHold(RunPhase.REVIEW, "执行中断，请核对记录")
                         else -> null
                     }
-                    task.checkpoint {
+                    task.checkpointWithPublicWork(hold?.let { progress?.finalWork(StudioTaskStatus.RUNNING, it.phase) }) {
                         val phase = hold?.phase ?: it.phase
                         it.copy(phase = phase, elapsed = elapsed(), reason = hold?.message ?: message).note(message)
                     }
-                    if (hold == null) task.finish(if (failure is ToolApprovalDenied) StudioTaskStatus.CANCELLED
-                        else StudioTaskStatus.FAILED, message)
+                    if (hold == null) {
+                        val status = if (failure is ToolApprovalDenied) StudioTaskStatus.CANCELLED else StudioTaskStatus.FAILED
+                        task.finish(status, message, progress?.finalWork(status, task.record.phase))
+                    }
                 }
             }
             current = job
@@ -283,6 +313,7 @@ internal class StudioQueue private constructor(val app: Context) {
             try { job.join() } finally {
                 ticker.cancel()
                 followProgress?.cancel()
+                savePublicProgress?.cancel()
                 progress?.finish()
                 if (liveAttempt === progress) {
                     _liveProgress.value = progress?.snapshot()
