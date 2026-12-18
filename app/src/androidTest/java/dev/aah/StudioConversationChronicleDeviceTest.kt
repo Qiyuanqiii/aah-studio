@@ -11,6 +11,7 @@ import dev.aah.StudioPublicWorkRecordFixture.CHRONICLE_FOURTH
 import dev.aah.StudioPublicWorkRecordFixture.FOURTH_REPLY
 import dev.aah.StudioPublicWorkRecordFixture.ISOLATED
 import dev.aah.StudioPublicWorkRecordFixture.ISOLATED_REPLY
+import dev.aah.StudioPublicWorkRecordFixture.LIVE
 import dev.aah.StudioPublicWorkRecordFixture.SECRET
 import dev.aah.lab.R
 import org.junit.Assert.assertFalse
@@ -37,6 +38,7 @@ class StudioConversationChronicleDeviceTest : StudioUiFixture() {
             verifyOwnConversation()
             switchWithoutArchivedTextBleedingThrough()
             verifyOwnConversation()
+            workAppearsInEarlierPagesWhileRecordStaysOpen()
         }
     }
 
@@ -70,6 +72,24 @@ class StudioConversationChronicleDeviceTest : StudioUiFixture() {
         scrollTo(app.getString(R.string.studio_public_work_kind_build))
         assertTrue(current().any { it.matches("任务指令") })
         capture("chronicle-later-return")
+    }
+
+    private fun workAppearsInEarlierPagesWhileRecordStaysOpen() {
+        val earlier = app.getString(R.string.studio_public_work_earlier_steps)
+        val expand = app.getString(R.string.studio_public_work_expand)
+        StudioPublicWorkRecordFixture.workWhileOpen(app).use { live ->
+            openConversation(LIVE)
+            scrollTo(expand)
+            click(expand)
+            scrollTo(app.getString(R.string.studio_public_work_kind_list_files))
+            assertFalse(current().any { it.matches(earlier) })
+            live.appendWithoutClosing()
+            scrollTo(earlier)
+            click(earlier)
+            scrollTo(app.getString(R.string.studio_public_work_kind_verify_ui))
+            scrollTo(app.getString(R.string.studio_public_work_kind_list_files))
+            capture("chronicle-open-live-older-steps")
+        }
     }
 
     private fun switchWithoutArchivedTextBleedingThrough() {
