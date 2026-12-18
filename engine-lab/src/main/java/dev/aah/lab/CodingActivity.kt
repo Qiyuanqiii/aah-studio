@@ -661,6 +661,10 @@ open class CodingActivity : ComponentActivity() {
                             reviewingChanges = true
                         },
                     ) {
+                        val publishedSummary by StudioProviderSummaryPresentation.current.collectAsState()
+                        if (showRecord) publishedSummary?.forConversation(displayedRecord, settings)?.let {
+                            StudioProviderSummaryCard(it)
+                        }
                         if (displayedRecord != null) {
                             StudioAgentProgress(displayedExecution, displayedRecord)
                         }
@@ -871,13 +875,17 @@ open class CodingActivity : ComponentActivity() {
                         }
                     }, openExtensions = { showExtensionSettings = true },
                     plans = if (BuildConfig.LOCAL_CHATGPT) vault.plans else null,
-                    apiKeySettings = vault::loadApiKey, onAccountChange = { settings = vault.load() },
+                    apiKeySettings = vault::loadApiKey, onAccountChange = {
+                        StudioProviderSummaryPresentation.clear()
+                        settings = vault.load()
+                    },
                     submitAfterSettings = submitAfterSettings, openAccessibility = {
                         try { startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)) }
                         catch (_: android.content.ActivityNotFoundException) { notice = "无法打开无障碍设置" }
                     }, dismiss = ::closeSettings,
                 ) { value ->
                     vault.save(value)
+                    StudioProviderSummaryPresentation.clear()
                     settings = value
                     notice = ""
                     editSettings = false

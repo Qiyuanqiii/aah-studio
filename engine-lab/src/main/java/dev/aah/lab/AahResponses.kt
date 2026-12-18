@@ -94,7 +94,7 @@ internal class AahResponses(private val turn: AgentTurn) {
         }
     }
 
-    fun accept(output: JsonArray): AahBatch {
+    fun accept(output: JsonArray, omitPublicSummaryFromReplay: Boolean = false): AahBatch {
         val items = mutableListOf<JsonObject>()
         val calls = linkedMapOf<String, AahCall>()
         var hasCalls = false
@@ -112,7 +112,9 @@ internal class AahResponses(private val turn: AgentTurn) {
             when (type) {
                 "reasoning" -> {
                     if ((item["summary"] ?: JsonNull) != JsonNull) {
-                        replay["summary"] = item.textParts("summary", "summary_text")
+                        val validated = item.textParts("summary", "summary_text")
+                        // Keep the provider's reasoning item and opaque continuation unchanged.
+                        replay["summary"] = if (omitPublicSummaryFromReplay) JsonArray(emptyList()) else validated
                     }
                     if ((item["content"] ?: JsonNull) != JsonNull) {
                         replay["content"] = item.textParts("content", "reasoning_text", "text")
