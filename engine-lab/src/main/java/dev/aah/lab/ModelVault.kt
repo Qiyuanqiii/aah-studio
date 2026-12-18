@@ -46,7 +46,8 @@ class ModelVault(context: Context) {
                 ProviderSettings(base, model, key)
             } else {
                 ProviderSettings(base, model, key, effort,
-                    if (json.isNull("maxOutputTokens")) null else json.getInt("maxOutputTokens"))
+                    if (json.isNull("maxOutputTokens")) null else json.getInt("maxOutputTokens"),
+                    publicReasoningSummary = json.optBoolean("publicReasoningSummary", false))
             }
         }
     } catch (_: Exception) {
@@ -66,6 +67,7 @@ class ModelVault(context: Context) {
                 put("key", settings.key)
                 put("reasoningEffort", settings.reasoningEffort.name)
                 put("maxOutputTokens", settings.maxOutputTokens ?: JSONObject.NULL)
+                if (settings.publicReasoningSummary) put("publicReasoningSummary", true)
             })
             plans.useApiKey()
         } catch (_: Exception) {

@@ -51,6 +51,11 @@ internal fun StudioSettings(
     var reasoningOverride by remember { mutableStateOf<ModelReasoningEffort?>(null) }
     var outputOverride by remember { mutableStateOf<String?>(null) }
     val reasoningEffort = reasoningOverride ?: saved?.reasoningEffort ?: ProviderSettings.defaultReasoningEffort(address)
+    val summaryModel = model.trim()
+    val summaryOffered = supportsProviderSummary(address, summaryModel)
+    var summaryOverride by remember(address, summaryModel) { mutableStateOf<Boolean?>(null) }
+    val summaryEnabled = summaryOffered && reasoningEffort != ModelReasoningEffort.OFF &&
+        (summaryOverride ?: (saved?.takeIf { it.model == summaryModel }?.publicReasoningSummary == true))
     val savedOrDefaultTokens = if (saved == null) ProviderSettings.defaultMaxOutputTokens(address) else saved.maxOutputTokens
     val outputTokens = outputOverride ?: savedOrDefaultTokens?.toString().orEmpty()
     var error by remember(base, model, key, outputTokens, reasoningEffort) { mutableStateOf("") }
@@ -171,6 +176,26 @@ internal fun StudioSettings(
                                         singleLine = true, enabled = editable, shape = fieldShape, colors = fieldColors,
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                                     )
+                                    if (summaryOffered) {
+                                        Row(
+                                            Modifier.fillMaxWidth().studioToggleRow(summaryEnabled,
+                                                enabled = editable && reasoningEffort != ModelReasoningEffort.OFF,
+                                                role = Role.Switch) { summaryOverride = it }.padding(8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(stringResource(R.string.studio_provider_summary_enable),
+                                                    style = MaterialTheme.typography.titleSmall)
+                                                val explanation = if (reasoningEffort == ModelReasoningEffort.OFF)
+                                                    R.string.studio_provider_summary_reasoning_off
+                                                else R.string.studio_provider_summary_description
+                                                Text(stringResource(explanation), style = MaterialTheme.typography.bodySmall)
+                                            }
+                                            Switch(summaryEnabled, onCheckedChange = null,
+                                                enabled = editable && reasoningEffort != ModelReasoningEffort.OFF)
+                                        }
+                                    }
                                     val invalidTokens = stringResource(R.string.studio_settings_invalid_tokens)
                                     val invalidEndpoint = stringResource(R.string.studio_settings_invalid_endpoint)
                                     val invalidModelKey = stringResource(R.string.studio_settings_invalid_model_key)
@@ -204,7 +229,8 @@ internal fun StudioSettings(
                                             return@StudioButton
                                         }
                                         try {
-                                            save(ProviderSettings(address, modelName, secret, reasoningEffort, tokens))
+                                            save(ProviderSettings(address, modelName, secret, reasoningEffort, tokens,
+                                                publicReasoningSummary = summaryEnabled))
                                             key = ""
                                         } catch (_: Exception) {
                                             // Do not expose exception details from the connection or credential store in the form.

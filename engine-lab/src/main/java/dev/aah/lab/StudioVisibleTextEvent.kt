@@ -25,6 +25,7 @@ internal class StudioVisibleTextPreview(
     private val requestId: Long,
     secrets: List<String>,
     private val emit: (StudioVisibleTextEvent) -> Unit,
+    private val publicSummary: ((Long, String) -> Unit)? = null,
     private val clockNanos: () -> Long = System::nanoTime,
 ) {
     private data class Item(val index: Long, val id: String)
@@ -42,6 +43,7 @@ internal class StudioVisibleTextPreview(
     private var finished = false
     private var lastAttempt: Long? = null
     private var displayed = ""
+    private var finalPublicSummary: String? = null
 
     fun start() {
         if (started) return
@@ -56,9 +58,13 @@ internal class StudioVisibleTextPreview(
         lastSequence = seq
 
         if (type in responseIdentityEvents) {
-            val id = (event["response"] as? JsonObject)?.identifier("id") ?: return
+            val response = event["response"] as? JsonObject ?: return
+            val id = response.identifier("id") ?: return
             if (type == "response.created" && responseId == null) responseId = id
             else if (responseId != null && responseId != id) discard()
+            else if (type == "response.completed" && responseId == id && publicSummary != null) {
+                finalPublicSummary = completedProviderSummary(response)
+            }
             return
         }
         val response = responseId ?: return
@@ -120,7 +126,15 @@ internal class StudioVisibleTextPreview(
     fun finish(accepted: Boolean) {
         if (!started || finished) return
         finished = true
-        if (accepted && !invalid) flush()
+        if (accepted && !invalid) {
+            flush()
+            finalPublicSummary?.let { summary ->
+                val clean = cleanPublishedText(summary.filterNot { Character.getType(it) == Character.FORMAT.toInt() },
+                    MAX_PROVIDER_SUMMARY_CHARS)
+                if (clean.isNotBlank()) runCatching { publicSummary?.invoke(requestId, clean) }
+            }
+        }
+        finalPublicSummary = null
         raw.clear()
         send(StudioVisibleTextEvent.Finished(requestId, accepted))
     }
@@ -134,15 +148,20 @@ internal class StudioVisibleTextPreview(
         current = null
         currentPart = null
         raw.clear()
+        finalPublicSummary = null
         publish("")
     }
 
     private fun flush() {
         // Never redact independently per frame: a credential may straddle many deltas.
-        val compact = raw.filter { !it.isISOControl() || it in "\t\r\n" }.toString()
+        publish(cleanPublishedText(raw, MAX_VISIBLE_TEXT_CHARS))
+    }
+
+    private fun cleanPublishedText(source: CharSequence, limit: Int): String {
+        val compact = source.filter { !it.isISOControl() || it in "\t\r\n" }.toString()
         val scrubbed = redactTaskText(scrubExact(compact))
         val hold = generic.maxOf { it.suffixLength(scrubbed) }
-        publish(scrubbed.dropLast(hold).take(MAX_VISIBLE_TEXT_CHARS).dropLastWhile(Char::isHighSurrogate))
+        return scrubbed.dropLast(hold).take(limit).dropLastWhile(Char::isHighSurrogate)
     }
 
     private fun scrubExact(text: String): String {

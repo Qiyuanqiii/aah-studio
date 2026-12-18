@@ -536,7 +536,13 @@ internal class StudioRunner(
             val allowed = delegated + turnExtensions.map(AgentExtensionTool::name)
             CodexProvider(providerSettings, allowed, mode, ::line, OkHttpClient.Builder(),
                 reserveRequest = { reserveRequest(main = true) }, usageDetails = { usage(it, main = true) },
-                liveText = liveModel?.let { it::accept }, liveTextRedactionKey = redactionKey).use { provider ->
+                liveText = liveModel?.let { it::accept }, liveTextRedactionKey = redactionKey,
+                publishPublicSummary = if (liveModel == null || !providerSettings.publicReasoningSummary) null else { request, text ->
+                    // Only the main, still-current request in this task can update the presentation.
+                    if (queue.active.value === execution && timeline?.state?.value?.requestId == request && !state.testsOnly) {
+                        StudioProviderSummaryPresentation.publish(execution.record, text)
+                    }
+                }).use { provider ->
                 val result = engine.run(provider = provider, tools = tools,
                     workspace = work, log = ::line, task = modelTask, model = providerSettings.model, mode = mode,
                     enableProjectScripts = scripts,

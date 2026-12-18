@@ -1,0 +1,6 @@
+<resources>
+    <string name="studio_provider_summary_heading">Public model summary · Provided by OpenAI</string>
+    <string name="studio_provider_summary_enable">Show public model summaries in chat</string>
+    <string name="studio_provider_summary_description">Requests only the public summary returned by a supported model. It is shown in this app session and is not saved in the conversation.</string>
+    <string name="studio_provider_summary_reasoning_off">No summary is requested when reasoning is off.</string>
+</resources>

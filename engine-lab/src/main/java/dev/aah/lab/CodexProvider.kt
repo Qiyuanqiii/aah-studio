@@ -44,15 +44,21 @@ class ProviderSettings private constructor(
     val base: String, val model: String, val key: String,
     val reasoningEffort: ModelReasoningEffort, val maxOutputTokens: Int?,
     internal val chatGpt: ChatGptConnection?,
+    private val requestPublicReasoningSummary: Boolean,
 ) {
     constructor(base: String, model: String, key: String,
         reasoningEffort: ModelReasoningEffort = defaultReasoningEffort(base),
         maxOutputTokens: Int? = defaultMaxOutputTokens(base),
-    ) : this(base, model, key, reasoningEffort, maxOutputTokens, null)
+        publicReasoningSummary: Boolean = false,
+    ) : this(base, model, key, reasoningEffort, maxOutputTokens, null, publicReasoningSummary)
 
     // Plan credentials are resolved only in the HTTPS transport, never as a reusable API key.
     internal constructor(plan: ChatGptConnection) :
-        this(PLAN_RESOURCE, plan.model, "", ModelReasoningEffort.DEFAULT, null, plan)
+        this(PLAN_RESOURCE, plan.model, "", ModelReasoningEffort.DEFAULT, null, plan, false)
+
+    internal val publicReasoningSummary: Boolean
+        get() = requestPublicReasoningSummary && chatGpt == null && reasoningEffort != ModelReasoningEffort.OFF &&
+            supportsProviderSummary(base, model)
 
     internal val responsesUrl = requireNotNull(base.trimEnd('/').toHttpUrlOrNull()) {
         "Base URL 须为 HTTPS 服务地址"
@@ -96,11 +102,14 @@ class CodexProvider @JvmOverloads internal constructor(
     private val nanoTime: () -> Long = System::nanoTime,
     private val liveText: ((StudioVisibleTextEvent) -> Unit)? = null,
     private val liveTextRedactionKey: String = settings.key,
+    private val publishPublicSummary: ((Long, String) -> Unit)? = null,
 ) : AutoCloseable {
     constructor(settings: ProviderSettings, allowed: Set<String>, mode: TaskMode = TaskMode.CODE, onError: (String) -> Unit = {}) :
         this(settings, allowed, mode, onError, OkHttpClient.Builder())
 
     internal val usesChatGptPlan get() = settings.chatGpt != null
+    private val publicSummaryEnabled
+        get() = settings.publicReasoningSummary && liveText != null && publishPublicSummary != null
     val token: String = UUID.randomUUID().toString()
     val endpoint: String
         get() = synchronized(lock) {
@@ -299,7 +308,8 @@ class CodexProvider @JvmOverloads internal constructor(
         val preview = liveText?.let { sink ->
             runCatching {
                 StudioVisibleTextPreview(visibleRequestIds.incrementAndGet(),
-                    listOf(settings.key, liveTextRedactionKey, token), sink).also { it.start() }
+                    listOf(settings.key, liveTextRedactionKey, token), sink,
+                    publicSummary = publishPublicSummary.takeIf { publicSummaryEnabled }).also { it.start() }
             }.getOrNull()
         }
         var reading = false
@@ -372,6 +382,9 @@ class CodexProvider @JvmOverloads internal constructor(
         if (tokenLimit == null) payload.remove("max_output_tokens") else payload.put("max_output_tokens", tokenLimit)
         val reasoning = payload.optJSONObject("reasoning") ?: JSONObject()
         reasoning.put("effort", settings.reasoningEffort.wireValue)
+        if (officialOpenAiResponses(settings.base)) {
+            if (publicSummaryEnabled) reasoning.put("summary", "auto") else reasoning.remove("summary")
+        }
         if (reasoning.length() == 0) payload.remove("reasoning") else payload.put("reasoning", reasoning)
         return if (settings.chatGpt == null) names else PlanTools(names)
     }
