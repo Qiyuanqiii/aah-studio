@@ -14,13 +14,18 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withContext
 
 /** The history viewer can read public projections only; it cannot change the active turn or feed model context. */
@@ -46,14 +51,17 @@ private data class StudioArchiveLoad<T>(val page: T? = null, val unavailable: Bo
 internal fun StudioHistoricalConversation(source: StudioConversationSource, onReadingArchive: () -> Unit) {
     var cursors by remember(source) { mutableStateOf(listOf<String?>(null)) }
     val cursor = cursors.last()
-    val request by produceState(StudioArchiveLoad<StudioConversationPage>(), source, cursor) {
-        value = StudioArchiveLoad()
-        value = try {
-            StudioArchiveLoad(page = source.turns(cursor))
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            StudioArchiveLoad(unavailable = true)
+    // Keys inside produceState only restart its coroutine; they do not reset its remembered value.
+    // Recreate the State itself on a new conversation/page before composing any archived text.
+    val request by key(source, cursor) {
+        produceState(StudioArchiveLoad<StudioConversationPage>()) {
+            value = try {
+                StudioArchiveLoad(page = source.turns(cursor))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                StudioArchiveLoad(unavailable = true)
+            }
         }
     }
     val page = request.page
@@ -86,9 +94,16 @@ internal fun StudioHistoricalConversation(source: StudioConversationSource, onRe
                         readPage = readWork, knownSavedWork = true)
                 }
                 turn.reply?.let { reply ->
-                    StudioArchivedMessageText(redactTaskText(reply)) { visible ->
-                        Text(visible, Modifier.fillMaxWidth().padding(start = 34.dp, end = 6.dp),
-                            style = MaterialTheme.typography.bodyLarge)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        DeskBrandMark(24.dp)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("AAH", style = MaterialTheme.typography.titleSmall)
+                            StudioArchivedMessageText(redactTaskText(reply)) { visible -> StudioReply(visible) }
+                        }
                     }
                 }
             }
@@ -136,6 +151,24 @@ internal fun studioArchivedMessageBreaks(text: String, segmentChars: Int = 8192)
     return result
 }
 
+/** Rows may be durable before the activity-level recent preview checkpoint has been written. */
+@Composable
+internal fun StudioSavedWorkExists(id: String, readPage: StudioWorkPageReader?, hasPreview: Boolean): Boolean {
+    if (hasPreview || readPage == null) return hasPreview
+    val exists by key(id, readPage) {
+        produceState(false) {
+            value = try {
+                readPage(null).attempts.isNotEmpty()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+    return exists
+}
+
 @Composable
 internal fun StudioInlineWorkHistory(
     changeId: String,
@@ -144,14 +177,26 @@ internal fun StudioInlineWorkHistory(
 ) {
     var cursors by remember(changeId, readPage) { mutableStateOf(listOf<StudioPublicWorkCursor?>(null)) }
     val cursor = cursors.last()
-    val request by produceState(StudioArchiveLoad<StudioPublicWorkPage>(), changeId, readPage, cursor) {
-        value = StudioArchiveLoad()
-        value = try {
-            StudioArchiveLoad(page = readPage(cursor))
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            StudioArchiveLoad(unavailable = true)
+    val newestPreview by rememberUpdatedState(preview.lastOrNull())
+    val request by key(changeId, readPage, cursor) {
+        produceState(StudioArchiveLoad<StudioPublicWorkPage>()) {
+            suspend fun reload() {
+                value = try {
+                    StudioArchiveLoad(page = readPage(cursor))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    StudioArchiveLoad(unavailable = true)
+                }
+            }
+            if (cursor == null) {
+                // Only the head moves while new steps land. Read the real index after changes,
+                // not just the last four ephemeral rows; older pages keep their original cursor.
+                snapshotFlow { newestPreview }.conflate().collect {
+                    reload()
+                    delay(120)
+                }
+            } else reload()
         }
     }
     val page = request.page

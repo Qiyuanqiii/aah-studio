@@ -84,7 +84,7 @@ internal fun StudioSession(
     val liveSnapshot = if (LocalStudioActive.current) live else null
     var workExpanded by remember(record?.changeId) { mutableStateOf(false) }
     val historySource = remember(record?.scope, record?.sessionId, record?.changeId, conversationStore) {
-        if (record != null && conversationStore != null && record.run?.kind == RunKind.MODEL)
+        if (record != null && conversationStore != null && (record.run == null || record.run.kind == RunKind.MODEL))
             StudioConversationSource(conversationStore, record.scope, record.sessionId, record.changeId)
         else null
     }
@@ -182,8 +182,11 @@ private fun StudioTaskResult(
         }
     }
     val work = if (title.isNotBlank()) record.publicWorkForConversation(live) else emptyList()
-    if (record != null && work.isNotEmpty()) {
-        StudioPublicWorkRecordCard(record.changeId, work, workExpanded, setWorkExpanded, readPage = readWorkPage)
+    if (record != null && title.isNotBlank()) {
+        val saved = StudioSavedWorkExists(record.changeId, readWorkPage, work.isNotEmpty())
+        if (work.isNotEmpty() || saved)
+            StudioPublicWorkRecordCard(record.changeId, work, workExpanded, setWorkExpanded,
+                readPage = readWorkPage, knownSavedWork = saved)
     }
     val incoming = live?.text?.takeIf { running && it.isNotBlank() }
     val isLiveReply = incoming != null

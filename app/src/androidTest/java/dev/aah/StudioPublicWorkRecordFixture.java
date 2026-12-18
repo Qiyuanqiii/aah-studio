@@ -79,8 +79,11 @@ final class StudioPublicWorkRecordFixture {
         finish(other, search, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED, REPLY);
 
         StudioTaskExecution first = start(context, store, FIRST);
-        StudioTaskTimeline work = new StudioTaskTimeline();
-        // 26 synthetic outcomes: only the last 24 may appear in the retained view.
+        StudioTaskTimeline work = new StudioTaskTimeline(entry -> {
+            store.recordDisplayWork(first.getRecord(), 1, entry);
+            return Unit.INSTANCE;
+        });
+        // The legacy preview saves 24 rows, while the conversation can page to all 26 retained ones.
         observed(work, "list_project_files", true, SECRET);
         observed(work, "search_project", true, SECRET);
         observed(work, "read_project_lines", true, SECRET);

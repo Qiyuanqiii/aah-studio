@@ -40,7 +40,7 @@ class StudioPublicWorkRecordDeviceTest : StudioUiFixture() {
         withStudio(phone = true) {
             openSaved(FIRST)
             assertFirstExpanded()
-            assertRetainedWorkDialog()
+            assertEarlierWorkInPlace()
             // Switch while the first record is still open: the next record starts folded.
             openSaved(ARCHIVED)
             scrollTo(REPLY)
@@ -107,23 +107,20 @@ class StudioPublicWorkRecordDeviceTest : StudioUiFixture() {
         assertNoPayload()
     }
 
-    private fun assertRetainedWorkDialog() {
-        assertFalse(current().any { it.matches("读取工程文件") })
-        scrollTo("查看保留的工作记录")
-        click("查看保留的工作记录")
-        find("保留的工作记录")
-        scrollTo("最多保留最近 3 次执行，每次最近 24 步。")
+    private fun assertEarlierWorkInPlace() {
+        assertFalse(current().any { it.matches("查看工程目录") })
+        scrollTo("查看更早的步骤")
+        click("查看更早的步骤")
+        scrollTo("查看工程目录")
         scrollTo("读取工程文件")
-        assertFalse(current().any { it.matches("查看工程目录") || it.matches("搜索工程") })
-        capture("work-retained-top")
+        assertNoPayload()
+        capture("work-earlier-in-conversation")
+        scrollTo("查看较新的步骤")
+        click("查看较新的步骤")
         scrollTo("构建 APK")
         scrollTo("未确认结果")
-        assertNoPayload()
-        capture("work-retained-bottom")
-        click("关闭")
         find("任务指令")
-        scrollTo("收起工作记录")
-        capture("work-retained-return")
+        assertNoPayload()
     }
 
     private fun assertNoPayload() {
