@@ -6,6 +6,12 @@
     <string name="studio_settings_about">关于</string>
     <string name="studio_settings_theme">主题</string>
     <string name="studio_settings_theme_description">选择 Studio 的颜色和主题</string>
+    <string name="studio_settings_theme_summary">当前主题：%1$s\n%2$s</string>
+    <string name="studio_settings_theme_native">原生</string>
+    <string name="studio_settings_theme_light">浅色</string>
+    <string name="studio_settings_theme_dark">深色</string>
+    <string name="studio_settings_theme_mist">雾透</string>
+    <string name="studio_settings_theme_sketchbook">速写本</string>
     <string name="studio_settings_accessibility">无障碍设置</string>
     <string name="studio_settings_accessibility_description">在 Android 系统中管理无障碍服务；仅打开系统设置，不会自动启用服务。</string>
     <string name="studio_settings_accessibility_open">打开 Android 无障碍设置</string>

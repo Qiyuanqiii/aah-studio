@@ -6,6 +6,12 @@
     <string name="studio_settings_about">About</string>
     <string name="studio_settings_theme">Appearance</string>
     <string name="studio_settings_theme_description">Choose the look and colors of Studio</string>
+    <string name="studio_settings_theme_summary">Current theme: %1$s\n%2$s</string>
+    <string name="studio_settings_theme_native">Native</string>
+    <string name="studio_settings_theme_light">Light</string>
+    <string name="studio_settings_theme_dark">Dark</string>
+    <string name="studio_settings_theme_mist">Frosted glass</string>
+    <string name="studio_settings_theme_sketchbook">Sketchbook</string>
     <string name="studio_settings_accessibility">Accessibility</string>
     <string name="studio_settings_accessibility_description">Manage accessibility services in Android Settings. Opening Settings never enables a service.</string>
     <string name="studio_settings_accessibility_open">Open Android accessibility settings</string>
