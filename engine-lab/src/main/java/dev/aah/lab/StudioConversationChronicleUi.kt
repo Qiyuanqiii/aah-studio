@@ -43,7 +43,7 @@ internal typealias StudioWorkPageReader = suspend (StudioPublicWorkCursor?) -> S
 private data class StudioArchiveLoad<T>(val page: T? = null, val unavailable: Boolean = false)
 
 @Composable
-internal fun StudioHistoricalConversation(source: StudioConversationSource) {
+internal fun StudioHistoricalConversation(source: StudioConversationSource, onReadingArchive: () -> Unit) {
     var cursors by remember(source) { mutableStateOf(listOf<String?>(null)) }
     val cursor = cursors.last()
     val request by produceState(StudioArchiveLoad<StudioConversationPage>(), source, cursor) {
@@ -67,7 +67,7 @@ internal fun StudioHistoricalConversation(source: StudioConversationSource) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         StudioChroniclePager(
-            onEarlier = page?.before?.takeIf { it != cursor }?.let { older -> { cursors = cursors + older } },
+            onEarlier = page?.before?.takeIf { it != cursor }?.let { older -> { onReadingArchive(); cursors = cursors + older } },
             onLater = if (cursors.size > 1) { { cursors = cursors.dropLast(1) } } else null,
             earlier = stringResource(R.string.studio_public_work_earlier_turns),
             later = stringResource(R.string.studio_public_work_later_turns),
@@ -82,7 +82,7 @@ internal fun StudioHistoricalConversation(source: StudioConversationSource) {
                 if (turn.hasWork) {
                     var open by remember { mutableStateOf(false) }
                     val readWork = remember(source) { source.workReader(turn.changeId) }
-                    StudioPublicWorkRecordCard(turn.changeId, emptyList(), open, { open = it },
+                    StudioPublicWorkRecordCard(turn.changeId, emptyList(), open, { open = it; if (it) onReadingArchive() },
                         readPage = readWork, knownSavedWork = true)
                 }
                 turn.reply?.let {

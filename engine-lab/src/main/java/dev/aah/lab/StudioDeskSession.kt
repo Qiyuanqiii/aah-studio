@@ -89,7 +89,8 @@ internal fun StudioSession(
         else null
     }
     val workReader = remember(historySource) { historySource?.let { it.workReader(it.changeId) } }
-    StudioFollowConversation(scroll, running && liveSnapshot != null && !workExpanded)
+    var readingArchive by remember(historySource) { mutableStateOf(false) }
+    StudioFollowConversation(scroll, running && liveSnapshot != null && !workExpanded && !readingArchive)
     var selected by rememberSaveable(projectUri, record?.changeId, title) { mutableStateOf<String?>(null) }
     var closed by rememberSaveable(projectUri, record?.changeId, title) { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -119,7 +120,7 @@ internal fun StudioSession(
                         StudioStart(mode, project, controlsEnabled, compact, wide,
                             onCreate, onOpen, onFiles = { onSource(null) }, onBuild, onWorkspace)
                     }
-                    if (!blank && historySource != null) StudioHistoricalConversation(historySource)
+                    if (!blank && historySource != null) StudioHistoricalConversation(historySource) { readingArchive = true }
                     if (title.isNotBlank()) key(title, record?.changeId) { StudioPrompt(title) }
                     StudioTestsOnlyStatus(record?.run)
                     key(record?.changeId, record?.run?.attempt, title) {
