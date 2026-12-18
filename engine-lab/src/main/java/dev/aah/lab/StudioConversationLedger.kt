@@ -118,7 +118,14 @@ internal class StudioConversationLedger(private val root: File) {
     ): StudioConversationPage {
         val session = session(scope, sessionId)
         val count = limit.coerceIn(1, 32)
-        var id = before ?: File(session, "head.json").readLedger()?.ledgerText("changeId")
+        // A known selected turn anchors the chronicle to what happened before it.
+        // Its absent previous link means first turn, not "fall back to the latest".
+        val anchor = if (before == null) excludeChangeId?.let { turn(session, it).readLedger() } else null
+        var id = when {
+            before != null -> before
+            anchor != null -> anchor.ledgerText("previous")
+            else -> File(session, "head.json").readLedger()?.ledgerText("changeId")
+        }
         val turns = ArrayList<StudioConversationTurn>(count)
         val seen = hashSetOf<String>()
         // 'before' is an inclusive continuation (the first item the last page did not return).

@@ -19,6 +19,7 @@ class StudioConversationLedgerTest {
         val file = File(folders.newFolder(), "studio-task.json")
         val store = StudioTaskStore(file)
         val giantReply = "a".repeat(220_000) + "end-of-exact-answer"
+        fun reply(index: Int) = if (index == 1) giantReply else "assistant $index"
         var prior: StudioTaskRecord? = null
         val all = (1..4).map { index ->
             val next = nextStudioTurn(scope, "user $index", prior).copy(run = active)
@@ -37,7 +38,7 @@ class StudioConversationLedgerTest {
                 timeline.begin("核验工程界面", StudioTimelineState.RUNNING)
             }
             val work = StudioPublicWorkAttempt.capture(1, timeline.state.value.rows, StudioPublicWorkState.PASSED)
-            execution.complete(if (index == 1) giantReply else "assistant $index", scope, work = work)
+            execution.complete(reply(index), scope, work = work)
             execution.record.also { prior = it }
         }
         val other = StudioTaskExecution(store, StudioTaskRecord(scope, "another session", run = active))
@@ -54,7 +55,26 @@ class StudioConversationLedgerTest {
         assertEquals(listOf("user 1"), next.turns.map { it.task })
         assertEquals(giantReply, next.turns.single().reply)
         assertNull(next.before)
-        assertFalse(cold.load(scope, session)!!.modelHistory().toString().contains("end-of-exact-answer"))
+        val fromSecond = cold.conversationPage(scope, session, excludeChangeId = all[1].changeId)
+        assertEquals(listOf("user 1"), fromSecond.turns.map { it.task })
+        assertNull(fromSecond.before)
+        val fromFirst = cold.conversationPage(scope, session, excludeChangeId = all[0].changeId)
+        assertTrue(fromFirst.turns.isEmpty())
+        assertNull(fromFirst.before)
+        assertEquals(listOf("user 3", "user 4"),
+            cold.conversationPage(scope, session, excludeChangeId = "not yet saved", limit = 2).turns.map { it.task })
+
+        // Compare with the unmodified model-context transformation, independent of display writes.
+        // Existing compaction intentionally keeps a short tail; the full visible reply stays local.
+        val originalModelContext = (1..4).fold(null as StudioTaskRecord?) { record, index ->
+            nextStudioTurn(scope, "user $index", record).copy(run = active).complete(reply(index), scope)
+        }!!.modelHistory()
+        val modelContext = requireNotNull(cold.load(scope, session)).modelHistory()
+        assertEquals(originalModelContext, modelContext)
+        val modelText = modelContext.toString()
+        assertTrue(modelText.contains("end-of-exact-answer"))
+        assertFalse(modelText.contains(giantReply))
+        assertFalse(modelText.contains("GENERIC_TOOL") || modelText.contains("publicWork") || modelText.contains("private-"))
         assertEquals(listOf("another session"),
             cold.conversationPage(scope, other.record.sessionId).turns.map { it.task })
         assertTrue(cold.conversationPage(scope.copy(model = "different"), session).turns.isEmpty())
