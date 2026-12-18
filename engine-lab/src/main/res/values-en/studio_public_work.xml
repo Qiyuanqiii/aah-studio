@@ -70,4 +70,6 @@
     <string name="studio_public_work_loading">Loading local history</string>
     <string name="studio_public_work_history_unavailable">Unable to read this conversation history</string>
     <string name="studio_public_work_work_unavailable">Unable to read this work record</string>
+    <string name="studio_public_work_earlier_text">Previous section</string>
+    <string name="studio_public_work_later_text">Next section</string>
 </resources>

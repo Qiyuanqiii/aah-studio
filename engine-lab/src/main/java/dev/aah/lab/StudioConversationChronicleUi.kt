@@ -78,20 +78,62 @@ internal fun StudioHistoricalConversation(source: StudioConversationSource, onRe
         for (turn in page?.turns.orEmpty()) key(turn.changeId) {
             Column(Modifier.fillMaxWidth().testTag("studio-history-turn-" + turn.changeId),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                StudioPrompt(redactTaskText(turn.task))
+                StudioArchivedMessageText(redactTaskText(turn.task)) { StudioPrompt(it) }
                 if (turn.hasWork) {
                     var open by remember { mutableStateOf(false) }
                     val readWork = remember(source) { source.workReader(turn.changeId) }
                     StudioPublicWorkRecordCard(turn.changeId, emptyList(), open, { open = it; if (it) onReadingArchive() },
                         readPage = readWork, knownSavedWork = true)
                 }
-                turn.reply?.let {
-                    Text(redactTaskText(it), Modifier.fillMaxWidth().padding(start = 34.dp, end = 6.dp),
-                        style = MaterialTheme.typography.bodyLarge)
+                turn.reply?.let { reply ->
+                    StudioArchivedMessageText(redactTaskText(reply)) { visible ->
+                        Text(visible, Modifier.fillMaxWidth().padding(start = 34.dp, end = 6.dp),
+                            style = MaterialTheme.typography.bodyLarge)
+                    }
                 }
             }
         }
     }
+}
+
+/** Large visible messages remain readable in bounded sections, without clipping the stored answer. */
+@Composable
+private fun StudioArchivedMessageText(text: String, content: @Composable (String) -> Unit) {
+    val breaks = remember(text) { studioArchivedMessageBreaks(text) }
+    var section by remember(text) { mutableStateOf(0) }
+    content(text.substring(breaks[section], breaks[section + 1]))
+    if (breaks.size > 2) {
+        StudioChroniclePager(
+            onEarlier = if (section > 0) { { section-- } } else null,
+            onLater = if (section < breaks.size - 2) { { section++ } } else null,
+            earlier = stringResource(R.string.studio_public_work_earlier_text),
+            later = stringResource(R.string.studio_public_work_later_text),
+        )
+    }
+}
+
+internal fun studioArchivedMessageBreaks(text: String, segmentChars: Int = 8192): List<Int> {
+    require(segmentChars >= 4)
+    val result = arrayListOf(0)
+    var from = 0
+    while (from < text.length) {
+        val remaining = text.length - from
+        val max = from + minOf(remaining, segmentChars)
+        if (max == text.length) {
+            result.add(max)
+            break
+        }
+        val line = text.lastIndexOf('\n', max - 1) + 1
+        val end = when {
+            line > from + segmentChars / 2 -> line
+            text[max - 1].isHighSurrogate() && text[max].isLowSurrogate() -> max - 1
+            else -> max
+        }
+        result.add(end)
+        from = end
+    }
+    if (result.size == 1) result.add(0)
+    return result
 }
 
 @Composable
