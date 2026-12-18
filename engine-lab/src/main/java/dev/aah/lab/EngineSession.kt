@@ -499,8 +499,11 @@ class EngineSession @JvmOverloads constructor(
                 endProgress = null
                 try { end?.invoke(result) } catch (_: Exception) { }
             }
-            fun observedResult(success: Boolean, text: String, scopeChanged: Boolean = false) =
-                toolResult(success, text, scopeChanged).also(::report)
+            fun observedResult(success: Boolean, text: String, scopeChanged: Boolean = false,
+                measuredUiFailure: Boolean = false) = toolResult(success, text, scopeChanged).also { result ->
+                // The measured assertion marker goes only to the host work record, not to the model.
+                report(if (measuredUiFailure) JsonObject(result + (PROJECT_UI_ASSERTION_FAILED to JsonPrimitive(true))) else result)
+            }
             return try {
                 if (name == "read_project_lines") {
                     checkProjectPageLimits(arguments.int("max_lines", PROJECT_PAGE_LINES), arguments.int("max_chars", PROJECT_PAGE_CHARS))
@@ -668,14 +671,7 @@ class EngineSession @JvmOverloads constructor(
                 log(message)
                 observedResult(false, message)
             } catch (error: Exception) {
-                if (name == "verify_project_ui" && error is ProjectUiAssertionFailed) {
-                    val message = error.message.orEmpty().take(6000)
-                    log("$name · $message")
-                    val result = toolResult(false, message)
-                    // The measured assertion marker goes only to the host work record, not to the model.
-                    report(JsonObject(result + (PROJECT_UI_ASSERTION_FAILED to JsonPrimitive(true))))
-                    return result
-                }
+                val measuredUiFailure = name == "verify_project_ui" && error is ProjectUiAssertionFailed
                 if (name == "compile_test" && error is IllegalStateException) {
                     return observedResult(false, "Compilation or test failed:\n" + error.message.orEmpty().take(6000))
                 }
@@ -689,10 +685,10 @@ class EngineSession @JvmOverloads constructor(
                 ) {
                     val message = (error.message ?: error.javaClass.simpleName).take(6000)
                     log("$name · $message")
-                    return observedResult(false, message)
+                    return observedResult(false, message, measuredUiFailure = measuredUiFailure)
                 }
                 log("工具 $name 调用失败")
-                observedResult(false, "The tool rejected the arguments or failed to execute.")
+                observedResult(false, "The tool rejected the arguments or failed to execute.", measuredUiFailure = measuredUiFailure)
             }
         }
     }
