@@ -203,7 +203,15 @@ final class StudioPublicWorkRecordFixture {
         void appendWithoutClosing() throws Exception {
             // Put one distinguishable host operation between the original open page and the rolling preview.
             observed(timeline, "verify_project_ui", true, "{}");
-            for (int i = 0; i < 25; i++) observed(timeline, "git_status", true, SECRET);
+            for (int i = 0; i < 25; i++) {
+                int row = 6 + i;
+                if (row == 15 || row == 16) {
+                    observed(timeline, "test_project", true, new JSONObject().put("status", "passed")
+                            .put("tests_run", 100 + row).put("failures", 0).toString());
+                } else {
+                    observed(timeline, "git_status", true, SECRET);
+                }
+            }
             observed(timeline, "build_apk", true, SECRET);
             publish();
         }

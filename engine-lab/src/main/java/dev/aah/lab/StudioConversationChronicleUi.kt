@@ -38,12 +38,34 @@ internal class StudioConversationSource(
     suspend fun turns(before: String?): StudioConversationPage =
         withContext(Dispatchers.IO) { store.conversationPage(scope, sessionId, excludeChangeId = changeId, before = before) }
 
+    suspend fun completedReply(): String? = withContext(Dispatchers.IO) {
+        store.conversationReply(scope, sessionId, changeId)
+    }
+
     fun workReader(id: String): StudioWorkPageReader = { before ->
         withContext(Dispatchers.IO) { store.publicWorkPage(scope, sessionId, id, before = before) }
     }
 }
 
 internal typealias StudioWorkPageReader = suspend (StudioPublicWorkCursor?) -> StudioPublicWorkPage
+
+/** The active checkpoint reply is compacted for model use; use only the matching turn's display copy. */
+@Composable
+internal fun StudioSavedConversationReply(source: StudioConversationSource?, completed: Boolean): String? {
+    if (source == null || !completed) return null
+    val reply by key(source) {
+        produceState<String?>(null) {
+            value = try {
+                source.completedReply()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+    return reply
+}
 
 private data class StudioArchiveLoad<T>(val page: T? = null, val unavailable: Boolean = false)
 
@@ -113,7 +135,7 @@ internal fun StudioHistoricalConversation(source: StudioConversationSource, onRe
 
 /** Large visible messages remain readable in bounded sections, without clipping the stored answer. */
 @Composable
-private fun StudioArchivedMessageText(text: String, content: @Composable (String) -> Unit) {
+internal fun StudioArchivedMessageText(text: String, content: @Composable (String) -> Unit) {
     val breaks = remember(text) { studioArchivedMessageBreaks(text) }
     var section by remember(text) { mutableStateOf(0) }
     content(text.substring(breaks[section], breaks[section + 1]))

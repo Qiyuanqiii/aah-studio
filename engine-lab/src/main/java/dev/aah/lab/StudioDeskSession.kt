@@ -89,6 +89,7 @@ internal fun StudioSession(
         else null
     }
     val workReader = remember(historySource) { historySource?.let { it.workReader(it.changeId) } }
+    val savedReply = StudioSavedConversationReply(historySource, record?.status == StudioTaskStatus.COMPLETED)
     var readingArchive by remember(historySource) { mutableStateOf(false) }
     StudioFollowConversation(scroll, running && liveSnapshot != null && !workExpanded && !readingArchive)
     var selected by rememberSaveable(projectUri, record?.changeId, title) { mutableStateOf<String?>(null) }
@@ -125,7 +126,7 @@ internal fun StudioSession(
                     StudioTestsOnlyStatus(record?.run)
                     key(record?.changeId, record?.run?.attempt, title) {
                         StudioTaskResult(title, output, reply, running, record, liveSnapshot, workExpanded,
-                            { workExpanded = it }, workReader)
+                            { workExpanded = it }, workReader, savedReply = savedReply)
                     }
                     progress()
                     if (!blank && projectUri != null && !running) {
@@ -166,6 +167,7 @@ private fun StudioTaskResult(
     title: String, output: String, reply: String, running: Boolean, record: StudioTaskRecord?,
     live: StudioLiveSnapshot?, workExpanded: Boolean, setWorkExpanded: (Boolean) -> Unit,
     readWorkPage: StudioWorkPageReader? = null,
+    savedReply: String? = null,
 ) {
     val trace = remember(output, title, reply) {
         val withoutPrompt = if (title.isBlank()) output else output.removePrefix("$title\n")
@@ -194,7 +196,7 @@ private fun StudioTaskResult(
     // Key the draft independently so the progress dialog and its rows do not reset with a request.
     val visibleReply = if (incoming != null) {
         key(record?.changeId, record?.run?.attempt, live?.requestId) { studioBatchedReply(incoming) }
-    } else response
+    } else savedReply ?: response
     if (visibleReply.isNotBlank()) {
         Row(
             Modifier.fillMaxWidth(),
@@ -206,6 +208,8 @@ private fun StudioTaskResult(
                 Text("AAH", style = MaterialTheme.typography.titleSmall)
                 if (isLiveReply) {
                     key(record?.changeId, record?.run?.attempt, live?.requestId) { StudioLiveReply(visibleReply) }
+                } else if (savedReply != null) {
+                    StudioArchivedMessageText(visibleReply) { visible -> StudioReply(visible) }
                 } else StudioReply(visibleReply)
             }
         }
