@@ -1,14 +1,15 @@
 package dev.aah
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.aah.StudioPublicWorkRecordFixture.ARCHIVED
 import dev.aah.StudioPublicWorkRecordFixture.FIRST
 import dev.aah.StudioPublicWorkRecordFixture.REPLY
-import dev.aah.StudioPublicWorkRecordFixture.SECOND
 import dev.aah.StudioPublicWorkRecordFixture.SECRET
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -16,8 +17,8 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class StudioPublicWorkRecordDeviceTest : StudioUiFixture() {
     @Test fun foldedRecordReopensFromDiskWithoutCrossingConversationsOrLeakingPayloads() {
-        check(args.getString("studioUi") == "true" && args.getString("studioPublicWork") == "true")
-        check(app.resources.configuration.screenWidthDp in 320..599)
+        assumeTrue(args.getString("studioUi") == "true" && args.getString("studioPublicWork") == "true")
+        assumeTrue(app.resources.configuration.screenWidthDp in 320..599)
         val store = StudioPublicWorkRecordFixture.create(app)
         val durable = store.readText()
         assertFalse(durable.contains(SECRET))
@@ -28,6 +29,9 @@ class StudioPublicWorkRecordDeviceTest : StudioUiFixture() {
         assertEquals(setOf("attempt", "steps", "outcome"), attempt.keys().asSequence().toSet())
         assertEquals("CANCELLED", attempt.getString("outcome"))
         val steps = attempt.getJSONArray("steps")
+        assertEquals("GENERIC_TOOL", steps.getJSONObject(0).getString("kind"))
+        assertEquals(2, steps.getJSONObject(1).getInt("tests"))
+        assertEquals(1, steps.getJSONObject(1).getInt("failures"))
         assertEquals(listOf("PASSED", "FAILED", "UNCONFIRMED"),
             (0 until steps.length()).map { steps.getJSONObject(it).getString("state") })
 
@@ -35,7 +39,7 @@ class StudioPublicWorkRecordDeviceTest : StudioUiFixture() {
             openSaved(FIRST)
             assertFirstExpanded()
             // Switch while the first record is still open: the next record starts folded.
-            openSaved(SECOND)
+            openSaved(ARCHIVED)
             scrollTo(REPLY)
             scrollTo("展开工作记录")
             assertFalse(current().any { it.matches("搜索工程") })
@@ -56,6 +60,24 @@ class StudioPublicWorkRecordDeviceTest : StudioUiFixture() {
         withStudio(phone = true) {
             openSaved(FIRST)
             assertFirstExpanded()
+            click("任务")
+            scrollTo(ARCHIVED)
+            click(ARCHIVED)
+            find("任务详情")
+            scrollTo("展开工作记录")
+            assertFalse(current().any { it.matches("调用工具") })
+            click("展开工作记录")
+            scrollTo("调用工具")
+            scrollTo("构建 APK")
+            assertFalse(current().any { it.matches("搜索工程") })
+            assertNoPayload()
+            scrollTo("回到对话")
+            click("回到对话")
+            scrollTo(REPLY)
+            scrollTo("展开工作记录")
+            click("展开工作记录")
+            scrollTo("搜索工程")
+            assertFalse(current().any { it.matches("构建 APK") })
         }
     }
 
@@ -71,8 +93,9 @@ class StudioPublicWorkRecordDeviceTest : StudioUiFixture() {
         assertFalse("Details should initially be folded", current().any { it.matches("运行工程 JUnit") })
         click("展开工作记录")
         scrollTo("第 1 次执行 · 已取消")
-        scrollTo("读取工程文件")
+        scrollTo("调用工具")
         scrollTo("运行工程 JUnit")
+        scrollTo("JUnit · 2 项测试 · 1 项失败")
         scrollTo("失败")
         scrollTo("构建 APK")
         scrollTo("未确认结果")

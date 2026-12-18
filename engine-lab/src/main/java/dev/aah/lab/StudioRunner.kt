@@ -47,8 +47,8 @@ internal class StudioRunner(
         val live = timeline ?: return {}
         val id = live.begin(studioToolTimelineLabel(name), StudioTimelineState.RUNNING)
         return { result ->
-            val (status, detail) = studioToolTimelineOutcome(name, result)
-            live.finish(id, status, detail)
+            val (status, detail, junit) = studioToolTimelineOutcome(name, result)
+            live.finish(id, status, detail, junit)
         }
     }
 
@@ -640,8 +640,8 @@ internal class StudioRunner(
                         throw TaskHold(RunPhase.REVIEW, "测试未完成 · " + safe(failure.message.orEmpty()).take(220))
                     }
                 if (step != null) {
-                    val (status, detail) = studioProjectTestTimelineOutcome(output)
-                    timeline?.finish(step, status, detail)
+                    val (status, detail, junit) = studioProjectTestTimelineOutcome(output)
+                    timeline?.finish(step, status, detail, junit)
                 }
                 development.recordProjectTest(output)
                 state.fact("liveTestReceipt")

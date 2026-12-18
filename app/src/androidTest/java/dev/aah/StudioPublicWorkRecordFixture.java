@@ -27,8 +27,10 @@ import org.json.JSONObject;
 
 /** Uses real host receipt interpretation, timeline, and durable store, without running a model. */
 final class StudioPublicWorkRecordFixture {
+    static final String ARCHIVED = "同对话已归档回合";
+    static final String ARCHIVED_REPLY = "归档回合答复";
     static final String FIRST = "工作记录失败夹具";
-    static final String SECOND = "独立会话成功夹具";
+    static final String SECOND = "同对话最新回合";
     static final String REPLY = "第二会话的已保存答复";
     static final String SECRET = "synthetic_private_result_marker_no_real_data";
     private static final String ENDPOINT = "https://fixture.invalid";
@@ -39,22 +41,43 @@ final class StudioPublicWorkRecordFixture {
     static File create(Context context) throws Exception {
         File file = new File(context.getFilesDir(), "studio-task.json");
         ModelVault vault = new ModelVault(context);
-        if (file.exists() || vault.load() != null) throw new IllegalStateException("Fresh isolated app data required");
+        if (file.exists() || new File(context.getFilesDir(), "task-history").exists()
+                || !context.getSharedPreferences("encrypted_model_settings", Context.MODE_PRIVATE).getAll().isEmpty()
+                || !context.getSharedPreferences("encrypted_chatgpt_accounts", Context.MODE_PRIVATE).getAll().isEmpty()
+                || vault.load() != null) {
+            throw new IllegalStateException("Fresh isolated app data required; the fixture will not overwrite it");
+        }
 
         StudioTaskStore store = new StudioTaskStore(file);
-        StudioTaskExecution other = start(context, store, SECOND);
+        StudioTaskExecution archived = start(context, store, ARCHIVED);
+        var fixtureRun = archived.getRecord().getRun();
+        StudioTaskTimeline old = new StudioTaskTimeline();
+        observed(old, "prepare_archived_fixture", true, SECRET);
+        observed(old, "build_apk", true, SECRET);
+        finish(archived, old, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED, ARCHIVED_REPLY);
+        StudioTaskRecord previous = archived.getRecord();
+        StudioTaskRecord next = previous.forNext(SECOND, previous.getScope(), false);
+        // Keep production forNext's session/parent IDs; seed only a run for the synthetic continuation.
+        StudioTaskRecord continuing = next.copy(
+                next.getScope(), next.getTask(), next.getStatus(), next.getRestarted(), next.getSideEffect(),
+                next.getHistory(), next.getReceipts(), next.getChangeId(), next.getSessionId(), next.getUpdatedAtMillis(),
+                next.getGradleJobs(), next.getSessionTitle(), next.getPreviousChangeId(), next.getAgentProgress(),
+                next.getDelivery(), next.getMemory(), next.getHasTurnAttachments(), next.getEndNote(),
+                fixtureRun, next.getPublicWork());
+        StudioTaskExecution other = new StudioTaskExecution(store, continuing, saved -> Unit.INSTANCE);
+        other.start();
         StudioTaskTimeline search = new StudioTaskTimeline();
         observed(search, "search_project", true, SECRET);
-        finish(other, search, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED);
+        finish(other, search, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED, REPLY);
 
         StudioTaskExecution first = start(context, store, FIRST);
         StudioTaskTimeline work = new StudioTaskTimeline();
-        observed(work, "read_file", true, SECRET);
+        observed(work, "read_current_screen", true, SECRET);
         observed(work, "test_project", false,
                 new JSONObject().put("status", "failed").put("tests_run", 2).put("failures", 1)
                         .put("hidden_detail", SECRET).toString());
         work.begin(StudioTimelineReceiptKt.studioToolTimelineLabel("build_apk"), StudioTimelineState.RUNNING);
-        finish(first, work, StudioTaskStatus.CANCELLED, StudioPublicWorkState.CANCELLED);
+        finish(first, work, StudioTaskStatus.CANCELLED, StudioPublicWorkState.CANCELLED, "");
 
         // The activity requires a matching profile to open a model conversation. Both records are terminal,
         // so the intentionally unroutable fixture profile is only used for local scope equality.
@@ -84,15 +107,15 @@ final class StudioPublicWorkRecordFixture {
                 .put(new JSONObject().put("text", receipt))).toString();
         JsonObject result = (JsonObject) Json.Default.parseToJsonElement(wrapped);
         var evidence = StudioTimelineReceiptKt.studioToolTimelineOutcome(name, result);
-        if (!timeline.finish(row, evidence.getFirst(), evidence.getSecond())) throw new IllegalStateException("Missing fixture row");
+        if (!timeline.finish(row, evidence.getState(), evidence.getDetail(), evidence.getJunit())) throw new IllegalStateException("Missing fixture row");
     }
 
     private static void finish(StudioTaskExecution execution, StudioTaskTimeline timeline,
-                               StudioTaskStatus status, StudioPublicWorkState outcome) {
+                               StudioTaskStatus status, StudioPublicWorkState outcome, String reply) {
         StudioPublicWorkAttempt saved = StudioPublicWorkAttempt.Companion.capture(
                 1, timeline.getState().getValue().getRows(), outcome, false);
         if (status == StudioTaskStatus.COMPLETED) {
-            execution.complete(REPLY, execution.getRecord().getScope(), null, null, null, saved);
+            execution.complete(reply, execution.getRecord().getScope(), null, null, null, saved);
         } else {
             execution.finish(status, "测试夹具在构建返回前取消", saved);
         }

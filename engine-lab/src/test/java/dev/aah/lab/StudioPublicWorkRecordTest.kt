@@ -93,6 +93,23 @@ class StudioPublicWorkRecordTest {
         assertTrue(Json.parseToJsonElement("""{"steps":["unexpected"]}""").readPublicWork().isEmpty())
     }
 
+    @Test fun genericCallsAndTrustedJUnitCountsSurviveWithoutPayloadOrForgedCounts() {
+        val timeline = StudioTaskTimeline()
+        val generic = timeline.begin(studioToolTimelineLabel("calendar_private_tool"), StudioTimelineState.RUNNING)
+        timeline.finish(generic, StudioTimelineState.PASSED, "private tool name or output", StudioJUnitCounts(30, 0))
+        val test = timeline.begin(studioToolTimelineLabel("test_project"), StudioTimelineState.RUNNING)
+        timeline.finish(test, StudioTimelineState.FAILED, "private failure detail", StudioJUnitCounts(5, 2))
+        val saved = StudioPublicWorkAttempt.capture(1, timeline.state.value.rows)
+        assertEquals(listOf(generic, test), saved.steps.map { it.id })
+        assertEquals(listOf(StudioPublicWorkKind.GENERIC_TOOL, StudioPublicWorkKind.JUNIT), saved.steps.map { it.kind })
+        assertEquals(listOf(null, StudioJUnitCounts(5, 2)), saved.steps.map { it.junit })
+        val wire = listOf(saved).publicWorkJson()
+        assertFalse(wire.toString().contains("private"))
+        assertEquals(listOf(saved), wire.readPublicWork())
+        val invalid = wire.toString().replace("\"failures\":2", "\"failures\":6")
+        assertEquals(null, Json.parseToJsonElement(invalid).readPublicWork().single().steps.last().junit)
+    }
+
     @Test fun replacingAModelDraftDoesNotClaimCancellation() {
         val timeline = StudioTaskTimeline()
         val progress = StudioLiveModelProgress(timeline, { it }, { true })

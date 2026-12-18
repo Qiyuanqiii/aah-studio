@@ -668,6 +668,14 @@ class EngineSession @JvmOverloads constructor(
                 log(message)
                 observedResult(false, message)
             } catch (error: Exception) {
+                if (name == "verify_project_ui" && error is ProjectUiAssertionFailed) {
+                    val message = error.message.orEmpty().take(6000)
+                    log("$name · $message")
+                    val result = toolResult(false, message)
+                    // The measured assertion marker goes only to the host work record, not to the model.
+                    report(JsonObject(result + (PROJECT_UI_ASSERTION_FAILED to JsonPrimitive(true))))
+                    return result
+                }
                 if (name == "compile_test" && error is IllegalStateException) {
                     return observedResult(false, "Compilation or test failed:\n" + error.message.orEmpty().take(6000))
                 }

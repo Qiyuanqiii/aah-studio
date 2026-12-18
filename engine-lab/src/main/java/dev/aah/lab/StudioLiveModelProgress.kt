@@ -29,7 +29,7 @@ internal class StudioLiveModelProgress(
                 timeline.finishRequest(event.requestId, event.accepted)
                 timeline.finish(
                     row,
-                    if (event.accepted) StudioTimelineState.PASSED else StudioTimelineState.FAILED,
+                    if (event.accepted) StudioTimelineState.PASSED else StudioTimelineState.UNCONFIRMED,
                     if (event.accepted) "收到完整模型响应" else "本次模型响应未完成",
                 )
             }

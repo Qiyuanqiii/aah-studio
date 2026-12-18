@@ -130,7 +130,7 @@ internal fun StudioPublicWorkRecordCard(
             }
         }
     }
-    if (reviewing) ToolDialogFrame("全部工作记录", StudioSymbol.Layers, onDismiss = { reviewing = false }) {
+    if (reviewing && LocalStudioActive.current) ToolDialogFrame("全部工作记录", StudioSymbol.Layers, onDismiss = { reviewing = false }) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (attempt in attempts.asReversed()) {
@@ -158,7 +158,7 @@ private fun StudioWorkAttemptHeading(attempt: StudioPublicWorkAttempt) {
 private fun StudioPublicWorkRow(entry: StudioPublicWorkStep, attempt: Int) {
     val colors = MaterialTheme.colorScheme
     val symbol = when (entry.state) {
-        StudioPublicWorkState.WAITING, StudioPublicWorkState.UNCONFIRMED -> StudioSymbol.History
+        StudioPublicWorkState.WAITING, StudioPublicWorkState.UNCONFIRMED, StudioPublicWorkState.OBSERVED -> StudioSymbol.History
         StudioPublicWorkState.RUNNING -> StudioSymbol.Play
         StudioPublicWorkState.PASSED -> StudioSymbol.Check
         StudioPublicWorkState.FAILED, StudioPublicWorkState.BLOCKED -> StudioSymbol.Warning
@@ -174,7 +174,10 @@ private fun StudioPublicWorkRow(entry: StudioPublicWorkStep, attempt: Int) {
         horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.Top,
     ) {
         StudioMark(symbol, Modifier.padding(top = 2.dp).size(14.dp), statusColor)
-        Text(entry.kind.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Column(Modifier.weight(1f)) {
+            Text(entry.kind.title, style = MaterialTheme.typography.bodyMedium)
+            entry.junit?.let { Text(it.headline, style = MaterialTheme.typography.bodySmall) }
+        }
         Text(entry.state.title, style = MaterialTheme.typography.labelMedium, color = statusColor)
     }
 }

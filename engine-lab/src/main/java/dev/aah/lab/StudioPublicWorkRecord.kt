@@ -29,7 +29,9 @@ internal enum class StudioPublicWorkKind(val title: String, private val hostTitl
     PROJECT_SCRIPT("执行工程脚本"), SKILL("查看技能"), ATTACHMENT("读取选定附件"),
     DATABASE("读取选定数据库"), WEB("查询网页"), MCP("调用 MCP"),
     APPROVAL("工具审批"), SCOPE_CHANGE("执行要求已收窄"), MODEL_REQUEST("模型请求"),
-    DIRECT_JUNIT("运行内置 JUnit");
+    DIRECT_JUNIT("运行内置 JUnit"), GENERIC_TOOL("调用工具");
+
+    val acceptsJUnitCounts get() = this == JUNIT || this == DIRECT_JUNIT
 
     companion object {
         private val byTitle = entries.associateBy(StudioPublicWorkKind::hostTitle)
@@ -39,15 +41,26 @@ internal enum class StudioPublicWorkKind(val title: String, private val hostTitl
 
 internal enum class StudioPublicWorkState(val title: String) {
     WAITING("等待"), RUNNING("进行中"), PASSED("已完成"), FAILED("失败"),
-    CANCELLED("已取消"), BLOCKED("待处理"), UNCONFIRMED("未确认结果");
+    CANCELLED("已取消"), BLOCKED("待处理"), UNCONFIRMED("未确认结果"), OBSERVED("仅观察");
 
     val pending get() = this == WAITING || this == RUNNING
+}
+
+internal data class StudioJUnitCounts(val tests: Int, val failures: Int) {
+    val headline: String get() =
+        if (failures == 0) "JUnit · $tests 项测试通过" else "JUnit · $tests 项测试 · $failures 项失败"
+
+    fun matches(state: StudioPublicWorkState): Boolean =
+        tests > 0 && failures in 0..tests &&
+            (state == StudioPublicWorkState.PASSED && failures == 0 ||
+                state == StudioPublicWorkState.FAILED && failures > 0)
 }
 
 internal data class StudioPublicWorkStep(
     val id: Long,
     val kind: StudioPublicWorkKind,
     val state: StudioPublicWorkState,
+    val junit: StudioJUnitCounts? = null,
 )
 
 internal data class StudioPublicWorkAttempt(
@@ -71,11 +84,13 @@ internal data class StudioPublicWorkAttempt(
                     StudioTimelineState.FAILED -> StudioPublicWorkState.FAILED
                     StudioTimelineState.CANCELLED -> StudioPublicWorkState.CANCELLED
                     StudioTimelineState.UNCONFIRMED -> StudioPublicWorkState.UNCONFIRMED
+                    StudioTimelineState.OBSERVED -> StudioPublicWorkState.OBSERVED
                 }
                 // Pending is valid for a matching live attempt only. A persisted checkpoint
                 // can prove the host started the step, not that the work is still running.
                 val settled = if (state.pending && !showPending) StudioPublicWorkState.UNCONFIRMED else state
-                StudioPublicWorkStep(row.id, kind, settled)
+                val junit = row.junit?.takeIf { kind.acceptsJUnitCounts && it.matches(settled) }
+                StudioPublicWorkStep(row.id, kind, settled, junit)
             }
             return StudioPublicWorkAttempt(number, steps, outcome)
         }
@@ -142,12 +157,16 @@ internal fun StudioTaskRecord?.publicWorkForConversation(live: StudioLiveSnapsho
 internal fun List<StudioPublicWorkAttempt>.publicWorkJson() = JsonArray(takeLast(MAX_WORK_ATTEMPTS).map { attempt ->
     buildJsonObject {
         put("attempt", attempt.number)
-        attempt.outcome?.takeUnless { it.pending }?.let { put("outcome", it.name) }
+        attempt.outcome?.takeUnless { it.pending || it == StudioPublicWorkState.OBSERVED }?.let { put("outcome", it.name) }
         put("steps", JsonArray(attempt.steps.takeLast(MAX_WORK_STEPS).filterNot { it.state.pending }.map { step ->
             buildJsonObject {
                 put("id", step.id)
                 put("kind", step.kind.name)
                 put("state", step.state.name)
+                step.junit?.takeIf { step.kind.acceptsJUnitCounts && it.matches(step.state) }?.let {
+                    put("tests", it.tests)
+                    put("failures", it.failures)
+                }
             }
         }))
     }
@@ -157,13 +176,18 @@ internal fun JsonElement?.readPublicWork(): List<StudioPublicWorkAttempt> =
     (this as? JsonArray).orEmpty().takeLast(MAX_WORK_ATTEMPTS).mapNotNull { item ->
         val attempt = item as? JsonObject ?: return@mapNotNull null
         val number = attempt.number("attempt")?.intOrNull?.takeIf { it > 0 } ?: return@mapNotNull null
-        val outcome = attempt.workEnum<StudioPublicWorkState>("outcome")?.takeUnless { it.pending }
+        val outcome = attempt.workEnum<StudioPublicWorkState>("outcome")?.takeUnless { it.pending || it == StudioPublicWorkState.OBSERVED }
         val steps = (attempt["steps"] as? JsonArray).orEmpty().takeLast(MAX_WORK_STEPS).mapNotNull step@{ raw ->
             val step = raw as? JsonObject ?: return@step null
             val id = step.number("id")?.longOrNull?.takeIf { it > 0 } ?: return@step null
             val kind = step.workEnum<StudioPublicWorkKind>("kind") ?: return@step null
             val state = step.workEnum<StudioPublicWorkState>("state")?.takeUnless { it.pending } ?: return@step null
-            StudioPublicWorkStep(id, kind, state)
+            if (state == StudioPublicWorkState.OBSERVED && kind != StudioPublicWorkKind.VERIFY_UI) return@step null
+            val tests = step.number("tests")?.intOrNull
+            val failures = step.number("failures")?.intOrNull
+            val junit = if (kind.acceptsJUnitCounts && tests != null && failures != null)
+                StudioJUnitCounts(tests, failures).takeIf { it.matches(state) } else null
+            StudioPublicWorkStep(id, kind, state, junit)
         }.distinctBy(StudioPublicWorkStep::id)
         StudioPublicWorkAttempt(number, steps, outcome).takeIf { it.steps.isNotEmpty() || outcome != null }
     }.distinctBy(StudioPublicWorkAttempt::number).sortedBy(StudioPublicWorkAttempt::number)

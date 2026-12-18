@@ -5,13 +5,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal enum class StudioTimelineState { WAITING, RUNNING, PASSED, FAILED, CANCELLED, UNCONFIRMED }
+internal enum class StudioTimelineState { WAITING, RUNNING, PASSED, FAILED, CANCELLED, UNCONFIRMED, OBSERVED }
 
 internal data class StudioTimelineEntry(
     val id: Long,
     val label: String,
     val state: StudioTimelineState,
     val detail: String? = null,
+    val junit: StudioJUnitCounts? = null,
 )
 
 internal data class StudioLiveSnapshot(
@@ -88,12 +89,14 @@ internal class StudioTaskTimeline {
         if (row.state != StudioTimelineState.WAITING) null else row.copy(state = StudioTimelineState.RUNNING)
     }
 
+    @JvmOverloads
     @Synchronized
-    fun finish(id: Long, state: StudioTimelineState, detail: String? = null): Boolean {
+    fun finish(id: Long, state: StudioTimelineState, detail: String? = null, junit: StudioJUnitCounts? = null): Boolean {
         if (!state.terminal) return false
         return updateRow(id) { row -> row.copy(
             state = state,
             detail = detail?.oneLine(MAX_DETAIL_CHARS)?.takeUnless(String::isBlank),
+            junit = junit,
         ) }
     }
 
@@ -141,7 +144,7 @@ internal class StudioTaskTimeline {
 
 private val StudioTimelineState.terminal: Boolean
     get() = this == StudioTimelineState.PASSED || this == StudioTimelineState.FAILED ||
-        this == StudioTimelineState.CANCELLED || this == StudioTimelineState.UNCONFIRMED
+        this == StudioTimelineState.CANCELLED || this == StudioTimelineState.UNCONFIRMED || this == StudioTimelineState.OBSERVED
 
 private fun String.boundedText(limit: Int): String {
     val end = minOf(length, limit)
