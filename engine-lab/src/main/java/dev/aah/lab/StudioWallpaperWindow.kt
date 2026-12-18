@@ -1,0 +1,160 @@
+package dev.aah.lab
+
+import android.app.Activity
+import android.app.KeyguardManager
+import android.app.WallpaperManager
+import android.graphics.PixelFormat
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
+import android.view.Display
+import android.view.Window
+import android.view.WindowManager.LayoutParams
+import androidx.annotation.RequiresApi
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
+/** Return a bounded window scrim, or null for the original opaque application backdrop. */
+internal fun studioWallpaperTint(
+    apiLevel: Int,
+    mode: StudioThemeMode,
+    highContrast: Boolean,
+    privateSurface: Boolean,
+    appearance: StudioMistAppearance,
+): Int? {
+    if (apiLevel < 34 || mode != StudioThemeMode.MIST || highContrast || privateSurface ||
+        !appearance.useSystemWallpaper || appearance.opacity == 100) return null
+    // Even pure white wallpaper must not lift the backdrop past the contrast
+    // budget of the glass controls. 0% still applies the 93% gray cover in this mode.
+    val alpha = 238 + (16 * appearance.opacity + 49) / 99
+    return (alpha shl 24) or 0x303438
+}
+
+/**
+ * Owns only the main Activity's wallpaper request and decor background. Keep the Activity's
+ * original opaque theme/task occlusion; never convert the Activity to a translucent one.
+ * A dim, potentially translucent drawable is installed only after disabling wallpaper touch.
+ */
+internal class StudioWallpaperWindow(private val activity: Activity) {
+    private data class Original(val opaqueBackground: ColorDrawable, val touchesEnabled: Boolean)
+
+    private var original: Original? = null
+    private var offeredTint: Int? = null
+    private var activeTint: Int? = null
+    private var resumed = false
+    private var topResumed = false
+    private var focused = false
+    private var failed = false
+
+    var showing by mutableStateOf(false)
+        private set
+
+    fun offer(tint: Int?) {
+        // Status, focus, and resize callbacks separately recheck window eligibility.
+        // Do not query the system again on every unrelated Compose recomposition.
+        if (offeredTint == tint) return
+        offeredTint = tint
+        refresh()
+    }
+
+    fun setResumed(value: Boolean) {
+        resumed = value
+        refresh()
+    }
+
+    fun setTopResumed(value: Boolean) {
+        topResumed = value
+        refresh()
+    }
+
+    fun setFocused(value: Boolean) {
+        focused = value
+        refresh()
+    }
+
+    fun refresh() {
+        if (Build.VERSION.SDK_INT < 34) return
+        val window = activity.window
+        try {
+            val tint = offeredTint?.takeIf { !failed && confirmedMainWindow(window) }
+            if (tint == null) {
+                restore(window)
+            } else if (tint != activeTint) {
+                if (original == null && !request(window)) return
+                window.setBackgroundDrawable(ColorDrawable(tint))
+                val attributes = window.attributes
+                if (!PixelFormat.formatHasAlpha(attributes.format) ||
+                    attributes.flags and LayoutParams.FLAG_SHOW_WALLPAPER == 0 ||
+                    attributes.areWallpaperTouchEventsEnabled()) {
+                    failed = true
+                    restore(window)
+                    return
+                }
+                activeTint = tint
+                showing = true
+            }
+        } catch (_: RuntimeException) {
+            // Unsupported host/window behavior disables wallpaper for this Activity.
+            failed = true
+            showing = false
+            runCatching { restore(window) }
+        }
+    }
+
+    @RequiresApi(34)
+    private fun confirmedMainWindow(window: Window): Boolean {
+        if (!resumed || !topResumed || !focused || activity.isFinishing || activity.isDestroyed ||
+            !activity.isTaskRoot || activity.isInMultiWindowMode || activity.isInPictureInPictureMode ||
+            activity.display?.displayId != Display.DEFAULT_DISPLAY || window.isFloating ||
+            activity.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked != false) return false
+        val decor = window.peekDecorView() ?: return false
+        if (!decor.isAttachedToWindow || !decor.hasWindowFocus()) return false
+        val attributes = window.attributes
+        if (attributes.type != LayoutParams.TYPE_BASE_APPLICATION || attributes.alpha != 1f ||
+            attributes.flags and LayoutParams.FLAG_SECURE != 0) return false
+        val manager = activity.windowManager
+        return manager.currentWindowMetrics.bounds == manager.maximumWindowMetrics.bounds
+    }
+
+    @RequiresApi(34)
+    private fun request(window: Window): Boolean {
+        val attributes = window.attributes
+        // Leave any independently configured wallpaper request alone.
+        if (attributes.flags and LayoutParams.FLAG_SHOW_WALLPAPER != 0) return false
+        // Read only the platform support bit. Never request a wallpaper drawable,
+        // bitmap, file, or a capture of what lies behind the application.
+        if (activity.getSystemService(WallpaperManager::class.java)?.isWallpaperSupported != true) return false
+        val theme = activity.obtainStyledAttributes(intArrayOf(android.R.attr.windowBackground))
+        val fallback = try { theme.getDrawable(0) as? ColorDrawable } finally { theme.recycle() }
+        if (fallback == null || (fallback.color ushr 24) != 255) return false
+        original = Original(fallback, attributes.areWallpaperTouchEventsEnabled())
+        window.attributes = LayoutParams().apply {
+            copyFrom(attributes)
+            setWallpaperTouchEventsEnabled(false)
+            flags = flags or LayoutParams.FLAG_SHOW_WALLPAPER
+        }
+        if (window.attributes.areWallpaperTouchEventsEnabled() ||
+            window.attributes.flags and LayoutParams.FLAG_SHOW_WALLPAPER == 0) {
+            failed = true
+            restore(window)
+            return false
+        }
+        return true
+    }
+
+    @RequiresApi(34)
+    private fun restore(window: Window) {
+        val saved = original ?: return
+        // Cover with opaque app material before removing the wallpaper. Attribute
+        // copy starts from current values so this never reverts system bar or IME changes.
+        window.setBackgroundDrawable(saved.opaqueBackground)
+        showing = false
+        activeTint = null
+        window.attributes = LayoutParams().apply {
+            copyFrom(window.attributes)
+            flags = flags and LayoutParams.FLAG_SHOW_WALLPAPER.inv()
+            setWallpaperTouchEventsEnabled(saved.touchesEnabled)
+        }
+        original = null
+    }
+}

@@ -92,12 +92,15 @@ internal fun StudioDestinations(
     page: StudioPage,
     showNavigation: Boolean,
     onPage: (StudioPage) -> Unit,
+    useWallpaper: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    Surface(modifier = Modifier.studioWindowBackground(), color = Color.Transparent,
+    // Only this real window uses the system-composited layer, never the settings thumbnail.
+    val backdrop = if (useWallpaper) Modifier else Modifier.studioWindowBackground()
+    Surface(modifier = backdrop, color = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground) {
         Column(Modifier.fillMaxSize().safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.fillMaxWidth().weight(1f)) { content() }

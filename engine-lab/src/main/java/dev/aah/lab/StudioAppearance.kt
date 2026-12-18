@@ -1,5 +1,6 @@
 package dev.aah.lab
 
+import android.os.Build
 import android.view.Window
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -7,10 +8,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -146,11 +149,12 @@ private fun StudioMistControls(appearance: StudioMistAppearance, highContrast: B
                     onCommit = { if (draft != appearance) save(draft) })
                 TextButton(
                     onClick = {
-                        val defaults = StudioMistAppearance()
+                        val defaults = StudioMistAppearance(useSystemWallpaper = appearance.useSystemWallpaper)
                         draft = defaults
                         save(defaults)
                     },
-                    enabled = !highContrast && draft != StudioMistAppearance(),
+                    enabled = !highContrast && (draft.opacity != StudioMistAppearance.DEFAULT_OPACITY ||
+                        draft.depth != StudioMistAppearance.DEFAULT_DEPTH),
                 ) { Text(if (chinese) "恢复雾透默认值" else "Reset glass settings") }
             }
         }
@@ -167,7 +171,40 @@ private fun StudioMistControls(appearance: StudioMistAppearance, highContrast: B
                 }
             }
         }
+        StudioWallpaperToggle(
+            checked = appearance.useSystemWallpaper,
+            highContrast = highContrast, chinese = chinese,
+        ) { save(appearance.copy(useSystemWallpaper = it)) }
     }
+}
+
+@Composable
+private fun StudioWallpaperToggle(
+    checked: Boolean,
+    highContrast: Boolean,
+    chinese: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    val supported = Build.VERSION.SDK_INT >= 34
+    val enabled = supported && !highContrast
+    val label = if (chinese) "使用系统壁纸" else "Use system wallpaper"
+    val hint = when {
+        !supported -> if (chinese) "需要 Android 14 或更新版本。" else "Requires Android 14 or later."
+        highContrast -> if (chinese) "系统高对比度开启时不会使用壁纸。" else "Unavailable while system high contrast is on."
+        chinese -> "仅在支持的前台全屏工作台显示，并保留深色衬底。应用不读取壁纸，也不向壁纸转发触摸。"
+        else -> "Shows with a dark tint in the supported full-screen workspace. Studio does not read the wallpaper or forward touches to it."
+    }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .semantics { text = AnnotatedString(label) }
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(label, Modifier.weight(1f).clearAndSetSemantics {}, style = MaterialTheme.typography.labelLarge)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+    }
+    Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 /** Preview while dragging; commit once when the pointer, keyboard, or accessibility adjustment ends. */

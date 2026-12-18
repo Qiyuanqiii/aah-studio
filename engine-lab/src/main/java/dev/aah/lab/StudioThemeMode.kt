@@ -31,6 +31,7 @@ internal enum class StudioThemeMode(val wire: String, val label: String) {
 internal data class StudioMistAppearance(
     val opacity: Int = DEFAULT_OPACITY,
     val depth: Int = DEFAULT_DEPTH,
+    val useSystemWallpaper: Boolean = false,
 ) {
     init {
         require(opacity in 0..100 && depth in 0..100)
@@ -40,9 +41,10 @@ internal data class StudioMistAppearance(
         const val DEFAULT_OPACITY = 20
         const val DEFAULT_DEPTH = 11
 
-        fun fromPreferences(opacity: Any?, depth: Any?) = StudioMistAppearance(
+        fun fromPreferences(opacity: Any?, depth: Any?, wallpaper: Any? = null) = StudioMistAppearance(
             (opacity as? Int)?.coerceIn(0, 100) ?: DEFAULT_OPACITY,
             (depth as? Int)?.coerceIn(0, 100) ?: DEFAULT_DEPTH,
+            wallpaper as? Boolean ?: false,
         )
     }
 }
@@ -50,6 +52,7 @@ internal data class StudioMistAppearance(
 private const val ModeKey = "mode"
 private const val MistOpacityKey = "mist-glass-opacity"
 private const val MistDepthKey = "mist-depth"
+private const val MistWallpaperKey = "mist-system-wallpaper"
 private fun Context.themePreferences() = getSharedPreferences("studio-theme", Context.MODE_PRIVATE)
 
 internal fun readStudioTheme(context: Context): StudioThemeMode =
@@ -76,13 +79,14 @@ internal fun rememberStudioThemeMode(context: Context): StudioThemeMode {
 
 private fun SharedPreferences.mistAppearance(): StudioMistAppearance {
     val values = all
-    return StudioMistAppearance.fromPreferences(values[MistOpacityKey], values[MistDepthKey])
+    return StudioMistAppearance.fromPreferences(values[MistOpacityKey], values[MistDepthKey], values[MistWallpaperKey])
 }
 
 internal fun saveStudioMistAppearance(context: Context, appearance: StudioMistAppearance) {
     context.themePreferences().edit()
         .putInt(MistOpacityKey, appearance.opacity)
         .putInt(MistDepthKey, appearance.depth)
+        .putBoolean(MistWallpaperKey, appearance.useSystemWallpaper)
         .apply()
 }
 
@@ -92,7 +96,9 @@ internal fun rememberStudioMistAppearance(context: Context): StudioMistAppearanc
     var appearance by remember(preferences) { mutableStateOf(preferences.mistAppearance()) }
     DisposableEffect(preferences) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == MistOpacityKey || key == MistDepthKey || key == null) appearance = preferences.mistAppearance()
+            if (key == MistOpacityKey || key == MistDepthKey || key == MistWallpaperKey || key == null) {
+                appearance = preferences.mistAppearance()
+            }
         }
         preferences.registerOnSharedPreferenceChangeListener(listener)
         appearance = preferences.mistAppearance()

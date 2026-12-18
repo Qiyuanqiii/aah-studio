@@ -1,6 +1,8 @@
 package dev.aah.lab
 
 import android.Manifest
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.net.Uri
 import android.util.Log
@@ -41,6 +43,7 @@ open class CodingActivity : ComponentActivity() {
         const val PENDING_GRADLE_BUILD = "pending-gradle-build"
     }
     private val saf by viewModels<StudioSafModel>()
+    private val wallpaperWindow by lazy { StudioWallpaperWindow(this) }
     private val queue by lazy { StudioQueue.get(this) }
     private var center by mutableStateOf<String?>(null)
     private val notifyPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -130,7 +133,7 @@ open class CodingActivity : ComponentActivity() {
         } catch (e: Exception) { notice = "无法读取任务恢复记录" }
         val hasInterruptedTask = savedTask?.status == StudioTaskStatus.RUNNING
         setContent {
-            StudioTheme {
+            StudioTheme(wallpaperShowing = wallpaperWindow.showing) {
                 StudioSystemBars(window)
                 val wide = LocalConfiguration.current.screenWidthDp >= 600
                 var deskTab by rememberSaveable { mutableStateOf(DeskTab.SESSION) }
@@ -380,6 +383,7 @@ open class CodingActivity : ComponentActivity() {
                         mode == TaskMode.NEW_PROJECT && project.workspaceUri == null -> chooseWorkspace.launch(null)
                         settings == null -> {
                             submitAfterSettings = true
+                            wallpaperWindow.offer(null)
                             editSettings = true
                         }
                         else -> if (enqueue(instruction, mode, RunKind.MODEL, attachments, displayedRecord)) {
@@ -534,7 +538,11 @@ open class CodingActivity : ComponentActivity() {
                         notice = "未找到系统保存位置"
                     }
                 }
-                fun openSettings() { submitAfterSettings = false; editSettings = true }
+                fun openSettings() {
+                    wallpaperWindow.offer(null)
+                    submitAfterSettings = false
+                    editSettings = true
+                }
                 fun closeSettings() {
                     showExtensionSettings = false
                     editSettings = false
@@ -727,7 +735,18 @@ open class CodingActivity : ComponentActivity() {
                             })
                     }
                 }
-                StudioDestinations(panel?.first ?: page, showNavigation = !wide, onPage = ::navigate) {
+                val privateSurface = editSettings || showExtensionSettings || pendingApproval != null || agentPrompt != null ||
+                    selectingDirectory || exportingApk != null || editFiles || editScript || previewDatabase ||
+                    showTestsOnly || showArtifactActions || showShizukuFiles || showGradleJobs || showDelivery
+                val visual = LocalStudioVisuals.current
+                val wallpaperTint = studioWallpaperTint(
+                    Build.VERSION.SDK_INT, visual.mode, visual.highContrast, privateSurface, LocalStudioMistAppearance.current,
+                )
+                SideEffect { wallpaperWindow.offer(wallpaperTint) }
+                StudioDestinations(
+                    panel?.first ?: page, showNavigation = !wide, onPage = ::navigate,
+                    useWallpaper = wallpaperTint != null && wallpaperWindow.showing,
+                ) {
                     if (wide) {
                         StudioDeskFrame(
                             projectName = project.name.takeIf { project.uri != null }, taskTitle = title,
@@ -1014,9 +1033,35 @@ open class CodingActivity : ComponentActivity() {
         intent.getStringExtra(OPEN_STUDIO_TASK)?.let { center = it }
     }
 
+    override fun onResume() {
+        super.onResume()
+        wallpaperWindow.setResumed(true)
+    }
+
     override fun onPause() {
+        wallpaperWindow.setResumed(false)
         interactions.detach()
         super.onPause()
+    }
+
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        wallpaperWindow.setTopResumed(isTopResumedActivity)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        wallpaperWindow.setFocused(hasFocus)
+        super.onWindowFocusChanged(hasFocus)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        wallpaperWindow.refresh()
+    }
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        wallpaperWindow.refresh()
     }
 
     private fun enqueue(
@@ -1134,6 +1179,7 @@ open class CodingActivity : ComponentActivity() {
             }
         }
         lifecycle.addObserver(observer)
+        wallpaperWindow.offer(null)
         pendingApproval = request
         try {
             val answer = withTimeoutOrNull(90_000L) { request.answer.await() }
