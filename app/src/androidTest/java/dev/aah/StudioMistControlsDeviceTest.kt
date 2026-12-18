@@ -1,6 +1,9 @@
 package dev.aah
 
 import android.content.Context
+import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -9,6 +12,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** Uses the real settings and slider semantics; confined to an opt-in isolated emulator. */
 @RunWith(AndroidJUnit4::class)
@@ -22,9 +27,35 @@ class StudioMistControlsDeviceTest : StudioUiFixture() {
     private fun openThemes() {
         if (current().any { it.matches("打开导航") }) click("打开导航")
         click("设置")
-        scrollTo("主题")
-        click("主题")
+        clickSettingsControl("主题", "Appearance", allowScroll = true)
         find("原生") { it.radioControl() != null }
+    }
+
+    // Match the existing theme entry and grouped-settings entry without
+    // a compile-time dependency on the other candidate's resources.
+    private fun clickSettingsControl(vararg labels: String, allowScroll: Boolean = false) {
+        fun clickIfVisible(): Boolean {
+            val control = current().lastOrNull { node ->
+                labels.any { node.matches(it) } && node.control()?.let { it.isClickable && it.isEnabled } == true
+            }?.control() ?: return false
+            assertTrue(control.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            ui.waitForIdle(300, 5_000)
+            return true
+        }
+        ui.waitForIdle(300, 5_000)
+        if (clickIfVisible()) return
+        if (allowScroll) {
+            for (direction in listOf(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN,
+                AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP)) {
+                for (page in 0 until 8) {
+                    val scroller = current().firstOrNull { it.isScrollable && direction in it.actionList } ?: break
+                    if (!scroller.performAction(direction.id)) break
+                    ui.waitForIdle(300, 5_000)
+                    if (clickIfVisible()) return
+                }
+            }
+        }
+        error("Missing clickable settings control: ${labels.joinToString()}")
     }
 
     private fun slider(label: String): AccessibilityNodeInfo {
@@ -42,7 +73,7 @@ class StudioMistControlsDeviceTest : StudioUiFixture() {
         find(label) { it.rangeInfo?.current == to.toFloat() }
     }
 
-    @Test fun controlsAreIndependentPersistedAndResettable() {
+    private fun withThemePreferences(test: (SharedPreferences) -> Unit) {
         assumeTrue(args.getString("studioUi") == "true")
         val preferences = app.getSharedPreferences("studio-theme", Context.MODE_PRIVATE)
         val keys = listOf("mode", "mist-glass-opacity", "mist-depth")
@@ -51,42 +82,7 @@ class StudioMistControlsDeviceTest : StudioUiFixture() {
             "Theme fixture contains unexpected preference types; refusing to overwrite them"
         }
         try {
-            assertTrue(preferences.edit().putString("mode", "native")
-                .remove("mist-glass-opacity").remove("mist-depth").commit())
-            withStudio {
-                openThemes()
-                assertTrue(current().none { it.matches(opacity) || it.matches(depth) })
-                selectRadio("雾透")
-                value(opacity, 20)
-                value(depth, 11)
-                adjust(opacity, 0)
-                value(depth, 11)
-                assertEquals(0, preferences.getInt("mist-glass-opacity", -1))
-                adjust(depth, 80)
-                value(opacity, 0)
-                assertEquals(80, preferences.getInt("mist-depth", -1))
-                capture("mist-controls-clear")
-                selectRadio("深色")
-                assertTrue(current().none { it.matches(opacity) || it.matches(depth) })
-                selectRadio("雾透")
-                value(opacity, 0)
-                value(depth, 80)
-                adjust(opacity, 100)
-                value(depth, 80)
-                capture("mist-controls-opaque")
-            }
-            withStudio {
-                openThemes()
-                assertTrue(radio("雾透").chosen())
-                value(opacity, 100)
-                value(depth, 80)
-                scrollTo(reset)
-                click(reset)
-                value(opacity, 20)
-                value(depth, 11)
-                assertEquals(20, preferences.getInt("mist-glass-opacity", -1))
-                assertEquals(11, preferences.getInt("mist-depth", -1))
-            }
+            test(preferences)
         } finally {
             val edit = preferences.edit()
             for (key in keys) {
@@ -97,6 +93,99 @@ class StudioMistControlsDeviceTest : StudioUiFixture() {
                 }
             }
             assertTrue(edit.commit())
+        }
+    }
+
+    @Test fun controlsAreIndependentPersistedAndResettable() = withThemePreferences { preferences ->
+        assertTrue(preferences.edit().putString("mode", "native")
+            .remove("mist-glass-opacity").remove("mist-depth").commit())
+        withStudio {
+            openThemes()
+            assertTrue(current().none { it.matches(opacity) || it.matches(depth) })
+            selectRadio("雾透")
+            value(opacity, 20)
+            value(depth, 11)
+            adjust(opacity, 0)
+            value(depth, 11)
+            assertEquals(0, preferences.getInt("mist-glass-opacity", -1))
+            adjust(depth, 80)
+            value(opacity, 0)
+            assertEquals(80, preferences.getInt("mist-depth", -1))
+            capture("mist-controls-clear")
+            selectRadio("深色")
+            assertTrue(current().none { it.matches(opacity) || it.matches(depth) })
+            selectRadio("雾透")
+            value(opacity, 0)
+            value(depth, 80)
+            adjust(opacity, 100)
+            value(depth, 80)
+            capture("mist-controls-opaque")
+        }
+        withStudio {
+            openThemes()
+            assertTrue(radio("雾透").chosen())
+            value(opacity, 100)
+            value(depth, 80)
+            scrollTo(reset)
+            click(reset)
+            value(opacity, 20)
+            value(depth, 11)
+            assertEquals(20, preferences.getInt("mist-glass-opacity", -1))
+            assertEquals(11, preferences.getInt("mist-depth", -1))
+            clickSettingsControl("关闭", "关闭设置", "Close settings", "Close")
+            find("任务指令")
+        }
+    }
+
+    private fun windowBackgroundPixels(): List<Int> {
+        ui.waitForIdle(500, 5_000)
+        val image = requireNotNull(ui.takeScreenshot())
+        val readable = if (image.config == Bitmap.Config.HARDWARE) {
+            try {
+                requireNotNull(image.copy(Bitmap.Config.ARGB_8888, false))
+            } finally { image.recycle() }
+        } else image
+        return try {
+            // The right gutter sits outside the workspace and destination text/card bounds.
+            // Identical physical positions must show the same continuous window material.
+            val x = readable.width - (7 * app.resources.displayMetrics.density).roundToInt()
+            listOf(.22, .32, .42, .52, .62, .72, .77).map { y ->
+                readable.getPixel(x, (readable.height * y).roundToInt())
+            }
+        } finally { readable.recycle() }
+    }
+
+    private fun difference(a: Int, b: Int) = maxOf(
+        abs(Color.red(a) - Color.red(b)),
+        abs(Color.green(a) - Color.green(b)),
+        abs(Color.blue(a) - Color.blue(b)),
+    )
+
+    @Test fun destinationsShareTheRealWindowBackdrop() = withThemePreferences { preferences ->
+        assertTrue(preferences.edit().putString("mode", "glass").putInt("mist-glass-opacity", 0).commit())
+        withStudio {
+            fun navigate(label: String) {
+                if (current().any { it.matches("打开导航") }) click("打开导航")
+                click(label)
+                find(label) { it.isHeading }
+            }
+            val clear = windowBackgroundPixels()
+            assertTrue("Window should display the local gradient at 0% opacity",
+                clear.any { difference(it, clear.first()) > 3 })
+            capture("mist-workspace-clear")
+            for (page in listOf("任务", "作品")) {
+                navigate(page)
+                val changes = clear.zip(windowBackgroundPixels(), ::difference)
+                assertTrue("$page must share window pixels with the conversation: $changes", changes.all { it <= 2 })
+                capture(if (page == "任务") "mist-tasks-continuity" else "mist-library-continuity")
+                back()
+                find("任务指令")
+            }
+            instrumentation.runOnMainSync { assertTrue(preferences.edit().putInt("mist-glass-opacity", 100).commit()) }
+            val opaque = windowBackgroundPixels()
+            assertTrue("100% opacity must paint a single solid window layer",
+                opaque.all { difference(it, 0xFF303438.toInt()) <= 2 })
+            capture("mist-workspace-opaque")
         }
     }
 }
