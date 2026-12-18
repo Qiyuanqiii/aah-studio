@@ -4,6 +4,8 @@ import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.aah.lab.ModelVault
+import dev.aah.lab.R
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -79,12 +81,42 @@ class StudioInteractionPolishDeviceTest : StudioUiFixture() {
         find(send) { it.control()?.isEnabled == false }
     }
 
+    @Test fun firstSendOpensModelDirectlyAndInvalidSettingsKeepTheDraft() = withStudio {
+        assumeTrue(args.getString("studioUiEmpty") == "true")
+        val vault = ModelVault(app)
+        assertTrue("The test requires a fresh install without provider credentials", vault.load() == null)
+        val draft = "Synthetic settings smoke test; do not send."
+        fun edit(label: String, text: String) {
+            val field = requireNotNull(find(label) { it.control()?.isEditable == true }.control())
+            assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            }))
+        }
+        edit("任务指令", draft)
+        click("连接模型后发送")
+        find(app.getString(R.string.studio_settings_model))
+        edit("Base URL", "not-an-https-endpoint")
+        edit("API Key", "test-only-key")
+        val saveAndSend = app.getString(R.string.studio_settings_save_send)
+        scrollTo(saveAndSend)
+        click(saveAndSend)
+        find(app.getString(R.string.studio_settings_invalid_endpoint))
+        assertTrue(vault.load() == null)
+        click(app.getString(R.string.studio_settings_close))
+        find(draft)
+        click("连接模型后发送")
+        find("Base URL")
+        scrollTo(saveAndSend)
+        click(app.getString(R.string.studio_settings_close))
+        find(draft)
+    }
+
     @Test fun backgroundTaskDisablesApprovalChangesUntilIdle() = withStudio(phone = true) {
         val directory = Files.createTempDirectory(app.cacheDir.toPath(), "studio-polish-").toFile()
         try {
             click("设置")
-            scrollTo(app.getString(dev.aah.lab.R.string.studio_settings_approvals))
-            click(app.getString(dev.aah.lab.R.string.studio_settings_approvals))
+            scrollTo(app.getString(R.string.studio_settings_approvals))
+            click(app.getString(R.string.studio_settings_approvals))
             find("请求审批") { it.control()?.isEnabled == true }
             StudioPromptFixture.background(app, directory.resolve("turn.json"), "Local fixture").use {
                 find("请求审批") { it.control()?.isEnabled == false }
@@ -92,7 +124,7 @@ class StudioInteractionPolishDeviceTest : StudioUiFixture() {
             }
             find("请求审批") { it.control()?.isEnabled == true }
             back()
-            click(app.getString(dev.aah.lab.R.string.studio_settings_close))
+            click(app.getString(R.string.studio_settings_close))
             find("任务指令")
         } finally {
             directory.deleteRecursively()

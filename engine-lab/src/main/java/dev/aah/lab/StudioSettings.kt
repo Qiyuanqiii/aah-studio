@@ -23,6 +23,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @Composable
 internal fun StudioSettings(
@@ -171,6 +172,8 @@ internal fun StudioSettings(
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
                                     )
                                     val invalidTokens = stringResource(R.string.studio_settings_invalid_tokens)
+                                    val invalidEndpoint = stringResource(R.string.studio_settings_invalid_endpoint)
+                                    val invalidModelKey = stringResource(R.string.studio_settings_invalid_model_key)
                                     val saveError = stringResource(R.string.studio_settings_save_error)
                                     if (error.isNotBlank()) ToolNotice(error, error = true)
                                     if (editable) StudioButton(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = fieldShape, onClick = {
@@ -180,13 +183,33 @@ internal fun StudioSettings(
                                             keyFocus.requestFocus()
                                             return@StudioButton
                                         }
+                                        val endpoint = address.toHttpUrlOrNull()
+                                        if (endpoint == null || !endpoint.isHttps || endpoint.username.isNotEmpty() ||
+                                            endpoint.password.isNotEmpty() || endpoint.query != null || endpoint.fragment != null
+                                        ) {
+                                            error = invalidEndpoint
+                                            return@StudioButton
+                                        }
+                                        val modelName = model.trim()
+                                        if (modelName.isEmpty() || modelName.any(Char::isISOControl) ||
+                                            secret.any { it.code !in 33..126 }
+                                        ) {
+                                            error = invalidModelKey
+                                            return@StudioButton
+                                        }
+                                        val requestedLimit = outputTokens.trim()
+                                        val tokens = requestedLimit.toIntOrNull()?.takeIf { it > 0 }
+                                        if (requestedLimit.isNotEmpty() && tokens == null) {
+                                            error = invalidTokens
+                                            return@StudioButton
+                                        }
                                         try {
-                                            val tokens = outputTokens.trim().takeIf(String::isNotEmpty)?.let {
-                                                requireNotNull(it.toIntOrNull()?.takeIf { count -> count > 0 }) { invalidTokens }
-                                            }
-                                            save(ProviderSettings(address, model.trim(), secret, reasoningEffort, tokens))
+                                            save(ProviderSettings(address, modelName, secret, reasoningEffort, tokens))
                                             key = ""
-                                        } catch (e: Exception) { error = e.message ?: saveError }
+                                        } catch (_: Exception) {
+                                            // Do not expose exception details from the connection or credential store in the form.
+                                            error = saveError
+                                        }
                                     }) { Text(when {
                                         submitAfterSettings -> stringResource(R.string.studio_settings_save_send)
                                         current?.chatGpt != null -> stringResource(R.string.studio_settings_switch_key)

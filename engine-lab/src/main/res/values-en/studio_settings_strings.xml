@@ -27,7 +27,7 @@
     <string name="studio_settings_license_description">Read the OPPO Sans 4.0 license</string>
     <string name="studio_settings_license_open">Read font license</string>
     <string name="studio_settings_choose_section">Choose a section on the left</string>
-    <string name="studio_settings_close">Close</string>
+    <string name="studio_settings_close">Close settings</string>
     <string name="studio_settings_back">Back</string>
     <string name="studio_settings_model_name">Model</string>
     <string name="studio_settings_model_locked">You can change the model after the task ends.</string>
@@ -47,4 +47,6 @@
     <string name="studio_settings_save_send">Save and send</string>
     <string name="studio_settings_switch_key">Switch to API key</string>
     <string name="studio_settings_save_model">Save model</string>
+    <string name="studio_settings_invalid_endpoint">The base URL must use HTTPS and cannot contain credentials, a query, or a fragment.</string>
+    <string name="studio_settings_invalid_model_key">Check the model name and API key.</string>
 </resources>

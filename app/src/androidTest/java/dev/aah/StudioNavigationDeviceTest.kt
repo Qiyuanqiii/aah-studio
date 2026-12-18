@@ -189,6 +189,7 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
             selectSettingsPage(R.string.studio_settings_model)
             scrollTo(app.getString(R.string.studio_settings_save_model))
             click(app.getString(R.string.studio_settings_close))
+            find("任务指令")
         } finally {
             directory.deleteRecursively()
         }

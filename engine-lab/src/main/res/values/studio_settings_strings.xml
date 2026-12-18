@@ -27,7 +27,7 @@
     <string name="studio_settings_license_description">查看 OPPO Sans 4.0 的许可条款</string>
     <string name="studio_settings_license_open">查看字体许可</string>
     <string name="studio_settings_choose_section">从左侧选择一项设置</string>
-    <string name="studio_settings_close">关闭</string>
+    <string name="studio_settings_close">关闭设置</string>
     <string name="studio_settings_back">返回</string>
     <string name="studio_settings_model_name">模型</string>
     <string name="studio_settings_model_locked">任务结束后可更改模型。</string>
@@ -47,4 +47,6 @@
     <string name="studio_settings_save_send">保存并发送</string>
     <string name="studio_settings_switch_key">切换到 API Key</string>
     <string name="studio_settings_save_model">保存模型</string>
+    <string name="studio_settings_invalid_endpoint">Base URL 必须为 HTTPS 服务地址，且不能包含用户名、密码、查询参数或片段。</string>
+    <string name="studio_settings_invalid_model_key">请检查模型名和 API Key。</string>
 </resources>
