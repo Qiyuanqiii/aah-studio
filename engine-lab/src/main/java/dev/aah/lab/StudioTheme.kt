@@ -13,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -107,16 +108,31 @@ internal val LocalStudioThemeSelect = staticCompositionLocalOf<(StudioThemeMode)
     error("Theme selection requires StudioTheme")
 }
 
+internal val LocalStudioMistAppearance = compositionLocalOf { StudioMistAppearance() }
+internal val LocalStudioMistSave = staticCompositionLocalOf<(StudioMistAppearance) -> Unit> {
+    error("Glass controls require StudioTheme")
+}
+
 @Composable
 internal fun StudioTheme(content: @Composable () -> Unit) {
     val context = LocalContext.current.applicationContext
     val mode = rememberStudioThemeMode(context)
     val systemDark = isSystemInDarkTheme()
     val highContrast = studioHighContrast(context)
-    val visual = remember(mode, systemDark, highContrast) { studioVisuals(mode, systemDark, highContrast) }
+    val mist = rememberStudioMistAppearance(context)
+    val appliedMist = mist.takeIf { mode == StudioThemeMode.MIST && !highContrast } ?: StudioMistAppearance()
+    val visual = remember(mode, systemDark, highContrast, appliedMist) {
+        studioVisuals(mode, systemDark, highContrast, appliedMist)
+    }
     val select = remember(context) { { chosen: StudioThemeMode -> saveStudioTheme(context, chosen) } }
+    val saveMist = remember(context) { { chosen: StudioMistAppearance -> saveStudioMistAppearance(context, chosen) } }
     val sketch = mode == StudioThemeMode.SKETCHBOOK && !highContrast
-    CompositionLocalProvider(LocalStudioVisuals provides visual, LocalStudioThemeSelect provides select) {
+    CompositionLocalProvider(
+        LocalStudioVisuals provides visual,
+        LocalStudioThemeSelect provides select,
+        LocalStudioMistAppearance provides mist,
+        LocalStudioMistSave provides saveMist,
+    ) {
         MaterialTheme(
             colorScheme = visual.colors,
             typography = if (sketch) SketchTypography else StudioTypography,

@@ -43,7 +43,7 @@ class StudioThemeTest {
         }
         check(LIGHT, false, Color(0xFF303030), Color(0xFF202020), Color(0xFF616161))
         check(DARK, true, Color(0xFFF4F4F4), Color(0xFFF8F8F8), Color(0xFFC3C3C3))
-        check(MIST, true, Color(0xFFF1F2F5), Color(0xFFF9F9FA), Color(0xFFD7D8DD))
+        check(MIST, true, Color(0xFFF1F2F5), Color(0xFFF9F9FA), Color(0xFFE8E9ED))
         check(SKETCHBOOK, false, Color(0xFF343434), Color(0xFF222222), Color(0xFF555555))
         assertEquals(Color(0xFFF3F3F3).copy(alpha = .98f), studioVisuals(LIGHT, true).disabledSendBackground)
         assertEquals(Color(0xFF303030).copy(alpha = .98f), studioVisuals(DARK, false).disabledSendBackground)
@@ -54,6 +54,7 @@ class StudioThemeTest {
     @Test fun mistLayersTranslucentControlsOverASolidBacking() {
         val mist = studioVisuals(MIST, systemDark = false)
         assertEquals(Color(0xFF24252A), mist.colors.surface)
+        assertEquals(Color(0xFF303438).copy(alpha = .20f), mist.mistBackdropTint)
         assertEquals(Color(0xFF28292E).copy(alpha = .68153f), mist.composer)
         assertEquals(Color(0xFFF1F2F5).copy(alpha = .1954f), mist.composerBorder)
         assertEquals(Color(0xFFF1F2F5).copy(alpha = .58f), mist.composerFocus)
@@ -65,6 +66,75 @@ class StudioThemeTest {
         assertEquals(1f, solid.panel.alpha)
         assertEquals(1f, solid.composer.alpha)
         assertEquals(solid.colors.primary, solid.composerFocus)
+    }
+
+    @Test fun missingMalformedAndOutOfRangeMistPreferencesAreHandledSeparately() {
+        assertEquals(StudioMistAppearance(20, 11), StudioMistAppearance.fromPreferences(null, null))
+        assertEquals(StudioMistAppearance(20, 84), StudioMistAppearance.fromPreferences("90", 84))
+        assertEquals(StudioMistAppearance(65, 11), StudioMistAppearance.fromPreferences(65, false))
+        assertEquals(StudioMistAppearance(0, 100), StudioMistAppearance.fromPreferences(-5, 143))
+        assertEquals(StudioMistAppearance(100, 0), StudioMistAppearance.fromPreferences(113, -1))
+    }
+
+    @Test fun opacityChangesOnlyTheWindowTintWhileDepthChangesOnlyLayers() {
+        val tint = Color(0xFF303438)
+        val default = studioVisuals(MIST, false)
+        val clear = studioVisuals(MIST, false, mist = StudioMistAppearance(0, 11))
+        val opaque = studioVisuals(MIST, false, mist = StudioMistAppearance(100, 11))
+        assertEquals(tint.copy(alpha = 0f), clear.mistBackdropTint)
+        assertEquals(tint, opaque.mistBackdropTint)
+        assertEquals(default, clear.copy(mistBackdropTint = default.mistBackdropTint))
+        assertEquals(default, opaque.copy(mistBackdropTint = default.mistBackdropTint))
+
+        val flat = studioVisuals(MIST, false, mist = StudioMistAppearance(20, 0))
+        val deep = studioVisuals(MIST, false, mist = StudioMistAppearance(20, 100))
+        assertEquals(flat.mistBackdropTint, deep.mistBackdropTint)
+        assertEquals(flat.colors.onSurface, deep.colors.onSurface)
+        assertEquals(1f, deep.colors.surface.alpha)
+        assertEquals(1f, deep.colors.surfaceContainerLowest.alpha)
+        assertEquals(1f, deep.colors.surfaceContainerLow.alpha)
+        assertTrue(deep.panel.alpha > flat.panel.alpha)
+        assertTrue(deep.colors.outline.alpha > flat.colors.outline.alpha)
+        assertTrue(deep.colors.outlineVariant.alpha > flat.colors.outlineVariant.alpha)
+    }
+
+    @Test fun mistPreferencesDoNotAffectOtherThemesOrHighContrastFallback() {
+        val extremes = StudioMistAppearance(0, 100)
+        for (mode in StudioThemeMode.entries.filterNot { it == MIST }) {
+            for (dark in listOf(true, false)) {
+                assertEquals(studioVisuals(mode, dark), studioVisuals(mode, dark, mist = extremes))
+            }
+        }
+        val fallback = studioVisuals(MIST, false, highContrast = true, mist = extremes)
+        val defaults = studioVisuals(MIST, false, highContrast = true)
+        assertEquals(Color.Transparent, fallback.mistBackdropTint)
+        assertEquals(fallback.colors.surface, fallback.colors.background)
+        assertEquals(defaults.composer, fallback.composer)
+        assertEquals(defaults.panel, fallback.panel)
+        assertEquals(defaults.colors.outline, fallback.colors.outline)
+    }
+
+    @Test fun mistTextStaysReadableAgainstTheBrightestAllowedLocalBackdrop() {
+        // Every gradient stop and glow is darker than this per-channel bound.
+        val brightest = Color(0xFF5B5B5B)
+        // Test all depths at both tint extremes: compositing an intermediate tint
+        // against the upper bound cannot make any channel brighter than the 0% end.
+        for (opacity in listOf(0, 100)) for (depth in 0..100) {
+            val v = studioVisuals(MIST, systemDark = false, mist = StudioMistAppearance(opacity, depth))
+            val backdrop = v.mistBackdropTint.compositeOver(brightest)
+            fun check(role: String, ink: Color, base: Color) {
+                val fg = ink.compositeOver(base).luminance()
+                val bg = base.luminance()
+                val ratio = (maxOf(bg, fg) + .05f) / (minOf(bg, fg) + .05f)
+                assertTrue("$role opacity=$opacity depth=$depth: $ratio", ratio >= 4.5f)
+            }
+            check("backdrop caption", v.colors.onSurfaceVariant, backdrop)
+            check("panel caption", v.colors.onSurfaceVariant, v.panel.compositeOver(backdrop))
+            check("reading caption", v.colors.onSurfaceVariant, v.readingPanel.compositeOver(backdrop))
+            check("prompt", v.colors.onSurface, v.bubble.compositeOver(backdrop))
+            check("composer", v.composerMuted, v.composer.compositeOver(backdrop))
+            check("segment", v.onSegment, v.segment.compositeOver(v.track.compositeOver(backdrop)))
+        }
     }
 
     @Test fun sketchbookUsesWhitePaperAndGraphiteRatherThanTheLightPalette() {
