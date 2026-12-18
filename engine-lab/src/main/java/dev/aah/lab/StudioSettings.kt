@@ -54,9 +54,10 @@ internal fun StudioSettings(
     val summaryModel = model.trim()
     val summaryOffered = supportsProviderSummary(address, summaryModel)
     var summaryOverride by remember(address, summaryModel) { mutableStateOf<Boolean?>(null) }
-    val summarySupported = summaryOffered && engine == AgentEngineKind.KOTLIN && reasoningEffort != ModelReasoningEffort.OFF
-    val summaryEnabled = summarySupported &&
-        (summaryOverride ?: (saved?.takeIf { it.model == summaryModel }?.publicReasoningSummary == true))
+    val summaryAvailable = engine == AgentEngineKind.KOTLIN && reasoningEffort != ModelReasoningEffort.OFF
+    // Persist the user's selection independently of whether this engine/effort can use it now.
+    val summarySelected = summaryOffered &&
+        (summaryOverride ?: (saved?.takeIf { it.model == summaryModel }?.publicReasoningSummaryRequested == true))
     val savedOrDefaultTokens = if (saved == null) ProviderSettings.defaultMaxOutputTokens(address) else saved.maxOutputTokens
     val outputTokens = outputOverride ?: savedOrDefaultTokens?.toString().orEmpty()
     var error by remember(base, model, key, outputTokens, reasoningEffort) { mutableStateOf("") }
@@ -179,8 +180,8 @@ internal fun StudioSettings(
                                     )
                                     if (summaryOffered) {
                                         Row(
-                                            Modifier.fillMaxWidth().studioToggleRow(summaryEnabled,
-                                                enabled = editable && summarySupported,
+                                            Modifier.fillMaxWidth().studioToggleRow(summarySelected,
+                                                enabled = editable && summaryAvailable,
                                                 role = Role.Switch) { summaryOverride = it }.padding(8.dp),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -195,8 +196,8 @@ internal fun StudioSettings(
                                                 }
                                                 Text(stringResource(explanation), style = MaterialTheme.typography.bodySmall)
                                             }
-                                            Switch(summaryEnabled, onCheckedChange = null,
-                                                enabled = editable && summarySupported)
+                                            Switch(summarySelected, onCheckedChange = null,
+                                                enabled = editable && summaryAvailable)
                                         }
                                     }
                                     val invalidTokens = stringResource(R.string.studio_settings_invalid_tokens)
@@ -233,7 +234,7 @@ internal fun StudioSettings(
                                         }
                                         try {
                                             save(ProviderSettings(address, modelName, secret, reasoningEffort, tokens,
-                                                publicReasoningSummary = summaryEnabled))
+                                                publicReasoningSummary = summarySelected))
                                             key = ""
                                         } catch (_: Exception) {
                                             // Do not expose exception details from the connection or credential store in the form.

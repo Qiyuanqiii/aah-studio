@@ -39,10 +39,4 @@ internal fun completedProviderSummary(response: JsonObject): String? {
     return parts.joinToString("\n").takeUnless { it.isBlank() }
 }
 
-/** Keep API continuation identity and encrypted data, but never replay our display-only summary. */
-internal fun JsonArray.withoutPublishedSummaries(): JsonArray = JsonArray(map { entry ->
-    val item = entry as? JsonObject
-    if (item != null && item["type"] == JsonPrimitive("reasoning") && "summary" in item) {
-        JsonObject(item + ("summary" to JsonArray(emptyList())))
-    } else entry
-})
+internal data class StudioPendingProviderSummary(val requestId: Long, val text: String)

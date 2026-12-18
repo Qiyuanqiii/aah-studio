@@ -1,5 +1,6 @@
 package dev.aah.lab
 
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -23,8 +24,18 @@ class StudioProviderSummaryTest {
         assertFalse(supportsProviderSummary(endpoint, "unknown-model"))
         assertFalse(ProviderSettings(endpoint, model, "local-test-token").publicReasoningSummary)
         assertTrue(ProviderSettings(endpoint, model, "local-test-token", publicReasoningSummary = true).publicReasoningSummary)
-        assertFalse(ProviderSettings(endpoint, model, "local-test-token", ModelReasoningEffort.OFF,
-            publicReasoningSummary = true).publicReasoningSummary)
+        val off = ProviderSettings(endpoint, model, "local-test-token", ModelReasoningEffort.OFF,
+            publicReasoningSummary = true)
+        assertFalse(off.publicReasoningSummary)
+        assertTrue(off.publicReasoningSummaryRequested)
+        for ((base, name) in listOf(
+            endpoint to "unknown-reasoner",
+            "https://api.openai.com:9443/v1" to model,
+            "https://api.openai.com/v1/extra" to model,
+            "https://api.openai.com.example.invalid/v1" to model,
+            "https://api.deepseek.com/v1" to model,
+            "https://local.example.invalid/v1" to model,
+        )) assertFalse(ProviderSettings(base, name, "local-test-token", publicReasoningSummary = true).publicReasoningSummary)
     }
 
     @Test fun readsOnlyCompletedPublicSummaryParts() {
@@ -42,33 +53,28 @@ class StudioProviderSummaryTest {
         assertNull(completedProviderSummary(event("""{"id":"r","status":"incomplete","output":[]}""")))
     }
 
-    @Test fun displaysSanitizedSummaryOnlyAfterTheSameAcceptedResponseCompletes() {
-        val summaries = mutableListOf<Pair<Long, String>>()
+    @Test fun stagesSanitizedSummaryOnlyAfterTheSameAcceptedTransportCompletes() {
         val visible = mutableListOf<StudioVisibleTextEvent>()
-        val observer = StudioVisibleTextPreview(42, listOf("local-test-token"), { visible.add(it) },
-            publicSummary = { id, value -> summaries.add(id to value) })
+        val observer = StudioVisibleTextPreview(42, listOf("local-test-token", "sk-test-fixture"), { visible.add(it) },
+            capturePublicSummary = true)
         observer.start()
         observer.observe(event("""{"sequence_number":0,"response":{"id":"r"}}"""), "response.created")
         observer.observe(event("""{"sequence_number":1,"text":"private marker"}"""), "response.reasoning_text.done")
         observer.observe(event("""{"sequence_number":2,"text":"incomplete public delta"}"""), "response.reasoning_summary_text.done")
-        assertTrue(summaries.isEmpty())
         observer.observe(event(completedFrame("r", 3)), "response.completed")
-        assertTrue(summaries.isEmpty())
-        observer.finish(accepted = true)
-        assertEquals(listOf(42L to "Public [credential] recap"), summaries)
+        assertEquals(StudioPendingProviderSummary(42L, "Public [credential] recap for all tests"),
+            observer.finish(accepted = true))
+        assertNull(observer.finish(accepted = true))
         assertTrue(visible.none { it is StudioVisibleTextEvent.Text })
     }
 
-    @Test fun disabledAbortedOrMismatchedResponsesPublishNothing() {
+    @Test fun disabledAbortedOrMismatchedResponsesStageNothing() {
         for ((enabled, accepted, responseId) in listOf(Triple(false, true, "r"), Triple(true, false, "r"), Triple(true, true, "wrong"))) {
-            val summaries = mutableListOf<String>()
-            val callback: ((Long, String) -> Unit)? = if (enabled) ({ _, value -> summaries.add(value) }) else null
-            val observer = StudioVisibleTextPreview(1, emptyList(), {}, publicSummary = callback)
+            val observer = StudioVisibleTextPreview(1, emptyList(), {}, capturePublicSummary = enabled)
             observer.start()
             observer.observe(event("""{"sequence_number":0,"response":{"id":"r"}}"""), "response.created")
             observer.observe(event(completedFrame(responseId, 1)), "response.completed")
-            observer.finish(accepted)
-            assertTrue(summaries.isEmpty())
+            assertNull(observer.finish(accepted))
         }
     }
 
@@ -117,7 +123,7 @@ class StudioProviderSummaryTest {
         val state = AahResponses(aahTestTurn(mode = TaskMode.CODE, toolNames = emptySet()) { _, _ ->
             error("Synthetic fixture performs no tool call")
         })
-        assertEquals("Done.", state.accept(output.withoutPublishedSummaries()).answer)
+        assertEquals("Done.", state.accept(output, omitPublicSummaryFromReplay = true).answer)
         state.addUserInput("continue")
         val next = state.request().toString()
         assertFalse(next.contains("PUBLIC_SUMMARY_FIXTURE_DO_NOT_REPLAY"))
@@ -126,9 +132,40 @@ class StudioProviderSummaryTest {
         assertTrue(next.contains("\"summary\":[]"))
     }
 
+    @Test fun acceptedLifecycleNeverPublishesRejectedBatch() = runBlocking {
+        val validSummary = """{"type":"reasoning","summary":[{"type":"summary_text","text":"accepted summary"}]}"""
+        val invalidSummary = """{"type":"reasoning","summary":[{"type":"summary_text","text":7}]}"""
+        val answer = """{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done."}]}"""
+        val nonFinal = """{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Draft."}]}"""
+        val notAuthorizedByTurn = """{"type":"function_call","name":"read_file","call_id":"call_1","arguments":"{}"}"""
+        val malformed = listOf(
+            "$invalidSummary,$answer",
+            """{"type":"reasoning","summary":"not an array"},$answer""",
+            "$validSummary,$nonFinal",
+            "$validSummary,$notAuthorizedByTurn",
+        )
+        var published = 0
+        val turn = aahTestTurn(mode = TaskMode.CODE, toolNames = emptySet()) { _, _ ->
+            error("This test must not execute any tools")
+        }
+        fun engine(items: String, requested: Boolean) = AahEngine.withTransport {
+            val output = Json.parseToJsonElement("[$items]") as JsonArray
+            AahResponse(output, requested, if (requested) ({ published++; Unit }) else null)
+        }
+        for (items in malformed) {
+            assertEquals("failed", engine(items, requested = true).run(turn).status)
+            assertEquals("failed", engine(items, requested = false).run(turn).status)
+            assertEquals(0, published)
+        }
+        assertEquals("completed", engine("$validSummary,$answer", requested = false).run(turn).status)
+        assertEquals(0, published)
+        assertEquals("completed", engine("$validSummary,$answer", requested = true).run(turn).status)
+        assertEquals(1, published)
+    }
+
     private fun completedFrame(id: String, sequence: Int): String =
         """{"sequence_number":$sequence,"response":{"id":"$id","status":"completed","output":[
-            {"type":"reasoning","summary":[{"type":"summary_text","text":"Public local-test-token recap"}],
+            {"type":"reasoning","summary":[{"type":"summary_text","text":"Public local-test-token recap for all tests"}],
              "content":[{"type":"reasoning_text","text":"private text"}]}
         ]}}"""
 }

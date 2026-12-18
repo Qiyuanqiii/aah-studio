@@ -553,7 +553,7 @@ internal class StudioRunner(
                     if (queue.active.value === execution && !state.testsOnly) {
                         StudioProviderSummaryPresentation.publish(execution.record, request, text)
                     }
-                }).use { provider ->
+                }, summaryAllowed = { queue.active.value === execution && !state.testsOnly }).use { provider ->
                 val result = engine.run(provider = provider, tools = tools,
                     workspace = work, log = ::line, task = modelTask, model = providerSettings.model, mode = mode,
                     enableProjectScripts = scripts,

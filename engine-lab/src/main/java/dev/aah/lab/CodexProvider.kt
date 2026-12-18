@@ -44,7 +44,7 @@ class ProviderSettings private constructor(
     val base: String, val model: String, val key: String,
     val reasoningEffort: ModelReasoningEffort, val maxOutputTokens: Int?,
     internal val chatGpt: ChatGptConnection?,
-    private val requestPublicReasoningSummary: Boolean,
+    internal val publicReasoningSummaryRequested: Boolean,
 ) {
     @JvmOverloads
     constructor(base: String, model: String, key: String,
@@ -58,7 +58,7 @@ class ProviderSettings private constructor(
         this(PLAN_RESOURCE, plan.model, "", ModelReasoningEffort.DEFAULT, null, plan, false)
 
     internal val publicReasoningSummary: Boolean
-        get() = requestPublicReasoningSummary && chatGpt == null && reasoningEffort != ModelReasoningEffort.OFF &&
+        get() = publicReasoningSummaryRequested && chatGpt == null && reasoningEffort != ModelReasoningEffort.OFF &&
             supportsProviderSummary(base, model)
 
     internal val responsesUrl = requireNotNull(base.trimEnd('/').toHttpUrlOrNull()) {
@@ -104,13 +104,14 @@ class CodexProvider @JvmOverloads internal constructor(
     private val liveText: ((StudioVisibleTextEvent) -> Unit)? = null,
     private val liveTextRedactionKey: String = settings.key,
     private val publishPublicSummary: ((Long, String) -> Unit)? = null,
+    private val summaryAllowed: () -> Boolean = { true },
 ) : AutoCloseable {
     constructor(settings: ProviderSettings, allowed: Set<String>, mode: TaskMode = TaskMode.CODE, onError: (String) -> Unit = {}) :
         this(settings, allowed, mode, onError, OkHttpClient.Builder())
 
     internal val usesChatGptPlan get() = settings.chatGpt != null
-    private val publicSummaryEnabled
-        get() = settings.publicReasoningSummary && liveText != null && publishPublicSummary != null
+    private fun requestPublicSummary() =
+        settings.publicReasoningSummary && liveText != null && publishPublicSummary != null && summaryAllowed()
     val token: String = UUID.randomUUID().toString()
     val endpoint: String
         get() = synchronized(lock) {
@@ -223,13 +224,14 @@ class CodexProvider @JvmOverloads internal constructor(
     }
 
     // An unsent failure must supersede the previous attempt before Studio classifies the run.
-    internal fun aahEngine() = AahEngine(
+    internal fun aahEngine() = AahEngine.withTransport(
         reportLocalLimit = { detail -> recordFailure(RelayFailure(RelayFailureKind.LOCAL_REQUEST, 413, detail)) },
         request = ::respond,
     )
 
     /** The Kotlin engine stays in process. Only the Rust client needs a loopback server. */
-    internal suspend fun respond(request: JsonObject): JsonArray {
+    private suspend fun respond(request: JsonObject): AahResponse {
+        val askForSummary = requestPublicSummary()
         val inputBytes = request.toString().toByteArray(Charsets.UTF_8).size
         val body: ByteArray
         val offered: Set<String>
@@ -240,7 +242,7 @@ class CodexProvider @JvmOverloads internal constructor(
             // The relay filters only the envelope. Preserve the already validated Responses
             // input verbatim: Android JSONObject escapes slashes again in HTML and images.
             val payload = JSONObject(JsonObject(request - "input").toString())
-            offered = filterRequest(payload, kotlinResponses = true)
+            offered = filterRequest(payload, kotlinResponses = true, askForSummary = askForSummary)
             val envelope = Json.parseToJsonElement(payload.toString()) as JsonObject
             val filtered = request["input"]?.let { JsonObject(envelope + ("input" to it)) } ?: envelope
             body = filtered.toString().toByteArray(Charsets.UTF_8)
@@ -262,10 +264,16 @@ class CodexProvider @JvmOverloads internal constructor(
             suspendCancellableCoroutine { continuation ->
                 continuation.invokeOnCancellation { call.cancel() }
                 continuation.resumeWith(runCatching {
-                    exchange(call, offered, exposePublicSummary = publicSummaryEnabled) { source, names, preview ->
-                        val output = readResponsesEvents(source, names, MAX_RESPONSE_BYTES, usage, usageDetails, nanoTime, preview) {}
-                        if (publicSummaryEnabled) output.withoutPublishedSummaries() else output
+                    var pending: StudioPendingProviderSummary? = null
+                    val collectSummary: ((StudioPendingProviderSummary) -> Unit)? =
+                        if (askForSummary) ({ pending = it }) else null
+                    val output = exchange(call, offered, collectPendingSummary = collectSummary) { source, names, preview ->
+                        readResponsesEvents(source, names, MAX_RESPONSE_BYTES, usage, usageDetails, nanoTime, preview) {}
                     }
+                    val publish = pending?.let { summary ->
+                        { publishPublicSummary?.invoke(summary.requestId, summary.text) ?: Unit }
+                    }
+                    AahResponse(output, askForSummary, publish)
                 })
             }
         } catch (failure: ModelFailure) {
@@ -305,14 +313,14 @@ class CodexProvider @JvmOverloads internal constructor(
     private fun <T> exchange(
         call: Call,
         offered: Set<String>,
-        exposePublicSummary: Boolean = false,
+        collectPendingSummary: ((StudioPendingProviderSummary) -> Unit)? = null,
         consume: (BufferedSource, Set<String>, StudioVisibleTextPreview?) -> T,
     ): T {
         val preview = liveText?.let { sink ->
             runCatching {
                 StudioVisibleTextPreview(visibleRequestIds.incrementAndGet(),
                     listOf(settings.key, liveTextRedactionKey, token), sink,
-                    publicSummary = publishPublicSummary.takeIf { exposePublicSummary }).also { it.start() }
+                    capturePublicSummary = collectPendingSummary != null).also { it.start() }
             }.getOrNull()
         }
         var reading = false
@@ -356,11 +364,13 @@ class CodexProvider @JvmOverloads internal constructor(
             throw ModelFailure(RelayFailure.transport(502, if (reading) "模型事件流连接中断" else "无法连接模型服务"))
         } finally {
             val open = synchronized(lock) { calls.remove(call); !closed }
-            if (preview != null) runCatching { preview.finish(accepted && open && !call.isCanceled()) }
+            if (preview != null) runCatching {
+                preview.finish(accepted && open && !call.isCanceled())?.let { collectPendingSummary?.invoke(it) }
+            }
         }
     }
 
-    private fun filterRequest(payload: JSONObject, kotlinResponses: Boolean = false): Set<String> {
+    private fun filterRequest(payload: JSONObject, kotlinResponses: Boolean = false, askForSummary: Boolean = false): Set<String> {
         require(payload.getString("model") == settings.model)
         val selected = JSONArray()
         val names = mutableSetOf<String>()
@@ -385,8 +395,8 @@ class CodexProvider @JvmOverloads internal constructor(
         if (tokenLimit == null) payload.remove("max_output_tokens") else payload.put("max_output_tokens", tokenLimit)
         val reasoning = payload.optJSONObject("reasoning") ?: JSONObject()
         reasoning.put("effort", settings.reasoningEffort.wireValue)
-        if (kotlinResponses && officialOpenAiResponses(settings.base)) {
-            if (publicSummaryEnabled) reasoning.put("summary", "auto") else reasoning.remove("summary")
+        if (kotlinResponses) {
+            if (askForSummary) reasoning.put("summary", "auto") else reasoning.remove("summary")
         }
         if (reasoning.length() == 0) payload.remove("reasoning") else payload.put("reasoning", reasoning)
         return if (settings.chatGpt == null) names else PlanTools(names)
