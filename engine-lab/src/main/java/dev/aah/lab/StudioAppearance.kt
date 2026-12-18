@@ -33,9 +33,12 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -178,11 +181,16 @@ private fun StudioMistSlider(
     onCommit: () -> Unit,
 ) {
     val typography = MaterialTheme.typography
-    Text("$label · $value%", style = typography.labelLarge)
+    Text("$label · $value%", Modifier.clearAndSetSemantics {}, style = typography.labelLarge)
     Slider(
         value = value.toFloat(),
         onValueChange = { onChange(it.roundToInt().coerceIn(0, 100)) },
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { contentDescription = label },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
+            // A content description on Material3's merged slider becomes a
+            // separate virtual child. Put the name and value on the seek bar.
+            text = AnnotatedString(label)
+            stateDescription = "$value%"
+        },
         enabled = enabled,
         valueRange = 0f..100f,
         onValueChangeFinished = onCommit,

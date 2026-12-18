@@ -58,19 +58,43 @@ class StudioMistControlsDeviceTest : StudioUiFixture() {
         error("Missing clickable settings control: ${labels.joinToString()}")
     }
 
-    private fun slider(label: String): AccessibilityNodeInfo {
+    private fun closeThemes() {
+        clickSettingsControl("关闭", "关闭设置", "Close settings", "Close")
+        find("任务指令")
+    }
+
+    private fun AccessibilityNodeInfo.isAdjustableSlider() =
+        isEnabled && className == "android.widget.SeekBar" &&
+            rangeInfo != null && actionList.any { it.id == setProgress.id }
+
+    private fun slider(label: String): AccessibilityNodeInfo = try {
         scrollTo(label)
-        return find(label) { it.isEnabled && it.rangeInfo != null && setProgress in it.actionList }
+        val node = find(label) { it.isAdjustableSlider() }
+        assertEquals("The label and seek action must be on the same node", label, node.text?.toString())
+        assertEquals("One adjustable node per label", 1, current().count { it.matches(label) && it.isAdjustableSlider() })
+        node
+    } catch (failure: IllegalStateException) {
+        val candidates = current().filter { it.matches(label) || it.className == "android.widget.SeekBar" }
+        throw AssertionError("Missing adjustable $label. Visible candidates: " +
+            candidates.joinToString { node ->
+                "${node.className}[${node.text}/${node.contentDescription}; " +
+                    "state=${node.stateDescription}; range=${node.rangeInfo?.current}; " +
+                    "actions=${node.actionList.map { it.id }}]"
+            }, failure)
     }
 
     private fun value(label: String, expected: Int) {
-        assertEquals(expected.toFloat(), slider(label).rangeInfo.current, 0f)
+        val node = slider(label)
+        assertEquals(0f, node.rangeInfo.min, 0f)
+        assertEquals(100f, node.rangeInfo.max, 0f)
+        assertEquals(expected.toFloat(), node.rangeInfo.current, 0f)
+        assertEquals("$expected%", node.stateDescription?.toString())
     }
 
     private fun adjust(label: String, to: Int) {
         val args = Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, to.toFloat()) }
         assertTrue("Could not adjust $label", slider(label).performAction(setProgress.id, args))
-        find(label) { it.rangeInfo?.current == to.toFloat() }
+        find(label) { it.isAdjustableSlider() && it.rangeInfo.current == to.toFloat() && it.stateDescription?.toString() == "$to%" }
     }
 
     private fun withThemePreferences(test: (SharedPreferences) -> Unit) {
@@ -132,8 +156,7 @@ class StudioMistControlsDeviceTest : StudioUiFixture() {
             value(depth, 11)
             assertEquals(20, preferences.getInt("mist-glass-opacity", -1))
             assertEquals(11, preferences.getInt("mist-depth", -1))
-            clickSettingsControl("关闭", "关闭设置", "Close settings", "Close")
-            find("任务指令")
+            closeThemes()
         }
     }
 
@@ -162,13 +185,16 @@ class StudioMistControlsDeviceTest : StudioUiFixture() {
     )
 
     @Test fun destinationsShareTheRealWindowBackdrop() = withThemePreferences { preferences ->
-        assertTrue(preferences.edit().putString("mode", "glass").putInt("mist-glass-opacity", 0).commit())
+        assertTrue(preferences.edit().putString("mode", "glass").putInt("mist-glass-opacity", 20).commit())
         withStudio {
             fun navigate(label: String) {
                 if (current().any { it.matches("打开导航") }) click("打开导航")
                 click(label)
                 find(label) { it.isHeading }
             }
+            openThemes()
+            adjust(opacity, 0)
+            closeThemes()
             val clear = windowBackgroundPixels()
             assertTrue("Window should display the local gradient at 0% opacity",
                 clear.any { difference(it, clear.first()) > 3 })
@@ -181,9 +207,11 @@ class StudioMistControlsDeviceTest : StudioUiFixture() {
                 back()
                 find("任务指令")
             }
-            instrumentation.runOnMainSync { assertTrue(preferences.edit().putInt("mist-glass-opacity", 100).commit()) }
+            openThemes()
+            adjust(opacity, 100)
+            closeThemes()
             val opaque = windowBackgroundPixels()
-            assertTrue("100% opacity must paint a single solid window layer",
+            assertTrue("100% must paint a solid #303438 window layer: ${opaque.map { Integer.toHexString(it) }}",
                 opaque.all { difference(it, 0xFF303438.toInt()) <= 2 })
             capture("mist-workspace-opaque")
         }
