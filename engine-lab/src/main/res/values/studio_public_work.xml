@@ -63,4 +63,11 @@
         <item quantity="other">%1$d 项失败</item>
     </plurals>
     <string name="studio_public_work_retention">最多保留最近 %1$d 次执行，每次最近 %2$d 步。</string>
+    <string name="studio_public_work_earlier_turns">查看更早的消息</string>
+    <string name="studio_public_work_later_turns">查看较新的消息</string>
+    <string name="studio_public_work_earlier_steps">查看更早的步骤</string>
+    <string name="studio_public_work_later_steps">查看较新的步骤</string>
+    <string name="studio_public_work_loading">正在读取本地记录</string>
+    <string name="studio_public_work_history_unavailable">暂时无法读取这段会话的历史消息</string>
+    <string name="studio_public_work_work_unavailable">暂时无法读取这一轮的工作记录</string>
 </resources>

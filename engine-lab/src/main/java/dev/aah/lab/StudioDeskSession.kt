@@ -74,6 +74,7 @@ internal fun StudioSession(
     onReview: () -> Unit,
     inputFocus: FocusRequester,
     live: StudioLiveSnapshot? = null,
+    conversationStore: StudioTaskStore? = null,
     progress: @Composable () -> Unit,
 ) {
     val projectUri = project.uri?.takeIf { mode == TaskMode.PROJECT }
@@ -82,6 +83,12 @@ internal fun StudioSession(
     val scroll = key(mode, record?.changeId, title) { rememberScrollState() }
     val liveSnapshot = if (LocalStudioActive.current) live else null
     var workExpanded by remember(record?.changeId) { mutableStateOf(false) }
+    val historySource = remember(record?.scope, record?.sessionId, record?.changeId, conversationStore) {
+        if (record != null && conversationStore != null && record.run?.kind == RunKind.MODEL)
+            StudioConversationSource(conversationStore, record.scope, record.sessionId, record.changeId)
+        else null
+    }
+    val workReader = remember(historySource) { historySource?.let { it.workReader(it.changeId) } }
     StudioFollowConversation(scroll, running && liveSnapshot != null && !workExpanded)
     var selected by rememberSaveable(projectUri, record?.changeId, title) { mutableStateOf<String?>(null) }
     var closed by rememberSaveable(projectUri, record?.changeId, title) { mutableStateOf(false) }
@@ -112,10 +119,12 @@ internal fun StudioSession(
                         StudioStart(mode, project, controlsEnabled, compact, wide,
                             onCreate, onOpen, onFiles = { onSource(null) }, onBuild, onWorkspace)
                     }
+                    if (!blank && historySource != null) StudioHistoricalConversation(historySource)
                     if (title.isNotBlank()) key(title, record?.changeId) { StudioPrompt(title) }
                     StudioTestsOnlyStatus(record?.run)
                     key(record?.changeId, record?.run?.attempt, title) {
-                        StudioTaskResult(title, output, reply, running, record, liveSnapshot, workExpanded, { workExpanded = it })
+                        StudioTaskResult(title, output, reply, running, record, liveSnapshot, workExpanded,
+                            { workExpanded = it }, workReader)
                     }
                     progress()
                     if (!blank && projectUri != null && !running) {
@@ -155,6 +164,7 @@ internal fun StudioSession(
 private fun StudioTaskResult(
     title: String, output: String, reply: String, running: Boolean, record: StudioTaskRecord?,
     live: StudioLiveSnapshot?, workExpanded: Boolean, setWorkExpanded: (Boolean) -> Unit,
+    readWorkPage: StudioWorkPageReader? = null,
 ) {
     val trace = remember(output, title, reply) {
         val withoutPrompt = if (title.isBlank()) output else output.removePrefix("$title\n")
@@ -172,7 +182,7 @@ private fun StudioTaskResult(
     }
     val work = if (title.isNotBlank()) record.publicWorkForConversation(live) else emptyList()
     if (record != null && work.isNotEmpty()) {
-        StudioPublicWorkRecordCard(record.changeId, work, workExpanded, setWorkExpanded)
+        StudioPublicWorkRecordCard(record.changeId, work, workExpanded, setWorkExpanded, readPage = readWorkPage)
     }
     val incoming = live?.text?.takeIf { running && it.isNotBlank() }
     val isLiveReply = incoming != null

@@ -656,7 +656,8 @@ open class CodingActivity : ComponentActivity() {
                         } else null,
                         onArtifact = { if (wide) deskTab = DeskTab.BUILD else openArtifactActions() },
                         onSource = ::openProjectFile, record = displayedRecord, journal = changeJournal,
-                        revision = fileRevision, wide = wide, inputFocus = inputFocus, live = live, onReview = {
+                        revision = fileRevision, wide = wide, inputFocus = inputFocus, live = live,
+                        conversationStore = taskStore, onReview = {
                             reviewId = displayedRecord?.changeId
                             reviewingChanges = true
                         },

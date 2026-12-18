@@ -91,9 +91,12 @@ internal fun StudioPublicWorkRecordCard(
     attempts: List<StudioPublicWorkAttempt>,
     expanded: Boolean,
     onExpanded: (Boolean) -> Unit,
+    readPage: StudioWorkPageReader? = null,
+    knownSavedWork: Boolean = false,
 ) {
-    val latest = attempts.lastOrNull() ?: return
-    val recent = latest.steps.lastOrNull()
+    val latest = attempts.lastOrNull()
+    if (latest == null && !knownSavedWork) return
+    val recent = latest?.steps?.lastOrNull()
     var reviewing by remember(changeId) { mutableStateOf(false) }
     val toggleLabel = stringResource(if (expanded) R.string.studio_public_work_collapse else R.string.studio_public_work_expand)
     val visual = LocalStudioVisuals.current
@@ -110,7 +113,7 @@ internal fun StudioPublicWorkRecordCard(
                 StudioMark(StudioSymbol.Layers, Modifier.size(17.dp), MaterialTheme.colorScheme.primary)
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.studio_public_work_title), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-                    val summary = if (recent == null) latest.attemptOutcomeTitle() else
+                    val summary = if (recent == null) latest?.attemptOutcomeTitle() else
                         stringResource(R.string.studio_public_work_status_pair, recent.kind.displayTitle(), recent.state.displayTitle())
                     if (summary != null) Text(summary, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -122,12 +125,16 @@ internal fun StudioPublicWorkRecordCard(
                 // Use the enclosing conversation's scroll; this bounded inline list never takes focus.
                 Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
                     .testTag("studio-task-inline-work"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    StudioWorkAttemptHeading(latest)
-                    for (step in latest.steps.takeLast(INLINE_WORK_STEPS)) key(latest.number, step.id) {
-                        StudioPublicWorkRow(step, latest.number)
-                    }
-                    if (attempts.size > 1 || latest.steps.size > INLINE_WORK_STEPS) {
-                        TextButton(onClick = { reviewing = true }) { Text(stringResource(R.string.studio_public_work_view_all)) }
+                    if (readPage != null) {
+                        StudioInlineWorkHistory(changeId, attempts, readPage)
+                    } else if (latest != null) {
+                        StudioWorkAttemptHeading(latest)
+                        for (step in latest.steps.takeLast(INLINE_WORK_STEPS)) key(latest.number, step.id) {
+                            StudioPublicWorkRow(step, latest.number)
+                        }
+                        if (attempts.size > 1 || latest.steps.size > INLINE_WORK_STEPS) {
+                            TextButton(onClick = { reviewing = true }) { Text(stringResource(R.string.studio_public_work_view_all)) }
+                        }
                     }
                 }
             }
@@ -162,7 +169,7 @@ private fun StudioPublicWorkAttempt.attemptOutcomeTitle(): String? =
     else outcome?.displayTitle()
 
 @Composable
-private fun StudioWorkAttemptHeading(attempt: StudioPublicWorkAttempt) {
+internal fun StudioWorkAttemptHeading(attempt: StudioPublicWorkAttempt) {
     val title = stringResource(R.string.studio_public_work_attempt, attempt.number)
     val state = attempt.attemptOutcomeTitle()
     Text(if (state == null) title else stringResource(R.string.studio_public_work_status_pair, title, state),
@@ -170,7 +177,7 @@ private fun StudioWorkAttemptHeading(attempt: StudioPublicWorkAttempt) {
 }
 
 @Composable
-private fun StudioPublicWorkRow(entry: StudioPublicWorkStep, attempt: Int) {
+internal fun StudioPublicWorkRow(entry: StudioPublicWorkStep, attempt: Int) {
     val colors = MaterialTheme.colorScheme
     val symbol = when (entry.state) {
         StudioPublicWorkState.WAITING, StudioPublicWorkState.UNCONFIRMED, StudioPublicWorkState.OBSERVED -> StudioSymbol.History

@@ -11,6 +11,7 @@ import dev.aah.lab.StudioTaskRecord;
 import dev.aah.lab.StudioTaskStatus;
 import dev.aah.lab.StudioTaskStore;
 import dev.aah.lab.StudioTaskTimeline;
+import dev.aah.lab.StudioTimelineEntry;
 import dev.aah.lab.StudioTimelineReceiptKt;
 import dev.aah.lab.StudioTimelineState;
 import java.io.File;
@@ -33,6 +34,13 @@ final class StudioPublicWorkRecordFixture {
     static final String SECOND = "同对话最新回合";
     static final String REPLY = "第二会话的已保存答复";
     static final String SECRET = "synthetic_private_result_marker_no_real_data";
+    static final String CHRONICLE_FIRST = "历史工作会话 第一轮";
+    static final String CHRONICLE_SECOND = "历史工作会话 第二轮";
+    static final String CHRONICLE_THIRD = "历史工作会话 第三轮";
+    static final String CHRONICLE_FOURTH = "历史工作会话 第四轮";
+    static final String ISOLATED = "独立隔离会话";
+    static final String FOURTH_REPLY = "第四轮合成答复";
+    static final String ISOLATED_REPLY = "独立会话合成答复";
     private static final String ENDPOINT = "https://fixture.invalid";
     private static final String MODEL = "work-record-fixture";
 
@@ -86,6 +94,57 @@ final class StudioPublicWorkRecordFixture {
 
         // The activity requires a matching profile to open a model conversation. Both records are terminal,
         // so the intentionally unroutable fixture profile is only used for local scope equality.
+        vault.save(new ProviderSettings(ENDPOINT, MODEL, "synthetic-no-real-key", ModelReasoningEffort.DEFAULT, null));
+        return file;
+    }
+
+    static File createChronicle(Context context) throws Exception {
+        File file = new File(context.getFilesDir(), "studio-task.json");
+        ModelVault vault = new ModelVault(context);
+        if (file.exists() || new File(context.getFilesDir(), "task-history").exists()
+                || !context.getSharedPreferences("encrypted_model_settings", Context.MODE_PRIVATE).getAll().isEmpty()
+                || !context.getSharedPreferences("encrypted_chatgpt_accounts", Context.MODE_PRIVATE).getAll().isEmpty()
+                || vault.load() != null) {
+            throw new IllegalStateException("Fresh isolated app data required; the fixture will not overwrite it");
+        }
+        StudioTaskStore store = new StudioTaskStore(file);
+        StudioTaskExecution first = start(context, store, CHRONICLE_FIRST);
+        var template = first.getRecord().getRun();
+        StudioTaskTimeline firstSteps = new StudioTaskTimeline();
+        for (int index = 1; index <= 26; index++) {
+            String name = index == 1 ? "list_project_files" : index == 26 ? "build_apk" : "git_status";
+            String label = StudioTimelineReceiptKt.studioToolTimelineLabel(name);
+            store.recordDisplayWork(first.getRecord(), 1,
+                    new StudioTimelineEntry(index, label, StudioTimelineState.PASSED, SECRET, null));
+            observed(firstSteps, name, true, SECRET);
+        }
+        finish(first, firstSteps, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED, "第一轮合成答复");
+        StudioTaskRecord previous = first.getRecord();
+        String[] prompts = {CHRONICLE_SECOND, CHRONICLE_THIRD, CHRONICLE_FOURTH};
+        String[] answers = {"第二轮合成答复", "第三轮合成答复", FOURTH_REPLY};
+        String[] tools = {"read_project_lines", "search_project", "build_apk"};
+        for (int round = 0; round < prompts.length; round++) {
+            StudioTaskRecord next = previous.forNext(prompts[round], previous.getScope(), false);
+            StudioTaskRecord continuing = next.copy(
+                    next.getScope(), next.getTask(), next.getStatus(), next.getRestarted(), next.getSideEffect(),
+                    next.getHistory(), next.getReceipts(), next.getChangeId(), next.getSessionId(), next.getUpdatedAtMillis(),
+                    next.getGradleJobs(), next.getSessionTitle(), next.getPreviousChangeId(), next.getAgentProgress(),
+                    next.getDelivery(), next.getMemory(), next.getHasTurnAttachments(), next.getEndNote(),
+                    template, next.getPublicWork());
+            StudioTaskExecution execution = new StudioTaskExecution(store, continuing, saved -> Unit.INSTANCE);
+            execution.start();
+            StudioTaskTimeline work = new StudioTaskTimeline();
+            String label = StudioTimelineReceiptKt.studioToolTimelineLabel(tools[round]);
+            store.recordDisplayWork(execution.getRecord(), 1,
+                    new StudioTimelineEntry(1L, label, StudioTimelineState.PASSED, SECRET, null));
+            observed(work, tools[round], true, SECRET);
+            finish(execution, work, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED, answers[round]);
+            previous = execution.getRecord();
+        }
+        StudioTaskExecution isolated = start(context, store, ISOLATED);
+        StudioTaskTimeline isolatedSteps = new StudioTaskTimeline();
+        observed(isolatedSteps, "read_skill", true, SECRET);
+        finish(isolated, isolatedSteps, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED, ISOLATED_REPLY);
         vault.save(new ProviderSettings(ENDPOINT, MODEL, "synthetic-no-real-key", ModelReasoningEffort.DEFAULT, null));
         return file;
     }

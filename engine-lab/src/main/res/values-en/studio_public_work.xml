@@ -63,4 +63,11 @@
         <item quantity="other">%1$d failed</item>
     </plurals>
     <string name="studio_public_work_retention">Keeps up to %1$d recent attempts and %2$d steps per attempt.</string>
+    <string name="studio_public_work_earlier_turns">Earlier messages</string>
+    <string name="studio_public_work_later_turns">Later messages</string>
+    <string name="studio_public_work_earlier_steps">Earlier steps</string>
+    <string name="studio_public_work_later_steps">Later steps</string>
+    <string name="studio_public_work_loading">Loading local history</string>
+    <string name="studio_public_work_history_unavailable">Unable to read this conversation history</string>
+    <string name="studio_public_work_work_unavailable">Unable to read this work record</string>
 </resources>
