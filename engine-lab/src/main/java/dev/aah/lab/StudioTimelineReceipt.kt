@@ -1,5 +1,6 @@
 package dev.aah.lab
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -49,10 +50,10 @@ internal fun studioToolTimelineOutcome(
         return StudioTimelineState.CANCELLED to "任务要求已变更"
     val success = (result["success"] as? JsonPrimitive)?.takeUnless(JsonPrimitive::isString)?.booleanOrNull
         ?: return StudioTimelineState.UNCONFIRMED to null
-    if (name == "test_project") {
-        val item = (result["contentItems"] as? JsonArray)?.singleOrNull() as? JsonObject
-        val text = (item?.get("text") as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
-        return studioProjectTestTimelineOutcome(text, success)
+    if (name == "test_project") return studioProjectTestTimelineOutcome(result.hostToolText(), success)
+    if (name == "verify_project_ui") {
+        val proved = success && hasProjectUiAssertion(result.hostToolText())
+        return (if (proved) StudioTimelineState.PASSED else StudioTimelineState.UNCONFIRMED) to null
     }
     if (!success) return StudioTimelineState.FAILED to null
     val detail = when (name) {
@@ -63,6 +64,33 @@ internal fun studioToolTimelineOutcome(
     }
     return StudioTimelineState.PASSED to detail
 }
+
+private fun JsonObject.hostToolText(): String? {
+    val item = (get("contentItems") as? JsonArray)?.singleOrNull() as? JsonObject
+    return (item?.get("text") as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
+}
+
+/** ProjectReleaseTools returns an ordinary snapshot when no UI assertion was requested. */
+private fun hasProjectUiAssertion(text: String?): Boolean {
+    val payload = text?.takeIf { it.length <= 16 * 1024 } ?: return false
+    val receipt = try { Json.parseToJsonElement(payload) as? JsonObject }
+        catch (_: IllegalArgumentException) { null } ?: return false
+    if (receipt["status"] != JsonPrimitive("VERIFIED")) return false
+    val steps = receipt["steps"] as? JsonArray ?: return false
+    val initial = receipt.uiAssertionText("initial")
+    if (steps.size > 8 || (initial == null && ("initial" in receipt || steps.isEmpty()))) return false
+    var observed = initial
+    for (raw in steps) {
+        val step = raw as? JsonObject ?: return false
+        if (step["status"] != JsonPrimitive("VERIFIED") || step.uiAssertionText("clicked") == null) return false
+        observed = step.uiAssertionText("observed") ?: return false
+    }
+    return observed != null && receipt.uiAssertionText("observed") == observed
+}
+
+private fun JsonObject.uiAssertionText(field: String): String? =
+    (get(field) as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
+        ?.takeIf { it.isNotBlank() && it.length <= 160 && '\u0000' !in it }
 
 /** Also used when the host directly runs the built-in test tool after the user narrows scope. */
 internal fun studioProjectTestTimelineOutcome(

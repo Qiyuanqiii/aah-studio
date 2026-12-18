@@ -44,6 +44,35 @@ class StudioTimelineReceiptTest {
     }
 
     @Test
+    fun uiVerificationRequiresHostAssertionsRatherThanASnapshotOrSuccessEnvelope() {
+        val verified = """{"status":"VERIFIED","initial":"Count 0","steps":[
+            {"status":"VERIFIED","clicked":"Increment","observed":"Count 1"}],
+            "observed":"Count 1","visual":"private visual marker"}"""
+        val initialOnly = """{"status":"VERIFIED","initial":"Count 0","steps":[],"observed":"Count 0"}"""
+        val stepsOnly = """{"status":"VERIFIED","steps":[
+            {"status":"VERIFIED","clicked":"Increment","observed":"Count 1"}],"observed":"Count 1"}"""
+        for (body in listOf(verified, initialOnly, stepsOnly)) {
+            assertEquals(StudioTimelineState.PASSED to null,
+                studioToolTimelineOutcome("verify_project_ui", result(true, body)))
+        }
+        val snapshot = """{"snapshot":"private snapshot token","observations":[{"text":"Count 0"}]}"""
+        val negatives = listOf(snapshot, "VERIFIED",
+            """{"status":"VERIFIED","steps":[],"observed":"Count 0"}""",
+            """{"status":"VERIFIED","initial":0,"steps":[],"observed":"Count 0"}""",
+            """{"status":"VERIFIED","initial":"Count 0","steps":[],"observed":"Count 1"}""",
+            verified.replace("Increment", ""),
+            verified.replaceFirst("Count 1", "different step result"),
+            verified.replace("clicked", "untrusted_argument"),
+            verified.replace("\"status\":\"VERIFIED\",\"clicked\"", "\"status\":\"CLICK_SUBMITTED\",\"clicked\""))
+        for (body in negatives) {
+            assertEquals(StudioTimelineState.UNCONFIRMED to null,
+                studioToolTimelineOutcome("verify_project_ui", result(true, body)))
+        }
+        assertEquals(StudioTimelineState.UNCONFIRMED to null,
+            studioToolTimelineOutcome("verify_project_ui", result(false, verified)))
+    }
+
+    @Test
     fun workerSubmissionAndStatusQueryNeverBecomeTestResults() {
         assertEquals("提交 Gradle 作业", studioToolTimelineLabel("gradle_start_job"))
         val submitted = """{"state":"submitted","job_id":"sample job"}"""

@@ -93,6 +93,29 @@ class StudioPublicWorkRecordTest {
         assertTrue(Json.parseToJsonElement("""{"steps":["unexpected"]}""").readPublicWork().isEmpty())
     }
 
+    @Test fun replacingAModelDraftDoesNotClaimCancellation() {
+        val timeline = StudioTaskTimeline()
+        val progress = StudioLiveModelProgress(timeline, { it }, { true })
+        progress.accept(StudioVisibleTextEvent.Started(1))
+        progress.accept(StudioVisibleTextEvent.Text(1, "first private draft"))
+        assertEquals("first private draft", timeline.state.value.text)
+
+        progress.accept(StudioVisibleTextEvent.Started(2))
+        progress.accept(StudioVisibleTextEvent.Text(1, "late private draft"))
+        progress.accept(StudioVisibleTextEvent.Finished(1, true))
+        assertEquals(null, timeline.state.value.text)
+        assertEquals(StudioTimelineState.UNCONFIRMED, timeline.state.value.rows.first().state)
+        assertEquals(StudioTimelineState.WAITING, timeline.state.value.rows.last().state)
+
+        progress.accept(StudioVisibleTextEvent.Text(2, "current public reply draft"))
+        assertEquals("current public reply draft", timeline.state.value.text)
+        progress.accept(StudioVisibleTextEvent.Finished(2, true))
+        val checkpoint = StudioPublicWorkAttempt.capture(1, timeline.state.value.rows)
+        assertEquals(listOf(StudioPublicWorkState.UNCONFIRMED, StudioPublicWorkState.PASSED),
+            checkpoint.steps.map { it.state })
+        assertFalse(listOf(checkpoint).publicWorkJson().toString().contains("draft"))
+    }
+
     @Test fun conversationReadsConfirmedTimelineWithoutReadingAnAssistantDraft() {
         val scope = StudioTaskScope(TaskMode.CODE, null, "https://example.test/responses", "model")
         val run = StudioRun(RunKind.MODEL, "local", ApprovalMode.REQUEST, phase = RunPhase.ACTIVE, attempt = 1)

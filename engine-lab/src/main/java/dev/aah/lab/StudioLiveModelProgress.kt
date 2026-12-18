@@ -13,7 +13,8 @@ internal class StudioLiveModelProgress(
         when (event) {
             is StudioVisibleTextEvent.Started -> if (timeline.beginRequest(event.requestId)) {
                 pending?.let { (_, old) ->
-                    timeline.finish(old, StudioTimelineState.CANCELLED, "有更新的模型请求，不再显示此草稿")
+                    // The draft was superseded. No provider receipt established cancellation.
+                    timeline.finish(old, StudioTimelineState.UNCONFIRMED)
                 }
                 pending = event.requestId to timeline.begin("模型请求", StudioTimelineState.WAITING)
             }
