@@ -5,18 +5,22 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 import kotlin.concurrent.thread
 
 internal class Aapt2(private val app: Context) {
-    suspend fun run(directory: File, stage: String, arguments: List<String>) {
-        val executable = File(app.applicationInfo.nativeLibraryDir, "libaah_aapt2.so")
+    val executable = File(app.applicationInfo.nativeLibraryDir, "libaah_aapt2.so")
+    val libraryRevision by lazy {
+        val revision = app.assets.open("apk-pack/aapt2-libs.sha256").bufferedReader().use { it.readText().trim() }
+        check(revision.matches(Regex("[a-f0-9]{64}"))) { "无效的 AAPT2 库版本标识" }
+        revision
+    }
+
+    suspend fun run(directory: File, dependencies: File, stage: String, arguments: List<String>) {
+        currentCoroutineContext().ensureActive()
         check(executable.canExecute()) { "APK 中缺少可执行的 AAPT2" }
-        val dependencies = libraries()
         val process = ProcessBuilder(listOf(executable.absolutePath) + arguments)
             .directory(directory)
             .redirectErrorStream(true)
@@ -43,6 +47,7 @@ internal class Aapt2(private val app: Context) {
                 currentCoroutineContext().ensureActive()
                 check(System.nanoTime() < deadline) { "$stage 超时" }
             }
+            currentCoroutineContext().ensureActive()
             reader.join(2000)
             check(process.exitValue() == 0) { "$stage 失败\n${synchronized(output) { output.toString().trim() }}" }
         } finally {
@@ -51,34 +56,25 @@ internal class Aapt2(private val app: Context) {
         }
     }
 
-    private fun libraries(): File = synchronized(extractionLock) {
-        val revision = app.assets.open("apk-pack/aapt2-libs.sha256").bufferedReader().use { it.readText().trim() }
-        check(revision.matches(Regex("[a-f0-9]{64}"))) { "无效的 AAPT2 库版本标识" }
-        val cache = File(app.codeCacheDir, "aapt2").apply { check(isDirectory || mkdirs()) }
-        val libraries = File(cache, revision)
-        if (libraries.isDirectory) return@synchronized libraries
+    fun installLibraries(directory: File) {
+        check(directory.mkdir())
         val packed = app.assets.open("apk-pack/aapt2-libs.zip").use { it.readBytes() }
-        val digest = MessageDigest.getInstance("SHA-256").digest(packed).joinToString("") { "%02x".format(it) }
-        check(digest == revision) { "AAPT2 库校验失败" }
-        val temporary = Files.createTempDirectory(cache.toPath(), "unpack-").toFile()
-        try {
-            ZipInputStream(packed.inputStream()).use { zip ->
-                while (true) {
-                    val entry = zip.nextEntry ?: break
-                    check(!entry.isDirectory && entry.name.matches(Regex("lib[A-Za-z0-9_.+\\-]+"))) {
-                        "无效的 AAPT2 库名称 ${entry.name}"
-                    }
-                    val destination = File(temporary, entry.name)
-                    destination.outputStream().use { zip.copyTo(it) }
-                    check(destination.setReadOnly()) { "无法保护 AAPT2 库 ${entry.name}" }
+        check(MessageDigest.getInstance("SHA-256").digest(packed).toHexString() == libraryRevision) { "AAPT2 库校验失败" }
+        ZipInputStream(packed.inputStream()).use { zip ->
+            while (true) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                val entry = zip.nextEntry ?: break
+                check(!entry.isDirectory && entry.name.matches(Regex("lib[A-Za-z0-9_.+\\-]+"))) {
+                    "无效的 AAPT2 库名称 ${entry.name}"
                 }
+                val destination = File(directory, entry.name)
+                check(destination.createNewFile())
+                destination.outputStream().use { zip.copyTo(it) }
+                check(destination.setReadOnly()) { "无法保护 AAPT2 库 ${entry.name}" }
             }
-            Files.move(temporary.toPath(), libraries.toPath(), ATOMIC_MOVE)
-            libraries
-        } finally {
-            temporary.deleteRecursively()
         }
     }
-
-    private companion object { val extractionLock = Any() }
 }
+
+internal fun compileResourceArguments(resources: String, output: String) =
+    listOf("compile", "--dir", resources, "-o", output)

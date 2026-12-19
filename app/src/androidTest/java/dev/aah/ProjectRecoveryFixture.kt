@@ -33,7 +33,7 @@ internal class ProjectRecoveryFixture private constructor(
     val testCalls = AtomicInteger()
     val artifact = AtomicReference<File?>()
     private val artifacts = CopyOnWriteArrayList<File>()
-    private val project = ProjectRecoveryTools.open(app, uri, { reports.add(it) }, { output ->
+    val project = ProjectRecoveryTools.open(app, uri, { reports.add(it) }, { output ->
         if (output != null) artifacts.add(output)
         artifact.set(output)
     })

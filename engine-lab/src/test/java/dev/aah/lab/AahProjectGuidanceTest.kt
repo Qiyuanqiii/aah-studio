@@ -81,6 +81,18 @@ class AahProjectGuidanceTest {
         assertFalse("write_file" in readOnly || "compile_test" in readOnly || "patch_source" in readOnly)
     }
 
+    @Test fun exactReplacementAndRecheckGuidanceOnlyUseAvailableCapabilities() {
+        val patch = aahCodingInstructions(TaskMode.CODE, setOf("read_source", "patch_source", "compile_test"))
+        assertTrue("shortest unique substring verbatim" in patch && "old_text" in patch && "new_text" in patch)
+        assertTrue("Exclude indentation and surrounding lines" in patch)
+        assertFalse("write_file" in patch || "subtotal" in patch || "discount" in patch)
+        val source = aahCodingInstructions(TaskMode.CODE, setOf("read_file", "write_file", "compile_test"))
+        assertTrue("all test assertions" in source && "before rerunning it" in source)
+        assertFalse("old_text" in source || "patch_source" in source)
+        val read = aahCodingInstructions(TaskMode.CODE, setOf("read_source"))
+        assertFalse("old_text" in read || "new_text" in read || "compile_test" in read)
+    }
+
     @Test fun proactiveProgressIsScopedToTheAvailableToolAndDoesNotClaimExecution() {
         for (mode in listOf(TaskMode.CODE, TaskMode.PROJECT, TaskMode.NEW_PROJECT)) {
             val rules = aahCodingInstructions(mode, setOf(STUDIO_UPDATE_TASK_PROGRESS))

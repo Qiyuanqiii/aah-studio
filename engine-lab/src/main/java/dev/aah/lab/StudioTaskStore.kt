@@ -266,6 +266,13 @@ internal class StudioTaskStore @JvmOverloads constructor(
 
     fun save(record: StudioTaskRecord): StudioTaskRecord = save(record, starting = false)
 
+    /** A freshly submitted or cancelled turn may have taken ownership since tasks() returned. */
+    fun restore(snapshot: StudioTaskRecord, resumed: StudioRun): StudioTaskRecord? = synchronized(lock) {
+        val current = read().scoped(snapshot.scope, snapshot.sessionId)
+        if (current != snapshot || current.status != StudioTaskStatus.RUNNING) return@synchronized null
+        if (current.run == resumed) current else save(current.copy(run = resumed))
+    }
+
     fun saveDisplayedCompletion(record: StudioTaskRecord, reply: String): StudioTaskRecord =
         save(record, starting = false, displayReply = reply)
 

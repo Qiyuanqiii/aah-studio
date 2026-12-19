@@ -12,8 +12,9 @@ internal class AahRequestHistory(restored: List<JsonObject>) {
 
         fun add(item: JsonObject) {
             items += item
-            // The required input always includes the task. Each extra JSON item adds one comma.
-            if (!required) bytes += item.wireBytes() + 1
+            // Count immutable items once, including their separator. The envelope accounts
+            // for the missing first comma when there is no developer prefix.
+            bytes += item.wireBytes() + 1
         }
 
         fun excerptOutputs() = Block(required, decisions).also { block ->
@@ -73,18 +74,20 @@ internal class AahRequestHistory(restored: List<JsonObject>) {
         }
     }
 
-    data class Window(val items: List<JsonObject>, val notice: String)
+    data class Window(val items: List<JsonObject>, val notice: String, val itemBytes: Int)
 
     // Measuring the mandatory envelope may take several passes. Only the final
     // window may be projected or acquire a pending developer checkpoint.
-    fun fit(limit: Int, log: (String) -> Unit, assemble: (List<JsonObject>, String) -> JsonObject): Window {
-        var extra = blocks.sumOf { it.bytes }
+    fun fit(limit: Int, log: (String) -> Unit, envelopeBytes: (String) -> Int): Window {
+        var extra = blocks.sumOf { if (it.required) 0 else it.bytes }
         var hint = if (shortened) notice() else ""
-        fun available() = limit - assemble(blocks.filter { it.required }.flatMap { it.items }, hint).wireBytes()
+        var fixed = envelopeBytes(hint)
+        fun available() = limit - fixed - blocks.sumOf { if (it.required) it.bytes else 0 }
         var room = available()
         if (extra > room) {
             if (!shortened) {
                 hint = notice()
+                fixed = envelopeBytes(hint)
                 room = available()
             }
             // A single user decision can arrive alongside many large reads. Pin the actual
@@ -116,8 +119,6 @@ internal class AahRequestHistory(restored: List<JsonObject>) {
             if (!shortened) log("已在本地精简模型上下文，保留任务和工具执行记录")
             shortened = true
         }
-        return Window(blocks.flatMap { it.items }, hint)
+        return Window(blocks.flatMap { it.items }, hint, blocks.sumOf { it.bytes })
     }
 }
-
-internal fun JsonObject.wireBytes() = toString().toByteArray(Charsets.UTF_8).size

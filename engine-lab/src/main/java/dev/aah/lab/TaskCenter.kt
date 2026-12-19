@@ -326,6 +326,9 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
                     style = MaterialTheme.typography.bodyMedium)
                 if (run.requests > 0) {
                     Text(run.inputCacheSummary(), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    run.requestMetricLines().forEach { line ->
+                        Text(line, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    }
                     Text(item.scope.contextWindowSummary(run.latestMainInputTokens),
                         style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 }

@@ -22,6 +22,19 @@ internal class AahResponses(private val turn: AgentTurn) {
     private val progress = if (turn.mode.androidProject && tools.isNotEmpty()) {
         ProjectProgress(turn.tools.any { it["name"] == JsonPrimitive("build_apk") }, turn.projectPreflight)
     } else null
+    private val rules = progress?.let { message("developer", turn.instructions) }
+    private val envelope = buildJsonObject {
+        put("model", turn.model)
+        put("store", false)
+        put("stream", true)
+        put("include", JsonArray(listOf(JsonPrimitive("reasoning.encrypted_content"))))
+        put("tools", tools)
+        put("tool_choice", "auto")
+        if (rules == null) put("instructions", turn.instructions) else put("parallel_tool_calls", true)
+        put("input", JsonArray(listOfNotNull(rules)))
+    }
+    // Each history item includes a comma. Only a project already has an initial item.
+    private val envelopeBytes = envelope.wireBytes() - if (rules == null) 1 else 0
     private var checkpoints = if (turn.replayProjectCheckpoints && progress != null) FlashCheckpoints() else null
     private val served = mutableMapOf<String, AahCall>()
     private var remaining = turn.mode.toolCalls
@@ -49,49 +62,45 @@ internal class AahResponses(private val turn: AgentTurn) {
         })
     }
 
-    fun request(limit: Int = MAX_MODEL_REQUEST_BYTES): JsonObject {
+    fun request(limit: Int = MAX_MODEL_REQUEST_BYTES) = measuredRequest(limit).body
+
+    fun measuredRequest(limit: Int = MAX_MODEL_REQUEST_BYTES): ModelRequest {
         // Read the shared budget only once, even when the outgoing history needs shortening.
         val requests = if (progress != null) turn.remainingRequests?.invoke() else null
         val snapshot = progress?.summary(requests)
-        val (input, notice) = history.fit(limit, turn.log) { items, hint -> request(items, snapshot, hint) }
+        var header = envelope
+        var tail: JsonObject? = null
+        var fixedBytes = envelopeBytes
+        val (input, notice, itemBytes) = history.fit(limit, turn.log) { hint ->
+            if (snapshot != null) {
+                val current = message("developer", snapshot + hint)
+                tail = current
+                fixedBytes = envelopeBytes + current.wireBytes() + 1
+            } else if (hint.isNotEmpty()) {
+                header = JsonObject(envelope + ("instructions" to JsonPrimitive(turn.instructions + hint)))
+                fixedBytes = header.wireBytes() - 1
+            }
+            fixedBytes
+        }
 
         // Never displace a real receipt or suppress a shortening notice for a cache hint.
         // A local repack also invalidates the pending checkpoint of the unsent attempt.
         if (notice.isNotEmpty() || limit != MAX_MODEL_REQUEST_BYTES) checkpoints = null
-        if (progress != null) {
-            val replay = checkpoints?.project(tools, message("developer", turn.instructions), input) { first ->
+        if (progress != null && rules != null && checkpoints != null) {
+            val replay = checkpoints?.project(rules, input, envelopeBytes + itemBytes) { first ->
                 message("developer", progress.checkpoint(requests, first))
             }
             if (replay != null) {
-                val projected = request(input, snapshot, notice, replay)
-                if (projected.wireBytes() <= limit) return projected
-                checkpoints = null
+                return ModelRequest(JsonObject(header + ("input" to replay.input)), replay.wireBytes)
             }
+            checkpoints = null
         }
-        return request(input, snapshot, notice)
-    }
-
-    private fun request(
-        input: List<JsonObject>, snapshot: String?, notice: String, replay: JsonArray? = null,
-    ) = buildJsonObject {
-        put("model", turn.model)
-        put("store", false)
-        put("stream", true)
-        put("include", JsonArray(listOf(JsonPrimitive("reasoning.encrypted_content"))))
-        put("tools", tools)
-        put("tool_choice", "auto")
-        if (snapshot == null) {
-            put("instructions", turn.instructions + notice)
-            put("input", JsonArray(input))
-        } else {
-            put("parallel_tool_calls", true)
-            // Keep the current snapshot out of history and all call/output pairs intact.
-            put("input", replay ?: buildJsonArray {
-                add(message("developer", turn.instructions))
-                input.forEach { add(it) }
-                add(message("developer", snapshot + notice))
-            })
+        val items = if (rules == null) JsonArray(input) else buildJsonArray {
+            add(rules)
+            input.forEach { add(it) }
+            add(requireNotNull(tail))
         }
+        return ModelRequest(JsonObject(header + ("input" to items)), fixedBytes + itemBytes)
     }
 
     fun accept(output: JsonArray, omitPublicSummaryFromReplay: Boolean = false): AahBatch {

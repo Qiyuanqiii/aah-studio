@@ -30,7 +30,9 @@ class AahFlashHistoryTest {
             responses.record(call, receipt(if (call.id == "decision") answer else "文".repeat(10_000)))
         }
 
-        val compact = responses.request()
+        val measured = responses.measuredRequest()
+        val compact = measured.body
+        assertEquals(compact.wireBytes(), measured.wireBytes)
         assertEquals(2, polls)
         assertTrue(compact.wireBytes() <= MAX_MODEL_REQUEST_BYTES)
         assertTrue("history was shortened" in compact.aahProgress())

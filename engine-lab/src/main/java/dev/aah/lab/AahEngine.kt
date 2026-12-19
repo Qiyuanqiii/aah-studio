@@ -12,14 +12,14 @@ internal class AahEngine private constructor(
     private val transport: Transport,
 ) : AgentEngine {
     private fun interface Transport {
-        suspend fun request(body: JsonObject): AahResponse
+        suspend fun request(request: ModelRequest): AahResponse
     }
 
     constructor(reportLocalLimit: (String) -> Unit = {}, request: suspend (JsonObject) -> JsonArray) :
-        this(reportLocalLimit, Transport { AahResponse(request(it)) })
+        this(reportLocalLimit, Transport { AahResponse(request(it.body)) })
 
     companion object {
-        fun withTransport(reportLocalLimit: (String) -> Unit = {}, request: suspend (JsonObject) -> AahResponse) =
+        fun withTransport(reportLocalLimit: (String) -> Unit = {}, request: suspend (ModelRequest) -> AahResponse) =
             AahEngine(reportLocalLimit, Transport { request(it) })
     }
 
@@ -109,13 +109,13 @@ internal class AahEngine private constructor(
     }
 
     private suspend fun send(responses: AahResponses): AahResponse = try {
-        transport.request(responses.request())
+        transport.request(responses.measuredRequest())
     } catch (failure: AahRequestFailure) {
         // Provider options may add bytes at the boundary. Only a local, unsent request can
         // be repacked once; an upstream rejection must never replay a one-shot POST.
         val limit = failure.localInputLimit ?: throw failure
         currentCoroutineContext().ensureActive()
-        transport.request(responses.request(limit))
+        transport.request(responses.measuredRequest(limit))
     }
 
     private fun displayedAnswer(answer: String): String {

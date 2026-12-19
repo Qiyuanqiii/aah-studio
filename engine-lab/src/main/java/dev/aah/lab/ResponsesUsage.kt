@@ -9,6 +9,7 @@ internal data class ResponsesUsage(
     val cachedTokens: Long?,
     val tokensPerSecond: Double? = null,
     val completed: Boolean = true,
+    val firstOutputMs: Long? = null,
 )
 
 internal data class InputCache(val input: Long, val cached: Long, val reports: Int) {
@@ -72,6 +73,14 @@ internal fun JsonObject.readInputCache(): InputCache? {
     return InputCache(input, cached, reports.toInt())
 }
 
+internal fun InputCache?.record(report: ResponsesUsage, requests: Int): InputCache? {
+    val nextInput = report.inputTokens ?: return this
+    val nextCached = report.cachedTokens ?: return this
+    val covered = this?.reports ?: 0
+    if (covered >= requests) return this
+    return InputCache((this?.input ?: 0L) + nextInput, (this?.cached ?: 0L) + nextCached, covered + 1)
+}
+
 // Clear the previous speed when a main request starts, even if that request never completes.
 internal fun StudioRun.recordModelRequest(main: Boolean) = copy(
     requests = requests + 1,
@@ -84,10 +93,7 @@ internal fun StudioRun.withResponseUsage(report: ResponsesUsage, main: Boolean):
     val delta = report.totalTokens ?: 0L
     val total = if (tokens > Long.MAX_VALUE - delta) Long.MAX_VALUE else tokens + delta
     val input = report.inputTokens
-    val reports = inputCache?.reports ?: 0
-    val cache = if (input != null && report.cachedTokens != null && reports < requests) {
-        InputCache((inputCache?.input ?: 0L) + input, (inputCache?.cached ?: 0L) + report.cachedTokens, reports + 1)
-    } else inputCache
+    val cache = inputCache.record(report, requests)
     // Auxiliary providers (subtasks, summaries, image checks) must not replace this value.
     val completedMain = main && report.completed
     val latest = if (completedMain) input else latestMainInputTokens
@@ -97,6 +103,6 @@ internal fun StudioRun.withResponseUsage(report: ResponsesUsage, main: Boolean):
 }
 
 internal fun StudioRun.inputCacheSummary(): String {
-    val totals = inputCache ?: return "输入缓存命中 —"
+    val totals = inputCache ?: return if (requests > 0) "输入缓存命中 — · 已统计 0 / $requests 次请求" else "输入缓存命中 —"
     return "输入缓存命中 ${totals.cached} / ${totals.input} tokens（${totals.hitPercent}） · 已统计 ${totals.reports} / $requests 次请求"
 }

@@ -87,20 +87,24 @@ internal class StudioQueue(
                 val saved = withContext(Dispatchers.IO) {
                     try { library.migrate(app, project) }
                     catch (failure: Exception) { error.value = "旧 APK 归档失败 · ${failure.message}" }
-                    store.tasks()
+                    StudioQueueRestore(store.tasks())
                 }
-                for (item in saved) {
-                    // A submission made while migration was on IO is already owned by this process.
-                    if (records.value.any { it.changeId == item.changeId }) continue
-                    if (item.status != StudioTaskStatus.RUNNING) {
-                        publish(item)
-                        continue
+                try {
+                    for (item in saved.pending) {
+                        if (jobs.containsKey(item.changeId)) continue
+                        val run = item.run ?: StudioRun(RunKind.MODEL, item.target?.substringAfterLast("%2F") ?: "本机",
+                            ApprovalMode.REQUEST, phase = RunPhase.ACTIVE, attempt = 1)
+                        val record = withContext(Dispatchers.IO) {
+                            store.restore(item, item.recoverRun(run))
+                        } ?: continue
+                        // Do not replace an owner that started or finished while the store was saving.
+                        synchronized(this@StudioQueue) {
+                            if (records.value.none { it.changeId == item.changeId }) register(record)
+                        }
                     }
-                    val run = item.run ?: StudioRun(RunKind.MODEL, item.target?.substringAfterLast("%2F") ?: "本机",
-                        ApprovalMode.REQUEST, phase = RunPhase.ACTIVE, attempt = 1)
-                    val resumed = item.recoverRun(run)
-                    val record = withContext(Dispatchers.IO) { store.save(item.copy(run = resumed)) }
-                    register(record)
+                } finally {
+                    // Publish the archive once, after the smaller set of live tasks.
+                    records.update(saved::merge)
                 }
                 if (next() != null && screen.get()?.lifecycle?.currentState == Lifecycle.State.RESUMED) start()
             } catch (e: Exception) {

@@ -86,6 +86,17 @@ public final class ProjectRecoveryTools {
             tokens -> { usage.accept(tokens); return Unit.INSTANCE; });
     }
 
+    static CodexProvider measuredProvider(ProviderSettings settings, TaskMode mode, java.util.Set<String> tools,
+                                         OkHttpClient client, int requestLimit, EngineRequestSamples samples, LongConsumer usage) {
+        return new CodexProvider(settings, tools, mode,
+            line -> Unit.INSTANCE, client.newBuilder(), requestLimit, () -> true,
+            tokens -> { usage.accept(tokens); return Unit.INSTANCE; },
+            report -> {
+                samples.usage(report.getInputTokens(), report.getCachedTokens(), report.getCompleted());
+                return Unit.INSTANCE;
+            });
+    }
+
     static String readSource(Context context, Uri uri, String path) {
         return new AndroidProjectTree(context, uri).readFile(path);
     }

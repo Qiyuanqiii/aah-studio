@@ -1,6 +1,7 @@
 package dev.aah.lab.compiler
 
 import android.content.Context
+import android.os.Build
 import com.android.tools.r8.D8
 import com.android.tools.r8.D8Command
 import com.android.tools.r8.Diagnostic
@@ -10,6 +11,7 @@ import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.nio.file.Files
+import java.util.concurrent.CancellationException
 import org.eclipse.jdt.core.compiler.batch.BatchCompiler
 
 class DeviceCompiler(context: Context) {
@@ -59,13 +61,15 @@ class DeviceCompiler(context: Context) {
         }
     }
 
-    internal fun compileComposeApp(
+    @JvmOverloads internal fun compileComposeApp(
         appDirectory: File,
         workDirectory: File,
         sdk: ComposeSdk,
         generatedSources: List<File>,
         minSdk: Int,
         dependencies: ComposeBuildDependencies,
+        cacheScope: String? = null,
+        cacheObserver: (String, Boolean) -> Unit = { _, _ -> },
     ): ComposeCompilation {
         val appRoot = workspaceRoot(appDirectory)
         val build = Files.createTempDirectory(workspaceRoot(workDirectory).toPath(), "compose-classes-").toFile()
@@ -88,30 +92,59 @@ class DeviceCompiler(context: Context) {
             "Maven 依赖必须是应用私有目录中的 JAR 文件"
         }
         val runtimeEntries = prepareMavenRuntimeEntries(mavenJars, sdk, File(build, "maven-runtime"))
-        val libraryClasses = compileJavaLibraries(libraries, appRoot, build)
-        val resourceClasses = if (generatedSources.isEmpty()) emptyList() else {
-            listOf(File(build, "resources").apply {
-                check(mkdir())
-                compileJava(generatedSources, this, sdk.androidJar, sdk.classpath)
-            })
+        val cache = ProjectCompilationCache(File(appContext.codeCacheDir, "project-compilation"), cacheObserver)
+        val mainOutput = File(build, "main")
+        val javaApi = if (libraries.isEmpty()) null else copyAsset(build, "java-api.jar")
+        val librarySources = libraries.associate { it.name to javaLibrarySources(it, appRoot) }
+        val libraryClasses = libraries.mapIndexed { index, module ->
+            module.name to File(mainOutput, "java-library-$index")
+        }.toMap()
+        val mainKey = cacheScope?.let {
+            val kotlinRevision = appContext.assets.open("kotlin-host/runtime.sha256").bufferedReader().use { it.readText().trim() }
+            CompilationFingerprint.main(
+                it, appRoot, generatedSources, dependencies.copy(javaLibraries = libraries), sdk, kotlinRevision,
+                Build.SUPPORTED_ABIS.joinToString(), minSdk, javaApi,
+            )
         }
+        val resourceClasses = if (generatedSources.isEmpty()) emptyList() else listOf(File(mainOutput, "resources"))
         val toolchain = KotlinToolchain(appContext)
         val directLibraries = dependencies.projectDependencies.distinct().map(libraryClasses::getValue)
         val classpath = sdk.classpath + resourceClasses + directLibraries + dependencies.mavenJars.distinct()
-        val mainClasses = compileSourceFiles(
-            main, File(build, "main-classes"), sdk.androidJar, classpath, toolchain, compose = true,
-        )
-        val installedClasses = classFiles(mainClasses + resourceClasses).map { it.file }.toList()
-        val libraryProgram = classFiles(libraryClasses.values.toList()).map { it.file }.toList()
-        val projectDex = dexCompose(installedClasses + libraryProgram + mavenJars, sdk.classpath, sdk.androidJar, minSdk, File(build, "app-dex"))
+        val classes = File(mainOutput, "main-classes")
+        val dex = File(mainOutput, "app-dex")
+        cache.materialize("main", mainKey, mainOutput) {
+            for (module in libraries) {
+                val output = libraryClasses.getValue(module.name).apply { check(mkdir()) }
+                val sources = librarySources.getValue(module.name)
+                if (sources.isEmpty()) continue
+                val cp = module.projectDependencies.distinct().map(libraryClasses::getValue) + module.mavenJars.distinct()
+                try {
+                    compileJava(sources, output, checkNotNull(javaApi), cp)
+                } catch (error: IllegalStateException) {
+                    throw IllegalStateException("Java 库 :${module.name} 编译失败。\n${error.message}", error)
+                }
+            }
+            for (resources in resourceClasses) {
+                check(resources.mkdir())
+                compileJava(generatedSources, resources, sdk.androidJar, sdk.classpath)
+            }
+            val compiled = compileSourceFiles(main, classes, sdk.androidJar, classpath, toolchain, compose = true)
+            val program = classFiles(compiled + resourceClasses + libraryClasses.values).map { it.file }.toList()
+            dexCompose(program + mavenJars, sdk.classpath, sdk.androidJar, minSdk, dex)
+            true
+        }
+        val mainClasses = classDirectories(classes)
+        val projectDex = dexFiles(dex).also { check(it.isNotEmpty()) { "D8 did not produce DEX." } }
 
         val tests = try {
             val testSources = composeSources(appRoot, "test")
             if (testSources.java.isEmpty() && testSources.kotlin.isEmpty()) null else runComposeTests(
                 testSources, build, sdk, classpath, (classpath + libraryClasses.values + mavenJars).distinct(),
-                mainClasses, projectDex, toolchain, minSdk,
+                mainClasses, projectDex, toolchain, minSdk, appRoot, cache, mainKey,
             )
         } catch (error: InterruptedException) {
+            throw error
+        } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             Result("test", false, 0, 0, (error.message ?: error.javaClass.simpleName).replace(build.path, ".").take(TestIpc.MAX_OUTPUT))
@@ -137,38 +170,22 @@ class DeviceCompiler(context: Context) {
         return sorted.values.toList()
     }
 
-    private fun compileJavaLibraries(modules: List<JavaLibraryModule>, appRoot: File, build: File): Map<String, File> {
-        if (modules.isEmpty()) return emptyMap()
-        val javaApi = copyAsset(build, "java-api.jar")
-        val libraries = linkedMapOf<String, File>()
+    private fun javaLibrarySources(module: JavaLibraryModule, appRoot: File): List<File> {
         val snapshot = checkNotNull(appRoot.parentFile).toPath()
-        for ((index, module) in modules.withIndex()) {
-            val root = workspaceRoot(module.directory)
-            require(root.toPath().startsWith(snapshot) && root != appRoot) { "Java 库 :${module.name} 不在所选工程快照中" }
-            val sourceRoot = projectFile(root, "src")
-            val javaRoot = projectFile(root, "src/main/java").toPath()
-            val sources = sourceRoot.walkTopDown().onEnter { directory ->
-                checkInterrupted()
-                require(directory == directory.canonicalFile) { "Java 库源码目录必须在工程快照中" }
-                true
-            }.filter(File::isFile).onEach { file ->
-                checkInterrupted()
-                require(file == file.canonicalFile && file.toPath().startsWith(javaRoot) && file.extension == "java") {
-                    "Java 库 :${module.name} 仅支持 src/main/java 中的 Java 源码：${file.relativeTo(root)}"
-                }
-            }.sorted().toList()
-            val output = File(build, "java-library-$index").apply { check(mkdir()) }
-            val classpath = module.projectDependencies.distinct().map(libraries::getValue) + module.mavenJars.distinct()
-            if (sources.isNotEmpty()) {
-                try {
-                    compileJava(sources, output, javaApi, classpath)
-                } catch (error: IllegalStateException) {
-                    throw IllegalStateException("Java 库 :${module.name} 编译失败。\n${error.message}", error)
-                }
+        val root = workspaceRoot(module.directory)
+        require(root.toPath().startsWith(snapshot) && root != appRoot) { "Java 库 :${module.name} 不在所选工程快照中" }
+        val sourceRoot = projectFile(root, "src")
+        val javaRoot = projectFile(root, "src/main/java").toPath()
+        return sourceRoot.walkTopDown().onEnter { directory ->
+            checkInterrupted()
+            require(directory == directory.canonicalFile) { "Java 库源码目录必须在工程快照中" }
+            true
+        }.filter(File::isFile).onEach { file ->
+            checkInterrupted()
+            require(file == file.canonicalFile && file.toPath().startsWith(javaRoot) && file.extension == "java") {
+                "Java 库 :${module.name} 仅支持 src/main/java 中的 Java 源码：${file.relativeTo(root)}"
             }
-            libraries[module.name] = output
-        }
-        return libraries
+        }.sorted().toList()
     }
 
     /** The external project is already a private, size-limited snapshot. Compile it in place. */
@@ -202,28 +219,50 @@ class DeviceCompiler(context: Context) {
         projectDex: List<File>,
         toolchain: KotlinToolchain,
         minSdk: Int,
+        appRoot: File,
+        cache: ProjectCompilationCache,
+        mainKey: String?,
     ): Result {
         val junit = listOf(copyAsset(build, "junit-api.jar"), copyAsset(build, "hamcrest-api.jar"))
-        val classes = compileSourceFiles(
-            sources, File(build, "test-classes"), sdk.androidJar, classpath + mainClasses + junit,
-            toolchain, compose = true, friendPaths = mainClasses,
-        )
-        val compiledTests = classFiles(classes).toList()
-        val names = compiledTests.filter { it.name.endsWith("Test") && '$' !in it.file.name }.map { it.name }.sorted()
+        val testKey = mainKey?.let { CompilationFingerprint.test(it, appRoot, junit) }
+        val output = File(build, "test")
+        val classes = File(output, "test-classes")
+        val dexOutput = File(output, "test-dex")
+        var compiledNames: List<String>? = null
+        cache.materialize("test", testKey, output) {
+            val compiled = compileSourceFiles(
+                sources, classes, sdk.androidJar, classpath + mainClasses + junit, toolchain,
+                compose = true, friendPaths = mainClasses,
+            )
+            val tests = classFiles(compiled).toList()
+            val names = testNames(tests)
+            compiledNames = names
+            if (names.isEmpty()) return@materialize false
+            val dex = dexCompose(tests.map { it.file }, dexClasspath + mainClasses + junit,
+                sdk.androidJar, minSdk, dexOutput).single()
+            dex.length() in 1..TestIpc.MAX_DEX_BYTES.toLong()
+        }
+        // Rediscover the classes on every hit. Only the isolated runner can produce a result.
+        val names = compiledNames ?: testNames(classFiles(classDirectories(classes)).toList())
         if (names.isEmpty()) return Result(
             "test", false, 0, 0, "No JUnit classes named *Test were found under app/src/test.", noTests = true,
         )
-        require(names.size <= TestIpc.MAX_CLASSES && names.all {
-            it.length <= TestIpc.MAX_CLASS_NAME && TestIpc.className.matches(it)
-        }) { "Use at most ${TestIpc.MAX_CLASSES} valid JUnit test class names." }
-        val dex = dexCompose(
-            compiledTests.map { it.file }, dexClasspath + mainClasses + junit, sdk.androidJar, minSdk, File(build, "test-dex"),
-        ).single()
+        val dex = dexFiles(dexOutput).single()
         require(dex.length() in 1..TestIpc.MAX_DEX_BYTES.toLong()) {
             "The compiled tests exceed the isolated runner's ${TestIpc.MAX_DEX_BYTES / 1024} KiB DEX limit."
         }
         checkInterrupted()
         return IsolatedTestClient(appContext).run(dex.readBytes(), names, projectDex + sdk.dependencyDex)
+    }
+
+    private fun classDirectories(root: File) = listOf(File(root, "kotlin"), File(root, "java")).filter(File::isDirectory)
+
+    private fun testNames(classes: List<CompiledClass>): List<String> {
+        val names = classes.filter { it.name.endsWith("Test") && '$' !in it.file.name }.map { it.name }.sorted()
+        require(names.size <= TestIpc.MAX_CLASSES && names.all {
+            it.length <= TestIpc.MAX_CLASS_NAME && TestIpc.className.matches(it)
+        }) { "Use at most ${TestIpc.MAX_CLASSES} valid JUnit test class names." }
+        return names
     }
 
     private fun dexCompose(program: List<File>, classpath: List<File>, androidJar: File, minSdk: Int, output: File): List<File> {

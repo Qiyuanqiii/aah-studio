@@ -69,6 +69,7 @@ internal data class StudioRun(
     val releaseBuild: Boolean = false,
     val stepProjectId: String? = null,
     val touchedProjectIds: Set<String> = emptySet(),
+    val requestMetrics: Map<ModelRequestKind, StudioRequestMetrics> = emptyMap(),
 ) {
     init { require(!releaseBuild || kind == RunKind.BUILD) { "仅手动构建可选择自有签名" } }
 
@@ -109,6 +110,9 @@ internal data class StudioRun(
         put("requests", requests)
         put("tokens", tokens)
         inputCache?.let { put("inputCache", it.json()) }
+        if (requestMetrics.isNotEmpty()) putJsonObject("requestMetrics") {
+            requestMetrics.forEach { (kind, metrics) -> put(kind.name, metrics.json()) }
+        }
         latestMainInputTokens?.let { put("latestMainInputTokens", it) }
         latestMainTokensPerSecond?.let { put("latestMainTokensPerSecond", it) }
         if (testsOnly) put("testsOnly", true)
@@ -143,6 +147,7 @@ internal data class StudioRun(
             requests = value.getValue("requests").jsonPrimitive.int,
             tokens = value.getValue("tokens").jsonPrimitive.long,
             inputCache = value.readInputCache(),
+            requestMetrics = value.readRequestMetrics(),
             latestMainInputTokens = value.reportedTokenCount("latestMainInputTokens"),
             latestMainTokensPerSecond = (value["latestMainTokensPerSecond"] as? JsonPrimitive)
                 ?.takeUnless { it.isString }?.doubleOrNull?.takeIf { it.isFinite() && it > 0 },

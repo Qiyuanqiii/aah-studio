@@ -230,9 +230,10 @@ class CodexProvider @JvmOverloads internal constructor(
     )
 
     /** The Kotlin engine stays in process. Only the Rust client needs a loopback server. */
-    private suspend fun respond(request: JsonObject): AahResponse {
+    private suspend fun respond(measured: ModelRequest): AahResponse {
         val askForSummary = requestPublicSummary()
-        val inputBytes = request.toString().toByteArray(Charsets.UTF_8).size
+        val request = measured.body
+        val inputBytes = measured.wireBytes
         val body: ByteArray
         val offered: Set<String>
         try {
@@ -267,8 +268,8 @@ class CodexProvider @JvmOverloads internal constructor(
                     var pending: StudioPendingProviderSummary? = null
                     val collectSummary: ((StudioPendingProviderSummary) -> Unit)? =
                         if (askForSummary) ({ pending = it }) else null
-                    val output = exchange(call, offered, collectPendingSummary = collectSummary) { source, names, preview ->
-                        readResponsesEvents(source, names, MAX_RESPONSE_BYTES, usage, usageDetails, nanoTime, preview) {}
+                    val output = exchange(call, offered, collectPendingSummary = collectSummary) { source, names, preview, start ->
+                        readResponsesEvents(source, names, MAX_RESPONSE_BYTES, usage, usageDetails, nanoTime, preview, start) {}
                     }
                     val publish = pending?.let { summary ->
                         { publishPublicSummary?.invoke(summary.requestId, summary.text) ?: Unit }
@@ -287,7 +288,14 @@ class CodexProvider @JvmOverloads internal constructor(
 
     private class ModelFailure(val reason: RelayFailure) : Exception()
 
-    private fun newCall(payload: JSONObject) = newCall(payload.toString().toByteArray(Charsets.UTF_8))
+    private fun newCall(payload: JSONObject): Call {
+        // The Rust relay's filtered envelope may have grown since the Content-Length check.
+        val body = payload.toString().toByteArray(Charsets.UTF_8)
+        if (body.size > MAX_MODEL_REQUEST_BYTES) {
+            throw ModelFailure(RelayFailure(RelayFailureKind.LOCAL_REQUEST, 413, "本地模型请求超过 512 KiB 上限，未发送"))
+        }
+        return newCall(body)
+    }
 
     private fun newCall(body: ByteArray): Call {
         val request = Request.Builder().url(settings.responsesUrl)
@@ -314,7 +322,7 @@ class CodexProvider @JvmOverloads internal constructor(
         call: Call,
         offered: Set<String>,
         collectPendingSummary: ((StudioPendingProviderSummary) -> Unit)? = null,
-        consume: (BufferedSource, Set<String>, StudioVisibleTextPreview?) -> T,
+        consume: (BufferedSource, Set<String>, StudioVisibleTextPreview?, Long?) -> T,
     ): T {
         val preview = liveText?.let { sink ->
             runCatching {
@@ -329,6 +337,7 @@ class CodexProvider @JvmOverloads internal constructor(
             // An approval or a build can outlast the server's HTTP/1.1 idle timeout. Discard only
             // idle sockets before the next call. Never retry a one-shot POST to discover a stale one.
             reuseBeforeMillis?.let { if (SystemClock.elapsedRealtime() >= it) http.connectionPool.evictAll() }
+            val requestStartNanos = if (usageDetails != null) nanoTime() else null
             call.execute().use { upstream ->
                 reuseBeforeMillis = modelKeepAliveMillis(upstream.header("Keep-Alive"))?.let {
                     SystemClock.elapsedRealtime() + it
@@ -347,7 +356,7 @@ class CodexProvider @JvmOverloads internal constructor(
                     invalidResponse("模型服务未返回 SSE 事件流")
                 }
                 reading = true
-                consume(responseBody.source(), offered, preview).also { clearLastFailure() }
+                consume(responseBody.source(), offered, preview, requestStartNanos).also { clearLastFailure() }
             }.also { accepted = true }
         } catch (failure: PlanFailure) {
             if (failure.stopTask) settings.chatGpt?.stop(failure.message.orEmpty())
@@ -432,7 +441,7 @@ class CodexProvider @JvmOverloads internal constructor(
     }
 
     private fun validatedResponse(
-        source: BufferedSource, offered: Set<String>, preview: StudioVisibleTextPreview?,
+        source: BufferedSource, offered: Set<String>, preview: StudioVisibleTextPreview?, start: Long?,
     ): NanoHTTPD.Response {
         val staging = responseStorage { File.createTempFile("aah-response-", ".sse") }
         try {
@@ -442,7 +451,7 @@ class CodexProvider @JvmOverloads internal constructor(
                     // Android keeps the open descriptors after unlinking. Even an app stop leaves no response file.
                     responseStorage { Files.delete(staging.toPath()) }
                     val output = writer.buffered()
-                    readResponsesEvents(source, offered, MAX_RESPONSE_BYTES, usage, usageDetails, nanoTime, preview) { line ->
+                    readResponsesEvents(source, offered, MAX_RESPONSE_BYTES, usage, usageDetails, nanoTime, preview, start) { line ->
                         responseStorage {
                             output.write(line.toByteArray(Charsets.UTF_8))
                             output.write('\n'.code)
@@ -492,7 +501,7 @@ internal fun Request.Builder.configureModelRequest(settings: ProviderSettings, b
         val input = Json.parseToJsonElement(body.toString(Charsets.UTF_8)) as? JsonObject ?: throw IllegalArgumentException()
         chatGptRequest(input, plan.model, allowed).toByteArray(Charsets.UTF_8).also {
             // Adding a namespace may grow an otherwise valid envelope. Bound the final wire bytes independently.
-            if (it.size > 512 * 1024)
+            if (it.size > MAX_MODEL_REQUEST_BYTES)
                 throw PlanFailure("ChatGPT 模型请求超过 512 KiB，未发送", tooLarge = true)
         }
     }
@@ -616,6 +625,18 @@ internal fun readResponsesEvents(
     nanoTime: () -> Long = System::nanoTime,
     visibleText: StudioVisibleTextPreview?,
     writeLine: (String) -> Unit,
+): JsonArray = readResponsesEvents(source, offered, byteLimit, usage, usageDetails, nanoTime, visibleText, null, writeLine)
+
+internal fun readResponsesEvents(
+    source: BufferedSource,
+    offered: Set<String>,
+    byteLimit: Long,
+    usage: (Long) -> Unit = {},
+    usageDetails: ((ResponsesUsage) -> Unit)? = null,
+    nanoTime: () -> Long = System::nanoTime,
+    visibleText: StudioVisibleTextPreview? = null,
+    requestStartNanos: Long?,
+    writeLine: (String) -> Unit,
 ): JsonArray {
     fun reportUnsuccessfulUsage(response: JsonObject?, status: String) {
         if (response == null || (response["status"] != null && response.string("status") != status)) return
@@ -692,7 +713,11 @@ internal fun readResponsesEvents(
                 }?.let { received - it }
                 val report = (response["usage"] as? JsonObject).responsesUsage(decodeNanos)
                 report.totalTokens?.let(usage)
-                usageDetails?.invoke(report)
+                val firstOutputMs = firstOutput?.let { first ->
+                    requestStartNanos?.let { first - it }?.takeIf { it >= 0L && received - first >= 0L }
+                        ?.div(1_000_000L)
+                }
+                usageDetails?.invoke(report.copy(firstOutputMs = firstOutputMs))
                 return output
             }
             "response.incomplete" -> {

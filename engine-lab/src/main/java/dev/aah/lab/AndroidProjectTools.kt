@@ -136,6 +136,8 @@ internal class AndroidProjectTools(
 
     var captureInput: (File) -> Unit = {}
     var captureTestInput: ((File) -> Unit)? = null
+    var cacheGrantGeneration: String? = null
+    var cacheObserver: (String, Boolean) -> Unit = { _, _ -> }
     var gradleBuild: (suspend (AndroidProjectTree) -> GradleApkResult)? = null
     private val tree: AndroidProjectTree get() = checkNotNull(currentTree) { "请先调用 create_project 创建工程" }
     val hasCreatedProject get() = createChild != null && currentTree != null
@@ -460,6 +462,7 @@ internal class AndroidProjectTools(
         val work = Files.createTempDirectory(context.cacheDir.toPath(), prefix).toFile()
         return try {
             report("正在读取工程快照")
+            val initialScope = runInterruptible { tree.compilationScope(cacheGrantGeneration) }
             runInterruptible { tree.createBuildSnapshot(rejectSigningMaterial = forApk) }.use { snapshot ->
                 if (forApk) runInterruptible { snapshot.root.checkPrivatePemIsAbsent() }
                 capture?.invoke(snapshot.root)
@@ -502,12 +505,13 @@ internal class AndroidProjectTools(
                 report("编译资源和清单")
                 val resources = builder.prepare(module, work.resolve("resources").apply { mkdirs() },
                     sdk.androidJar, sdk.dependencyAars, project.namespace, project.applicationId,
-                    project.minSdk, project.targetSdk, project.versionCode, project.versionName)
+                    project.minSdk, project.targetSdk, project.versionCode, project.versionName, cacheObserver = cacheObserver)
                 currentCoroutineContext().ensureActive()
                 report("编译项目源码、生成 DEX、运行 JUnit")
                 val compilation = runInterruptible {
+                    val scope = tree.compilationScope(cacheGrantGeneration)?.takeIf { it == initialScope }
                     compiler.compile(module, work.resolve("classes").apply { mkdirs() },
-                        sdk, resources.generatedSources, project.minSdk, dependencies)
+                        sdk, resources.generatedSources, project.minSdk, dependencies, scope, cacheObserver)
                 }
                 currentCoroutineContext().ensureActive()
                 consume(OfflineCompilation(work, project, builder, resources, sdk, compilation, signing))

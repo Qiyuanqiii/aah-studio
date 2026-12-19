@@ -8,7 +8,7 @@ from pathlib import Path
 from statistics import median
 
 ENGINES = ("CODEX", "KOTLIN")
-CASES = ("read", "java", "kotlin", "apk")
+CASES = ("read", "java", "kotlin", "apk", "rebuild")
 METRICS = ("wallMs", "firstRequestMs", "requests", "requestBytes", "upstreamMs", "toolMs", "tokens")
 
 

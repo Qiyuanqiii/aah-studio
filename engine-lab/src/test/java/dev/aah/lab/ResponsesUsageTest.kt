@@ -47,6 +47,22 @@ class ResponsesUsageTest {
         }
     }
 
+    @Test fun measuresFromRequestStartToFirstNonemptyDeltaEvenWithoutTokenCounts() {
+        fun sample(start: Long, vararg frames: Pair<Long, String>): ResponsesUsage {
+            val clock = frames.iterator()
+            val reports = mutableListOf<ResponsesUsage>()
+            readResponsesEvents(Buffer().writeUtf8(frames.joinToString("") { it.second }), emptySet(), 8192,
+                usageDetails = { reports.add(it) }, nanoTime = { clock.next().first * 1_000_000L },
+                requestStartNanos = start * 1_000_000L) {}
+            return reports.single()
+        }
+        assertEquals(120L, sample(30, 40L to delta(text = ""), 80L to delta("unrelated"),
+            150L to delta("function_call_arguments"), 180L to event("null")).firstOutputMs)
+        assertNull(sample(0, 50L to event("null")).firstOutputMs)
+        assertNull(sample(30, 20L to delta(), 50L to event("null")).firstOutputMs)
+        assertNull(sample(0, 20L to delta(), 10L to event("null")).firstOutputMs)
+    }
+
     @Test fun bufferedBurstsAndMissingOrInvalidOutputNeverProduceSpeeds() {
         val terminal = event("""{"output_tokens":60}""")
         assertNull(timed(900L to terminal).tokensPerSecond)

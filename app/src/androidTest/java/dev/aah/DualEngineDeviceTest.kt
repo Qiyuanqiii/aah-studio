@@ -61,8 +61,8 @@ class DualEngineDeviceTest {
         }
         if (args.getString("aahRequireFlash") == "true") requireFlashSettings(settings)
         val scenarios = (args.getString("aahCases") ?: "read,java,kotlin").split(",").distinct()
-        require(scenarios.all { it in setOf("read", "java", "kotlin", "apk") })
-        require("apk" !in scenarios || args.getString("projectRecovery") == "true") {
+        require(scenarios.all { it in setOf("read", "java", "kotlin", "apk", "rebuild") })
+        require(scenarios.none { it == "apk" || it == "rebuild" } || args.getString("projectRecovery") == "true") {
             "The APK task requires a disposable workspace and explicit -e projectRecovery true"
         }
         val pairs = (args.getString("aahPairs") ?: "1").toInt().also { require(it in 1..10) }
@@ -73,8 +73,11 @@ class DualEngineDeviceTest {
                 for ((index, scenario) in scenarios.withIndex()) {
                     val first = if ((pair + index) % 2 == 1) AgentEngineKind.CODEX else AgentEngineKind.KOTLIN
                     for (kind in AgentEngineKind.entries.sortedBy { it != first }) {
-                        val row = if (scenario == "apk") {
+                        val row = if (scenario == "apk" || scenario == "rebuild") {
                             ProjectRecoveryFixture.open().use { project ->
+                                if (scenario == "rebuild") {
+                                    project.tools.replaceInFile(RECOVERY_COUNTER_PATH, RECOVERY_BEFORE, RECOVERY_AFTER)
+                                }
                                 measure(requireNotNull(source), settings, scenario, kind, pair, project.workspace, project)
                             }
                         } else {
@@ -97,6 +100,11 @@ class DualEngineDeviceTest {
     private suspend fun measure(source: String, settings: ProviderSettings, scenario: String, kind: AgentEngineKind,
         pair: Int, root: File, project: ProjectRecoveryFixture? = null): JSONObject {
         val mode = if (project != null) TaskMode.PROJECT else TaskMode.CODE
+        val version = app.packageManager.getPackageInfo(app.packageName, 0).longVersionCode
+        val stages = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Boolean>>()
+        if (scenario == "rebuild" && version >= 22L) {
+            EnginePerformanceTools.observe(requireNotNull(project).project, null) { stage, hit -> stages.add(stage to hit) }
+        }
         val workspace: SampleTools = project?.tools ?: CodingWorkspace(app, root, seedCheckout = scenario == "java") {}
         val marker = digest("build-channel-$pair").take(10)
         val task = when (scenario) {
@@ -104,6 +112,8 @@ class DualEngineDeviceTest {
                 workspace.writeFile(MAIN, "package lab.sample\nconst val BUILD_CHANNEL = \"$marker\"\n")
                 "Read $MAIN with read_file. Reply only with the exact BUILD_CHANNEL value without quotes."
             }
+            "rebuild" -> "First run test_project. Wait for its result. If the tests passed, use build_apk to create " +
+                "a signed debug APK of the same project. Do not edit any files. Report both results briefly."
             "apk" -> "Read $RECOVERY_COUNTER_PATH and $RECOVERY_TEST_PATH using read_file. " +
                 "Our increment function fails the test. Use replace_in_file to fix the implementation. " +
                 "Do not edit tests. Run build_apk to test and sign the Android app, then report the result briefly."
@@ -120,6 +130,7 @@ class DualEngineDeviceTest {
         }
         val enabled = when (scenario) {
             "read" -> setOf("read_file")
+            "rebuild" -> setOf("test_project", "build_apk")
             "apk" -> setOf("read_file", "replace_in_file", "build_apk")
             "java" -> setOf("read_source", "patch_source", "compile_test")
             else -> setOf("read_file", "write_file", "compile_test")
@@ -141,7 +152,8 @@ class DualEngineDeviceTest {
         val tokens = AtomicLong()
         val tokenReports = AtomicInteger()
         var toolsNs = 0L
-        val client = OkHttpClient.Builder().apply {
+        val requestSamples = EngineRequestSamples()
+        val client = OkHttpClient.Builder().addInterceptor(requestSamples).apply {
             if (source == "local") trustLoopbackCertificate()
             eventListenerFactory {
                 object : EventListener() {
@@ -167,7 +179,7 @@ class DualEngineDeviceTest {
         val resources = TurnResources()
         val start = now()
         val result = try {
-            ProjectRecoveryTools.measuredProvider(settings, mode, enabled, client) { count ->
+            ProjectRecoveryTools.measuredProvider(settings, mode, enabled, client, 12, requestSamples) { count ->
                 tokens.addAndGet(count)
                 tokenReports.incrementAndGet()
             }.use { provider ->
@@ -212,6 +224,13 @@ class DualEngineDeviceTest {
         // The independent read-back and JUnit run are excluded from the measured interval.
         val verified = when (scenario) {
             "read" -> before == after && MAIN in readBeforeWrite && result?.message?.trim() == marker
+            "rebuild" -> {
+                requireNotNull(project)
+                changed.isEmpty() && checks == listOf("test_project", "build_apk") &&
+                    project.testCalls.get() == 1 && project.buildCalls.get() == 1 &&
+                    project.reports.any { "Tests run: 1, Failures: 0" in it } &&
+                    runCatching { project.assertSignedApk() }.isSuccess
+            }
             "apk" -> {
                 requireNotNull(project)
                 val validArtifact = runCatching { project.assertSignedApk() }.isSuccess
@@ -237,6 +256,15 @@ class DualEngineDeviceTest {
             before.toSortedMap().forEach { (path, text) -> put(path).put(text) }
         }.toString())
         return JSONObject().put("source", source).put("scenario", scenario).put("pair", pair)
+            .put("version", version)
+            .apply {
+                if (stages.isNotEmpty()) put("cacheStages", JSONObject().apply {
+                    for ((stage, calls) in stages.groupBy { it.first }) put(stage, JSONArray(calls.map { it.second }))
+                })
+            }
+            .put("reasoning", settings.reasoningEffort.name)
+            .put("outputLimit", settings.maxOutputTokens ?: JSONObject.NULL)
+            .put("requestSamples", requestSamples.json())
             .put("resources", samples)
             .put("model", settings.model).put("engine", kind.name).put("inputSha256", inputHash)
             .put("status", status).put("exception", detail).put("engineConfirmed", engineOk)

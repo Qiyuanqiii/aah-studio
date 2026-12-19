@@ -69,15 +69,15 @@ internal class StudioRunner(
         }
     }
 
-    private fun usage(report: ResponsesUsage, main: Boolean = false) {
-        execution.checkpoint { it.withResponseUsage(report, main) }
+    private fun usage(report: ResponsesUsage, kind: ModelRequestKind) {
+        execution.checkpoint { it.withResponseUsage(report, kind) }
     }
 
-    private fun reserveRequest(main: Boolean = false): Boolean {
+    private fun reserveRequest(kind: ModelRequestKind): Boolean {
         var allowed = false
         execution.checkpoint {
             allowed = it.requests < it.limit && it.phase == RunPhase.ACTIVE
-            if (allowed) it.recordModelRequest(main) else it
+            if (allowed) it.recordModelRequest(kind) else it
         }
         return allowed
     }
@@ -536,7 +536,8 @@ internal class StudioRunner(
                         }
                     }
                     CodexProvider(providerSettings, delegated, mode, ::line,
-                        OkHttpClient.Builder(), requestLimit = 12, reserveRequest = ::reserveRequest, usageDetails = ::usage).use { child ->
+                        OkHttpClient.Builder(), requestLimit = 12, reserveRequest = { reserveRequest(ModelRequestKind.CHILD) },
+                        usageDetails = { usage(it, ModelRequestKind.CHILD) }).use { child ->
                         engine.run(provider = child, tools = tools, workspace = work,
                             log = { stage -> line("子任务 · $stage") }, task = instruction, model = providerSettings.model,
                             mode = mode, enableGradleJobs = gradleTools != null, enableProjectScripts = scripts,
@@ -617,7 +618,7 @@ internal class StudioRunner(
         val showProviderSummary = state.engine == AgentEngineKind.KOTLIN &&
             providerSettings.publicReasoningSummary && liveModel != null
         return CodexProvider(providerSettings, allowed, mode, ::line, queue.newModelClient(),
-            reserveRequest = { reserveRequest(main = true) }, usageDetails = { usage(it, main = true) },
+            reserveRequest = { reserveRequest(ModelRequestKind.MAIN) }, usageDetails = { usage(it, ModelRequestKind.MAIN) },
             liveText = liveModel?.let { observer -> { event ->
                 observer.accept(event)
                 if (showProviderSummary && queue.active.value === execution && !state.testsOnly) {
@@ -759,6 +760,7 @@ internal class StudioRunner(
                     step(root, "已归档 APK · ${identity.applicationId}")
                 }
             })
+            project.cacheGrantGeneration = root.grantGeneration
             project.captureInput = ::captureSource
             project.captureTestInput = ::captureSource
             project.beforePackage = { tests ->
@@ -1051,7 +1053,8 @@ internal class StudioRunner(
         checkScope()
         val image = "data:image/jpeg;base64," + android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
         return CodexProvider(provider, emptySet(), TaskMode.CODE, ::line, OkHttpClient.Builder(), requestLimit = 1,
-            reserveRequest = ::reserveRequest, usageDetails = ::usage).use { relay ->
+            reserveRequest = { reserveRequest(ModelRequestKind.VISION) },
+            usageDetails = { usage(it, ModelRequestKind.VISION) }).use { relay ->
             val answer = engine.run(provider = relay, tools = object : SampleTools {}, workspace = work, log = ::line,
                 task = "Describe visible clipping and occlusion in this app screenshot. State any uncertainty.",
                 model = provider.model, restrictedTools = emptySet(), imageInput = image,
@@ -1066,7 +1069,9 @@ internal class StudioRunner(
         val (consumed, input) = memory.summaryInput() ?: return
         val summary = try {
             withTimeoutOrNull(45_000) {
-                CodexProvider(settings, emptySet(), TaskMode.CODE, {}, OkHttpClient.Builder(), requestLimit = 1, reserveRequest = ::reserveRequest, usageDetails = ::usage).use { provider ->
+                CodexProvider(settings, emptySet(), TaskMode.CODE, {}, OkHttpClient.Builder(), requestLimit = 1,
+                    reserveRequest = { reserveRequest(ModelRequestKind.SUMMARY) },
+                    usageDetails = { usage(it, ModelRequestKind.SUMMARY) }).use { provider ->
                     val result = engine.run(provider = provider, tools = object : SampleTools {},
                         workspace = work, log = {}, task = safe(input), model = settings.model,
                         restrictedTools = emptySet(),

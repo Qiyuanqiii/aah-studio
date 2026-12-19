@@ -110,7 +110,9 @@ class AahRequestBudgetTest {
         val batch = history.accept(JsonArray(listOf(reasoning) + calls))
         val text = "x".repeat(762) + "🌏".repeat(70_000) + "next:行号"
         for (call in batch.calls) history.record(call, receipt(text, success = call.id == "a"))
-        val request = history.request()
+        val measured = history.measuredRequest()
+        val request = measured.body
+        assertEquals(request.bytes(), measured.wireBytes)
         assertTrue(request.bytes() <= MAX_MODEL_REQUEST_BYTES)
         val items = request.input().drop(2).dropLast(1)
         assertEquals(listOf(reasoning) + calls, items.take(3))

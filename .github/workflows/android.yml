@@ -64,7 +64,7 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
 
-          for module in ("engine-lab", "lab-compiler", "gradle-worker"):
+          for module in ("engine-lab", "lab-compiler", "apk-pack", "gradle-worker"):
               reports = Path(module, "build/test-results/testDebugUnitTest")
               suites = [ET.parse(path).getroot() for path in reports.glob("TEST-*.xml")]
               tests = sum(int(s.attrib["tests"]) for s in suites)

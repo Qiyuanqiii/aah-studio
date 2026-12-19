@@ -173,7 +173,8 @@ class TabletProjectDeviceTest {
         val tokens = AtomicLong()
         val usages = AtomicInteger()
         val network = JSONArray()
-        val client = OkHttpClient.Builder().addNetworkInterceptor { chain ->
+        val requestSamples = EngineRequestSamples()
+        val client = OkHttpClient.Builder().addInterceptor(requestSamples).addNetworkInterceptor { chain ->
             chain.proceed(chain.request()).also { network.put(it.code) }
         }.build()
         val resources = TurnResources()
@@ -186,7 +187,7 @@ class TabletProjectDeviceTest {
         val start = SystemClock.elapsedRealtimeNanos()
         val limit = if (args.getString("aahProjectBudget") == "standard") TaskMode.PROJECT.modelRequests else 12
         report.put("requestLimit", limit)
-        ProjectRecoveryTools.measuredProvider(settings, TaskMode.PROJECT, tools, client, limit) { count ->
+        ProjectRecoveryTools.measuredProvider(settings, TaskMode.PROJECT, tools, client, limit, requestSamples) { count ->
             tokens.addAndGet(count)
             usages.incrementAndGet()
         }.use { provider ->
@@ -249,6 +250,8 @@ class TabletProjectDeviceTest {
         val observedFailure = task.id != "receipt" || firstAction == "build_apk" &&
             events.length() > 0 && !events.getJSONObject(0).getBoolean("ok")
         report.put("source", "configured").put("model", settings.model).put("status", status)
+            .put("version", fixture.app.packageManager.getPackageInfo(fixture.app.packageName, 0).longVersionCode)
+            .put("requestSamples", requestSamples.json())
             .put("engineConfirmed", engineConfirmed).put("wallMs", elapsed / 1_000_000).put("toolMs", elapsedTools / 1_000_000)
             .put("resources", resources.finish(start, elapsed)).put("requests", requests)
             .put("tokenReports", usages.get()).put("tokens", tokens.get()).put("http", network)

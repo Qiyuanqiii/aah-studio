@@ -1,5 +1,20 @@
 # 在 Android 上复测 AAH 与 Codex
 
+## 跨版本配对 · 0.1.2 Beta
+
+[本次对照与原始口径](STUDIO_PERFORMANCE_012.md)沿用下文的四个任务。用**同一份** 0.1.2 测试 APK 先跑 0.1.1 应用，再原位升级到 0.1.2。两轮都使用相同的 `aahCases` 顺序、`aahPairs`、`aahWarmup` 和模型参数。要测本地模型的缓存，使用下文的 TLS 启动参数并将 `--no-cache-prompt` 改为 `--cache-prompt`。保留单槽和单并发，记录跨任务预热。
+
+```sh
+python tools/compare_engine_cache.py before.log after.log --pairs 4 --warmup --cases read,java,kotlin,apk
+python tools/compare_engine_cache.py rebuild-before.log rebuild-after.log --pairs 2 --warmup --cases rebuild
+```
+
+脚本校验输入哈希、版本、模型、引擎顺序和任务判定。成功率计全部正式样本，耗时中位数只取两个版本均通过的配对，输入统计包括失败任务的已报告用量。首个和后续请求按任务分别归组。首段时间从测试拦截器开始至收到首个非空增量，应用内从发起网络调用开始。回放没有模型命中率。预热或正式任务失败时，脚本仍输出结果并以非零退出。
+
+补充的 `rebuild` 使用 `-e aahCases rebuild -e aahPairs 2 -e aahWarmup true -e projectRecovery true`。每个引擎各自获得一份相同的可通过测试的工程。要求先运行 `test_project`，再运行 `build_apk`，核查成功次序、两次调用、未修改源码及签名产物。通过 `cacheStages` 查看分阶段命中。
+
+端侧独立对照可在已授权**专用测试工作区**的模拟器上运行 `dev.aah.ProjectCacheDeviceTest`，传入 `-e projectRecovery true -e aahCacheBench true`。仅在本轮新建的 x86_64 一次性模拟器环境、两处缓存都为空、且已安装候选版时，才可加 `-e aahCacheFaults true`，它会破坏测试刚刚生成的缓存文件并确认恢复。不要对日常安装启用故障注入。
+
 ## 复杂任务首轮复测 · 2026-12-14
 
 [事先写定的规格](AAH_PROJECT_TURN_SPEC.md) · [交互报告](../output/AAH-FirstPass-20261214/REPORT.html) · [逐回合数据](../output/AAH-FirstPass-20261214/evidence/projects.csv) · [原始汇总](../output/AAH-FirstPass-20261214/evidence/fp14-through-r3.json)

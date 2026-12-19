@@ -15,8 +15,19 @@ internal fun aahCodingInstructions(mode: TaskMode, tools: Set<String>): String {
             append("Name JUnit 4 test classes *Test. ")
         }
         if ("read_source" in tools) append("Use read_source only for the Checkout sample. ")
-        if ("patch_source" in tools) append("Use patch_source only for a unique literal in the sample's main source. ")
-        if ("compile_test" in tools) append("Use compile_test for code changes. Report compilation and executed tests separately. ")
+        if ("patch_source" in tools) {
+            append("Use patch_source for a minimal edit in the main Java file. ")
+            append("Copy the shortest unique substring verbatim into old_text. Exclude indentation and surrounding lines. ")
+            append("Put only the replacement fragment in new_text. ")
+        }
+        if ("compile_test" in tools) {
+            if ("write_file" in tools) {
+                append("When fixing code, infer the intended behavior from all test assertions. ")
+                append("Check the proposed implementation against each expected value before writing. ")
+                append("Use compile_test after edits. Fix the cause of a failing check before rerunning it. ")
+            } else append("Use compile_test for code changes. ")
+            append("Report compilation and executed tests separately. ")
+        }
         appendCodingToolGuidance(mode, tools)
     }.trimEnd()
 }

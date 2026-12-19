@@ -12,7 +12,7 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 
 **公开安装包 v0.1.0 Beta** · [下载 ARM64 APK](https://github.com/Qiyuanqiii/aah-studio/releases/download/v0.1.0-beta.1/AAH-Studio-v0.1.0-beta.1-arm64-v8a.apk) · [更新说明与校验文件](https://github.com/Qiyuanqiii/aah-studio/releases/tag/v0.1.0-beta.1)
 
-主线源码为 [v0.1.1 Beta](docs/STUDIO_0_1_1_SPEC.md)，包含多工程恢复、授权和逐文件提交改进。下文按主线功能说明。
+主线源码为 [v0.1.2 Beta](docs/STUDIO_0_1_2_SPEC.md)。内置工程重复构建会复用未变化的编译结果和依赖资源，每次仍执行 JUnit。任务详情可查看模型输入缓存命中率、统计覆盖和平均首段等待时间。[双引擎实测](docs/STUDIO_PERFORMANCE_012.md)
 
 支持 Android 11 及以上的 ARM64 手机和平板。安装后打开「AAH 编程助手」，点「连接模型」，输入自己的 API Key 并保存。也可以直接打开 [Compose 计数器](samples/compose-counter)或 [Pocket Snake 示例](samples/pocket-snake)，离线构建并安装调试 APK。
 

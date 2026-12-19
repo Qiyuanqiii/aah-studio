@@ -19,6 +19,44 @@ class StudioTaskStoreTest {
 
     private val scope = StudioTaskScope(TaskMode.PROJECT, "content://test/tree/project", "https://example.test/responses", "model")
 
+    @Test fun restorationCannotRequeueAClaimedOrCancelledTurn() {
+        val store = store()
+        val run = StudioRun(RunKind.MODEL, "A", ApprovalMode.REQUEST)
+        val saved = store.start(StudioTaskRecord(scope, "Check A", run = run))
+        val active = requireNotNull(store.claim(saved))
+        assertNull(store.restore(saved, run))
+        assertEquals(active, store.load())
+        val cancelled = store.save(active.copy(status = StudioTaskStatus.CANCELLED))
+        assertNull(store.restore(active, run))
+        assertEquals(cancelled, store.load())
+    }
+
+    @Test fun stablePausedTurnIsNotRewrittenAndARecoveredCheckpointIsDurable() {
+        val store = store()
+        val active = StudioRun(RunKind.MODEL, "A", ApprovalMode.REQUEST, phase = RunPhase.PAUSING)
+        val item = store.start(StudioTaskRecord(scope, "Check A", run = active))
+        val paused = requireNotNull(store.restore(item, item.recoverRun(active)))
+        assertEquals(RunPhase.PAUSED, paused.phase)
+        assertEquals(paused, store.load())
+        assertEquals(paused, store.restore(paused, requireNotNull(paused.run)))
+    }
+
+    @Test fun failedRecoveryPreservesTheDurableTurnAndCanBeRetried() {
+        val store = store()
+        val run = StudioRun(RunKind.MODEL, "A", ApprovalMode.REQUEST, phase = RunPhase.PAUSING)
+        val saved = store.start(StudioTaskRecord(scope, "Check A", run = run))
+        val next = saved.recoverRun(run)
+        val obstacle = taskFile().resolveSibling(taskFile().name + ".new")
+        assertTrue(obstacle.mkdir())
+        assertThrows(java.io.IOException::class.java) { store.restore(saved, next) }
+        assertEquals(saved, store().load())
+        assertFalse(obstacle.exists())
+        val paused = requireNotNull(store().restore(saved, next))
+        assertEquals(RunPhase.PAUSED, paused.phase)
+        assertEquals(paused, store().load())
+        assertNull(store.restore(saved, next))
+    }
+
     @Test fun preservesEarlierDeviceConversationsInThePrivateWorkspace() {
         val store = store()
         val legacy = scope.copy(mode = TaskMode.DEVICE, target = null)

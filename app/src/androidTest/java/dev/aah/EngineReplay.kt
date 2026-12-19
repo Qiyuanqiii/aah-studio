@@ -18,6 +18,7 @@ internal class EngineReplay(scenario: String, private val marker: String, privat
     private var round = 0
     private val calls = when (scenario) {
         "read" -> listOf("read_file" to JSONObject().put("path", MAIN))
+        "rebuild" -> listOf("test_project" to JSONObject(), "build_apk" to JSONObject())
         "apk" -> listOf(
             "read_file" to JSONObject().put("path", RECOVERY_COUNTER_PATH),
             "read_file" to JSONObject().put("path", RECOVERY_TEST_PATH),

@@ -10,6 +10,7 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 class ComposeSdk internal constructor(root: File) {
+    internal val revision = root.name
     val androidJar = File(root, "android.jar")
     val dependencyAars = filesUnder(root, "aar", "aar")
     val dependencyDex = dexFiles(File(root, "dex"))
@@ -74,7 +75,20 @@ class ComposeSdkCompiler(context: Context) {
         generatedSources: List<File>,
         minSdk: Int,
         dependencies: ComposeBuildDependencies = ComposeBuildDependencies(),
-    ): ComposeCompilation = DeviceCompiler(app).compileComposeApp(appDirectory, workDirectory, sdk, generatedSources, minSdk, dependencies)
+    ): ComposeCompilation = compile(appDirectory, workDirectory, sdk, generatedSources, minSdk, dependencies, null) { _, _ -> }
+
+    fun compile(
+        appDirectory: File,
+        workDirectory: File,
+        sdk: ComposeSdk,
+        generatedSources: List<File>,
+        minSdk: Int,
+        dependencies: ComposeBuildDependencies,
+        cacheScope: String?,
+        cacheObserver: (String, Boolean) -> Unit,
+    ): ComposeCompilation = DeviceCompiler(app).compileComposeApp(
+        appDirectory, workDirectory, sdk, generatedSources, minSdk, dependencies, cacheScope, cacheObserver,
+    )
 
     private fun install(cache: File, image: File, revision: String) {
         val stage = Files.createTempDirectory(cache.toPath(), "install-").toFile()

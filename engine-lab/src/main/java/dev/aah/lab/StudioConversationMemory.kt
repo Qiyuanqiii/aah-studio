@@ -68,7 +68,7 @@ internal data class StudioConversationMemory(
 
     companion object {
         private const val MAX_BATCH_TURNS = 4
-        private const val MAX_DEFERRED_BYTES = 512
+        private const val MAX_DEFERRED_BYTES = 2 * 1024
         private const val MAX_PENDING_TURNS = 12
         private const val MAX_SUMMARY_CHARS = 2600
         private const val MAX_PROMPT_CHARS = 10_000

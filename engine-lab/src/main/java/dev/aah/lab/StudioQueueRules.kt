@@ -3,6 +3,31 @@ package dev.aah.lab
 import java.net.URLDecoder
 import kotlinx.coroutines.CompletableDeferred
 
+/** The store returns the current version first, followed by any archived copies. */
+internal class StudioQueueRestore(saved: List<StudioTaskRecord>) {
+    val pending: List<StudioTaskRecord>
+    private val history: List<StudioTaskRecord>
+
+    init {
+        val (running, finished) = saved.distinctBy { it.changeId }
+            .partition { it.status == StudioTaskStatus.RUNNING }
+        pending = running
+        // Previously each publish inserted at the head. Materialize this order once on IO.
+        history = finished.reversed()
+    }
+
+    /** StateFlow may retry this transform if a submission, completion or cancellation races IO. */
+    fun merge(current: List<StudioTaskRecord>): List<StudioTaskRecord> {
+        if (history.isEmpty()) return current
+        if (current.isEmpty()) return history
+        val liveIds = current.mapTo(HashSet()) { it.changeId }
+        return buildList(current.size + history.size) {
+            addAll(current)
+            history.filterNotTo(this) { it.changeId in liveIds }
+        }
+    }
+}
+
 // Mirror ProjectChangeJournal.projectKey: the document, not the tree used to reach it, owns the write.
 private fun writeKey(uri: String): String {
     val authority = uri.substringBefore("/tree/")

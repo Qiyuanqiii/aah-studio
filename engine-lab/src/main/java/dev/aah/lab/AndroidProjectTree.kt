@@ -94,6 +94,15 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         access(refreshModules = false) { requireRootDirectory() }
     }
 
+    /** A child project has its own document URI, but inherits the parent's persisted tree grant. */
+    fun compilationScope(generation: String?): String? = access(write = generation != null, refreshModules = false) {
+        val grant = resolver.persistedUriPermissions.singleOrNull { it.uri == grantUri } ?: return@access null
+        if (!grant.isReadPermission || grant.persistedTime < 0L) return@access null
+        if (generation != null && (!grant.isWritePermission ||
+                generation.substringAfterLast('@').toLongOrNull() != grant.persistedTime)) return@access null
+        studioDigest("${uri}\n${grant.persistedTime}\n${generation.orEmpty()}")
+    }
+
     fun checkWorkspaceAccess() = access(write = true, refreshModules = false) {
         requireWorkspaceDirectory()
     }

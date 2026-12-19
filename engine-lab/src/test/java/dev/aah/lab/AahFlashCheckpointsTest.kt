@@ -97,6 +97,86 @@ class AahFlashCheckpointsTest {
         assertEquals(request, AahResponses(turn()).request())
     }
 
+    private fun fullRun(writeAtThird: Boolean, successfulWrite: Boolean = true, replay: Boolean = true): List<JsonObject> {
+        var budget = 24
+        val responses = AahResponses(turn(replay = replay, budget = { budget }))
+        return (1..24).map { number ->
+            val request = responses.measuredRequest()
+            assertEquals(request.body.wireBytes(), request.wireBytes)
+            assertTrue("at most $budget" in request.body.aahProgress())
+            assertEquals(budget == 1, "This is the last request" in request.body.aahProgress())
+            budget--
+            if (number < 24) {
+                val name = if (writeAtThird && number == 3) "write_file" else "read_file"
+                val call = aahTestCall("call$number", name = name)
+                val accepted = responses.accept(JsonArray(listOf(call))).calls.single()
+                responses.record(accepted, receipt("回执$number", name != "write_file" || successfulWrite))
+            }
+            request.body
+        }
+    }
+
+    @Test fun aFullCheckpointBudgetFreezesTheCommittedPrefixWithoutLosingCurrentFacts() {
+        val requests = fullRun(writeAtThird = true)
+        val previous = requests[20].items()
+        val current = requests[21].items()
+        val historical = previous.drop(1).dropLast(1).filter { it.jsonObject["role"] == JsonPrimitive("developer") }
+        val bytes = historical.sumOf { it.jsonObject.wireBytes() + 1 }
+        assertTrue(bytes <= 4 * 1024)
+        assertTrue(bytes + previous.last().jsonObject.wireBytes() + 1 > 4 * 1024)
+        // The old projection cleared the entire prefix on request 22. Its fallback sent
+        // rules and task, then the first tool call with no checkpoint ahead of it.
+        val fallback = fullRun(writeAtThird = true, replay = false)[21].items()
+        fun sharedWithPrevious(input: JsonArray) = previous.zip(input).takeWhile { it.first == it.second }.size
+        assertEquals(2, sharedWithPrevious(fallback))
+        assertEquals(62, sharedWithPrevious(current))
+        for ((index, request) in requests.withIndex().drop(21)) {
+            val items = request.items()
+            assertEquals(historical, items.drop(1).dropLast(1).filter { it.jsonObject["role"] == JsonPrimitive("developer") })
+            assertTrue("$index receipts" in request.aahProgress())
+            assertTrue("no build after latest write" in request.aahProgress())
+            assertEquals((1..index).flatMap { listOf("call$it", "call$it") },
+                items.mapNotNull { it.jsonObject["call_id"]?.jsonPrimitive?.content })
+        }
+    }
+
+    @Test fun readOnlyAndFailedWriteRunsRetainTheLastBudgetAndActualOutcome() {
+        val reads = fullRun(writeAtThird = false)
+        for ((first, second) in reads.zipWithNext()) {
+            assertEquals(first.items(), second.items().take(first.items().size))
+        }
+        val last = fullRun(writeAtThird = true, successfulWrite = false).last()
+        assertTrue("write failed, partial changes possible" in last.aahProgress())
+        assertFalse("no build after latest write" in last.aahProgress())
+        assertTrue("Tool failed" in last.toString())
+        assertTrue(last.items().filter { it.jsonObject["role"] == JsonPrimitive("developer") }
+            .none { "回执" in it.toString() })
+    }
+
+    @Test fun anUnsentOverflowDoesNotFreezeButAnAcceptedOverflowStopsEvenSmallerInsertions() {
+        val checkpoints = FlashCheckpoints()
+        val rules = buildJsonObject { put("role", "developer") }
+        val input = mutableListOf<JsonObject>()
+        fun project(text: String) = requireNotNull(checkpoints.project(rules, input, baseBytes = 100) {
+            buildJsonObject { put("text", text) }
+        }).input
+        fun accept(number: Int) {
+            val item = aahTestMessage("reply $number")
+            input += item
+            checkpoints.commit(item)
+        }
+        project("x".repeat(4096)) // Unsent retry.
+        val first = project("accepted").last()
+        accept(1)
+        assertEquals(first, project("x".repeat(4096))[1])
+        accept(2)
+        project("short")
+        accept(3)
+        val live = project("latest")
+        assertEquals(listOf(rules, first) + input, live.dropLast(1))
+        assertEquals(JsonPrimitive("latest"), live.last().jsonObject["text"])
+    }
+
     @Test fun optionalCheckpointsYieldToRealReceiptsBeforeTheWireLimit() {
         fun run(replay: Boolean, result: String): JsonObject {
             val responses = AahResponses(turn(replay))
@@ -107,6 +187,11 @@ class AahFlashCheckpointsTest {
         }
         val limit = 512 * 1024
         val overhead = run(false, "").toString().toByteArray().size
+        val softLimit = 480 * 1024
+        val exact = "x".repeat(softLimit - run(true, "").wireBytes())
+        assertEquals(softLimit, run(true, exact).wireBytes())
+        assertTrue("Host checkpoint" in run(true, exact).aahProgress())
+        assertEquals(run(false, exact + "x"), run(true, exact + "x"))
         val payload = "x".repeat(limit - overhead)
         val legacy = run(false, payload)
         assertEquals(limit, legacy.toString().toByteArray().size)

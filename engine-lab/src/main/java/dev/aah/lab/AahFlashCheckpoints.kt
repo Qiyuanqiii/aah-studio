@@ -9,28 +9,25 @@ import kotlinx.serialization.json.*
  * history nor the execution ledger receives these optional messages.
  */
 internal class FlashCheckpoints {
-    private val before = IdentityHashMap<JsonObject, JsonObject>()
-    private var pending: JsonObject? = null
-    private var enabled = true
-    private var extraBytes = 0
-    private var fixedBytes: Int? = null
-    private val sizes = IdentityHashMap<JsonObject, Int>()
+    private class Checkpoint(val item: JsonObject, val bytes: Int)
+    class Projection(val input: JsonArray, val wireBytes: Int)
 
-    fun project(tools: JsonArray, rules: JsonObject, input: List<JsonObject>, snapshot: (Boolean) -> JsonObject): JsonArray? {
+    private val before = IdentityHashMap<JsonObject, JsonObject>()
+    private var pending: Checkpoint? = null
+    private var frozen = false
+    private var extraBytes = 0
+
+    fun project(
+        rules: JsonObject, input: List<JsonObject>, baseBytes: Int, snapshot: (Boolean) -> JsonObject,
+    ): Projection? {
         pending = null // A transport retry must not commit its failed predecessor's reading.
-        if (!enabled) return null
-        // Keep optional checkpoints out of the last 32 KiB. Never evict a real item for them.
-        val fixed = fixedBytes ?: (tools.bytes() + rules.bytes()).also { fixedBytes = it }
-        val size = fixed + extraBytes + input.sumOf { sizes.getOrPut(it) { it.bytes() } }
         val current = snapshot(before.isEmpty())
-        if (size + current.bytes() > 480 * 1024 || extraBytes > 4 * 1024) {
-            enabled = false
-            before.clear()
-            sizes.clear()
-            return null
-        }
-        pending = current
-        return buildJsonArray {
+        val bytes = current.wireBytes() + 1
+        val size = baseBytes + extraBytes + bytes
+        // The caller has already fitted the real receipts. Leave the last 32 KiB to them.
+        if (size > 480 * 1024) return null
+        if (!frozen) pending = Checkpoint(current, bytes)
+        val replay = buildJsonArray {
             add(rules)
             for (item in input) {
                 before[item]?.let { add(it) }
@@ -38,15 +35,20 @@ internal class FlashCheckpoints {
             }
             add(current)
         }
+        return Projection(replay, size)
     }
 
     fun commit(first: JsonObject?) {
         val accepted = pending ?: return
         pending = null
         if (first == null) return // Replayed call with no new output.
-        before[first] = accepted
-        extraBytes += accepted.bytes()
+        // A full prefix stays in place. The live tail is refreshed on every request, but
+        // never skip an oversized entry and then resume committing later, shorter entries.
+        if (extraBytes + accepted.bytes > 4 * 1024) {
+            frozen = true
+            return
+        }
+        before[first] = accepted.item
+        extraBytes += accepted.bytes
     }
-
-    private fun JsonElement.bytes() = toString().toByteArray(Charsets.UTF_8).size + 1
 }
