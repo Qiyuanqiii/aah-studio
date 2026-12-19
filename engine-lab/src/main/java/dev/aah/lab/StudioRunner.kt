@@ -440,7 +440,10 @@ internal class StudioRunner(
                     approvedInstall = null
                     projectReleaseTarget(this@StudioRunner, externalProject, execution)
                 } else null
-                val prompt = if (target != null) {
+                val push = if (name == "git_push") runInterruptible {
+                    (baseTools as AndroidProjectTools).gitPushPlan()
+                } else null
+                val prompt = push?.approval(approvalDetail(toolScope)) ?: if (target != null) {
                     StudioApprovalPrompt("允许安装此工程的 APK？",
                         "仅允许一次。系统安装器另行确认，返回后将核验签名与完整 APK 摘要。",
                         listOf("工程  ${approvalDetail(toolScope)}", "包名  ${target.identity.applicationId}",
@@ -456,7 +459,8 @@ internal class StudioRunner(
                 }
                 if (path != null && tree?.fileStamp(path) != before)
                     throw TaskHold(RunPhase.REVIEW, "审批期间文件发生变化 · $path")
-                ledger.before(name, args, before ?: "absent", replacement)
+                ledger.before(name, args, before ?: "absent", replacement, push)
+                if (push != null) (baseTools as AndroidProjectTools).approveGitPush(push)
             }
             val toolOutcomes = ConcurrentHashMap<String, Boolean>()
             val reportToolResult: (String, JsonObject, JsonObject) -> Unit = { name, args, result ->
@@ -909,7 +913,9 @@ internal class StudioRunner(
                 }
             }
         }
-        return StudioApprovalPrompt("允许$action？", "本次批准适用于当前工具调用。", details)
+        val message = if (name == "git_commit") "将提交所有符合条件的改动，包括暂存区、工作区和未跟踪文件。仅在本地创建提交。"
+            else "本次批准适用于当前工具调用。"
+        return StudioApprovalPrompt("允许$action？", message, details)
     }
 
     private fun approvalDetail(value: String) = displayText(value.filterNot {
@@ -922,6 +928,8 @@ internal class StudioRunner(
             val status = gradleWorker.takeIf { !state.testsOnly || it.supportsJobs() }?.jobStatus(ref.jobId)
             line("原 Gradle 作业 ${ref.jobId} · ${status?.label ?: "待核对"}")
         }
+        if (state.pending.values.any { it == "git_commit" || it == "git_push" })
+            throw TaskHold(RunPhase.REVIEW, "上次 Git 操作的结果尚未确认，请核对本地提交和远端分支后再发起新任务")
         for ((id, description) in state.pending) {
             if (state.testsOnly && description == "test_project") {
                 execution.checkpoint { it.copy(pending = it.pending - id).note("上次内置测试结果未确认，可重新运行测试") }
@@ -1012,6 +1020,21 @@ internal fun gitCommitApprovalDetails(args: JsonObject, show: (String) -> String
 
 private const val COMMIT_MESSAGE_PREVIEW_CHARS = 500
 
+internal fun GitPushPlan.approval(project: String) = StudioApprovalPrompt(
+    "允许推送这次提交？", "将当前分支及其尚未推送的历史发送到以下仓库，仅本次有效。",
+    listOf("工程  $project", "仓库  ${target.url}", "账号  $username", "远端  ${target.remote}",
+        "本地分支  ${target.branch}", "目标分支  ${target.destination.removePrefix("refs/heads/")}", "提交  $commit"),
+)
+
+// Propagate the hold before toolResult can settle the pending entry or return control to the model.
+internal fun gitMutationHold(name: String, failure: Exception): TaskHold? = when {
+    name == "git_commit" && failure is ProjectGitRepositoryUncertain ->
+        TaskHold(RunPhase.REVIEW, "Git 元数据可能只写入了一部分，请核对仓库状态和提交记录")
+    name == "git_push" && failure is GitPushException && failure.error == GitPushError.TRANSPORT_FAILED ->
+        TaskHold(RunPhase.REVIEW, "推送结果未确认，请核对远端分支和提交记录")
+    else -> null
+}
+
 /** Durable operation checks shared by model, child and workflow tool calls. */
 internal class StudioToolLedger(
     private val execution: StudioTaskExecution,
@@ -1067,13 +1090,13 @@ internal class StudioToolLedger(
         return job.takeIf { record.gradleJobs.indexOfFirst { it.jobId == previous } in 0 until submitted }
     }
 
-    suspend fun before(name: String, args: JsonObject, stamp: String, replacement: String?) {
+    suspend fun before(name: String, args: JsonObject, stamp: String, replacement: String?, push: GitPushPlan? = null) {
         boundary()
         execution.enforceLiveToolScope(name, args)
         development.before(name, args)
         execution.beforeTool(name)
         if (name in recoveryReadTools || name in localInteractionTools || name in studioOrchestrationTools) return
-        val id = actionId(name, args)
+        val id = if (name == "git_push") requireNotNull(push).operationId else actionId(name, args)
         if (id in state.pending || name in irreversible && id in state.executed &&
             !(name == "gradle_start_job" && canResubmitGradle(id)))
             throw TaskHold(RunPhase.REVIEW, "已拦截重复操作 · $name，请核对已有回执")
@@ -1091,7 +1114,9 @@ internal class StudioToolLedger(
     }
 
     fun after(name: String, args: JsonObject, result: JsonObject) {
-        val id = actionId(name, args)
+        // Push arguments are empty. Only the host-approved plan distinguishes two commits.
+        val id = if (name == "git_push") state.pending.entries.singleOrNull { it.value == name }?.key
+            ?: return else actionId(name, args)
         if (result["scopeChanged"] == JsonPrimitive(true)) {
             if (id in state.pending) execution.checkpoint {
                 it.withFacts("before:$id" to null).copy(pending = it.pending - id)
@@ -1119,7 +1144,7 @@ internal class StudioToolLedger(
         boundary()
     }
 
-    private val irreversible = setOf("write_file", "replace_in_file", "patch_source", "apply_project_patch",
+    private val irreversible = setOf("git_commit", "git_push", "write_file", "replace_in_file", "patch_source", "apply_project_patch",
         "create_project", "initialize_project", "create_directory", "gradle_start_job", "set_alarm", "cancel_alarm",
         "create_calendar_event", "cancel_calendar_event", "mcp_call_tool", "click_screen", "verify_project_ui", "install_project_apk", "run_script", "run_project_script")
 }

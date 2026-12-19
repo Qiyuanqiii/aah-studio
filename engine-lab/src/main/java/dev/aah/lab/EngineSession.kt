@@ -680,6 +680,10 @@ class EngineSession @JvmOverloads constructor(
                 log(message)
                 observedResult(false, message)
             } catch (error: Exception) {
+                gitMutationHold(name, error)?.let {
+                    report(null)
+                    throw it
+                }
                 val measuredUiFailure = name == "verify_project_ui" && error is ProjectUiAssertionFailed
                 if (name == "compile_test" && error is IllegalStateException) {
                     return observedResult(false, "Compilation or test failed:\n" + error.message.orEmpty().take(6000))
@@ -691,7 +695,7 @@ class EngineSession @JvmOverloads constructor(
                 }
                 if ("build_apk" in allowedTools || "observe_ui" in allowedTools ||
                     "list_database_tables" in allowedTools || "device_status" in allowedTools ||
-                    "git_commit" in allowedTools || "git_push" in allowedTools
+                    name == "git_commit" || name == "git_push"
                 ) {
                     val message = (error.message ?: error.javaClass.simpleName).take(6000)
                     log("$name · $message")

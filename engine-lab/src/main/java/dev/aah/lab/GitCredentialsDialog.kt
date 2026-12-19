@@ -20,31 +20,33 @@ import kotlinx.coroutines.withContext
 
 /** 界面与凭证存储之间的唯一接缝；失败语义由存储给出，界面只负责展示。 */
 internal interface GitCredentialsPortal {
-    fun configured(): Boolean
-    fun save(username: String, token: CharArray)
+    fun repository(): String?
+    fun save(repository: String, username: String, token: CharArray)
     fun clear()
 }
 
 internal class StoreGitCredentials(private val credentials: ProjectGitCredentials) : GitCredentialsPortal {
-    // 读回只为判断是否已配置：令牌数组当场清零，界面永远拿不到密钥材料。
-    override fun configured(): Boolean = credentials.load()?.let { it.token.fill(Char(0)); true } ?: false
+    // 读回只为显示已绑定的仓库：令牌数组当场清零，界面永远拿不到密钥材料。
+    override fun repository(): String? = credentials.load()?.let { it.token.fill(Char(0)); it.repository }
 
-    override fun save(username: String, token: CharArray) = credentials.save(username, token)
+    override fun save(repository: String, username: String, token: CharArray) = credentials.save(repository, username, token)
 
     override fun clear() = credentials.clear()
 }
 
 internal data class GitCredentialsState(
-    val configured: Boolean = false,
+    val repository: String? = null,
     val unreadableSaved: Boolean = false,
     val failure: String? = null,
-)
+) {
+    val configured get() = repository != null
+}
 
 internal const val gitCredentialsUnreadableMessage = "已保存的推送凭证无法读取，请重新保存或清除"
 
 /**
  * 录入表单的状态机。用户名与令牌只在本次调用期间存在于内存，
- * 不写日志、不进回执与作品库，也没有任何自动重试；界面状态里只有「是否已配置」。
+ * 不写日志、不进回执与作品库，也没有任何自动重试；界面只保留绑定的仓库地址。
  */
 internal class GitCredentialsSession(private val portal: GitCredentialsPortal) {
     var state = GitCredentialsState()
@@ -53,17 +55,17 @@ internal class GitCredentialsSession(private val portal: GitCredentialsPortal) {
     fun refresh() {
         val base = state.copy(failure = null, unreadableSaved = false)
         state = try {
-            base.copy(configured = portal.configured())
+            base.copy(repository = portal.repository())
         } catch (_: Exception) {
             // 已保存但读不出时不静默降级成「未配置」：提示并给出清除入口。
             base.copy(unreadableSaved = true, failure = gitCredentialsUnreadableMessage)
         }
     }
 
-    fun save(username: String, token: CharArray) {
+    fun save(repository: String, username: String, token: CharArray) {
         try {
-            portal.save(username, token)
-            state = GitCredentialsState(configured = true)
+            portal.save(repository, username, token)
+            state = GitCredentialsState(repository = gitRepositoryUrl(repository.trim()))
         } catch (rejected: IllegalArgumentException) {
             // 存储的校验文案是固定文本，不含任何输入内容。
             state = state.copy(failure = rejected.message ?: "用户名或令牌格式不正确")
@@ -92,6 +94,7 @@ internal fun GitCredentialsDialog(onDismiss: () -> Unit) {
     var state by remember { mutableStateOf(session.state) }
     var busy by remember { mutableStateOf(false) }
     // 用户名与令牌只留在本次组合的内存里：不进 rememberSaveable，对话框关闭即丢弃。
+    var repository by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
     var confirmingClear by remember { mutableStateOf(false) }
@@ -106,7 +109,10 @@ internal fun GitCredentialsDialog(onDismiss: () -> Unit) {
         }
     }
 
-    LaunchedEffect(session) { work { session.refresh() } }
+    LaunchedEffect(session) {
+        work { session.refresh() }
+        repository = state.repository.orEmpty()
+    }
 
     ToolDialogFrame(
         "推送凭证", StudioSymbol.Git, onDismiss = { if (!busy) onDismiss() },
@@ -123,16 +129,13 @@ internal fun GitCredentialsDialog(onDismiss: () -> Unit) {
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (state.configured) {
-                Text("已配置推送凭证", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-                Text("git_push 会用本机保存的用户名与访问令牌，把当前分支推到它已配置的上游。",
-                    style = MaterialTheme.typography.bodyMedium)
-            } else {
-                Text("尚未配置推送凭证", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-                Text("未配置时 git_push 会以「尚未保存凭证」失败，不会使用远端地址里内嵌的账号密码。",
-                    style = MaterialTheme.typography.bodyMedium)
+            state.repository?.let { saved ->
+                Text("已绑定 · $saved", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
             }
-            HorizontalDivider(color = colors.outlineVariant)
+            OutlinedTextField(repository, { repository = it }, Modifier.fillMaxWidth(),
+                label = { Text("HTTPS 仓库地址") }, singleLine = true, enabled = !busy,
+                shape = fieldShape, colors = fieldColors,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next))
             OutlinedTextField(username, { username = it }, Modifier.fillMaxWidth(), label = { Text("用户名") },
                 singleLine = true, enabled = !busy, shape = fieldShape, colors = fieldColors,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next))
@@ -142,14 +145,20 @@ internal fun GitCredentialsDialog(onDismiss: () -> Unit) {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done))
             state.failure?.let { ToolNotice(it, error = true) }
             StudioButton(onClick = {
+                val url = repository.trim()
                 val name = username.trim()
                 val secret = token.toCharArray()
-                username = ""
                 token = ""
-                scope.launch { work { session.save(name, secret) } }
+                scope.launch {
+                    work { session.save(url, name, secret) }
+                    if (state.failure == null) {
+                        username = ""
+                        repository = state.repository.orEmpty()
+                    }
+                }
             }, enabled = !busy, shape = fieldShape,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("保存") }
-            Text("用户名与令牌只加密保存在本机，不写入日志、构建回执或作品库；保存后界面只显示是否已配置。保存失败不会自动重试。",
+            Text("凭证加密保存在本机，仅用于这个仓库。推送前会请你确认分支和提交。",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             if (state.configured || state.unreadableSaved) {
                 TextButton(onClick = { confirmingClear = true }, enabled = !busy,
@@ -161,11 +170,18 @@ internal fun GitCredentialsDialog(onDismiss: () -> Unit) {
         AlertDialog(
             onDismissRequest = { confirmingClear = false },
             title = { Text("清除已保存的推送凭证？") },
-            text = { Text("将删除本机保存的用户名与访问令牌，之后的 git_push 会以「尚未保存凭证」失败。已推送的提交不受影响。") },
+            text = { Text("将删除本机保存的用户名与访问令牌。已推送的提交不受影响。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmingClear = false
-                    scope.launch { work { session.clear() } }
+                    scope.launch {
+                        work { session.clear() }
+                        if (state.failure == null) {
+                            repository = ""
+                            username = ""
+                            token = ""
+                        }
+                    }
                 }) { Text("清除") }
             },
             dismissButton = { TextButton(onClick = { confirmingClear = false }) { Text("取消") } },

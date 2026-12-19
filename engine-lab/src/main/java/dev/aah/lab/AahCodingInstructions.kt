@@ -50,6 +50,8 @@ internal fun StringBuilder.appendCodingToolGuidance(mode: TaskMode, tools: Set<S
     }
     if ("project_workflow" in tools) append("Prefer direct calls for single actions; keep workflow state and results small. ")
     if ("run_project_script" in tools) append("Script writes are temporary, not project edits. ")
+    if ("git_commit" in tools) append("Only commit or push on an explicit request. Review status and diffs first. " +
+        "Use the user's own author identity. Never ask for tokens in chat. Stop after a rejected or uncertain Git write. ")
     if ("git_diff" in tools) append("For review, distinguish staged and unstaged changes and cite paths and lines. ")
     if (mode == TaskMode.PROJECT) {
         if ("gradle_list_jobs" in tools) append("On resume, check gradle_list_jobs before restarting work. ")

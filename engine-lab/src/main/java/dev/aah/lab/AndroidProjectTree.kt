@@ -814,7 +814,14 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
     private fun requireGitDirectory(): Entry = child(rootId, ".git")?.takeIf { it.directory }
         ?: throw ProjectAccessException("所选目录中没有可读取的 .git 目录")
 
-    fun gitPush(): ProjectGitPushResult = access(refreshModules = false) {
+    fun gitPushPlan(): GitPushPlan = withGitPush { git, root, account -> git.plan(root, account) }
+
+    fun gitPush(approved: GitPushPlan): ProjectGitPushResult =
+        withGitPush { git, root, account -> git.push(root, account, approved) }
+
+    private fun <T> withGitPush(
+        action: (ProjectGitPush, GitStatusEntry, GitCredential?) -> T,
+    ): T = access(refreshModules = false) {
         fun Entry.gitEntry() = GitStatusEntry(id, name, directory, size)
         val git = ProjectGitPush(
             cacheDirectory = appContext.cacheDir,
@@ -825,7 +832,12 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
             },
             checkCancelled = ::checkInterrupted,
         )
-        git.push(requireRootDirectory().gitEntry(), ProjectGitCredentials(appContext).load())
+        val credential = ProjectGitCredentials(appContext).load()
+        try {
+            action(git, requireRootDirectory().gitEntry(), credential)
+        } finally {
+            credential?.token?.fill(Char(0))
+        }
     }
 
     /** Git metadata is outside the project file scope and the change journal; only a commit may write it. */

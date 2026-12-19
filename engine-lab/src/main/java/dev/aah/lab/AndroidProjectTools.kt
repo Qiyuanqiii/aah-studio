@@ -117,6 +117,15 @@ internal class AndroidProjectTools(
     private val onArtifact: (ProjectApk?) -> Unit,
 ) : SampleTools {
     private var currentTree = tree
+    private val approvedPush = java.util.concurrent.atomic.AtomicReference<GitPushPlan?>()
+
+    fun gitPushPlan(): GitPushPlan {
+        approvedPush.set(null)
+        return tree.gitPushPlan()
+    }
+
+    fun approveGitPush(plan: GitPushPlan) = approvedPush.set(plan)
+
     var captureInput: (File) -> Unit = {}
     var gradleBuild: (suspend (AndroidProjectTree) -> GradleApkResult)? = null
     private val tree: AndroidProjectTree get() = checkNotNull(currentTree) { "请先调用 create_project 创建工程" }
@@ -257,7 +266,8 @@ internal class AndroidProjectTools(
 
     /** 回执只带分支、远端名与去掉内嵌账号密码后的地址；令牌与密钥材料不进入回执。 */
     override fun gitPush(): String {
-        val result = tree.gitPush()
+        val approved = approvedPush.getAndSet(null) ?: throw ToolApprovalDenied("请先确认本次 Git 推送")
+        val result = tree.gitPush(approved)
         report("已推送 ${result.branch} 到 ${result.remote} · ${result.status}")
         return buildJsonObject {
             put("branch", result.branch)

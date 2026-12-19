@@ -42,6 +42,42 @@ class StudioLiveTaskScopeTest {
 
     private fun StudioTaskExecution.onlyTests() = requestTestsOnly(record.changeId, runState.attempt)
 
+    @Test fun gitMutationsUseDurableReceiptsAndDoNotReplayTheSamePush() = runBlocking {
+        val file = File(files.root, "git-actions.json")
+        val task = active(StudioTaskStore(file))
+        val ledger = StudioToolLedger(task, StudioDevelopment(task), {}, { it }) { null }
+        val commitArgs = buildJsonObject { put("message", "First"); put("author_name", "Tester"); put("author_email", "t@example.com") }
+        val first = GitPushPlan(GitPushTarget("main", "origin", "https://example.com/a.git", "refs/heads/main"),
+            "a".repeat(40), "octocat")
+        val ok = buildJsonObject { put("success", true) }
+        ledger.before("git_commit", commitArgs, "absent", null)
+        ledger.after("git_commit", commitArgs, ok)
+        ledger.before("git_push", empty, "absent", null, first)
+        ledger.after("git_push", empty, ok)
+        for ((name, args) in listOf("git_commit" to commitArgs, "git_push" to empty)) {
+            val hold = runCatching { ledger.before(name, args, "absent", null, first.takeIf { name == "git_push" }) }.exceptionOrNull()
+            assertEquals(RunPhase.REVIEW, (hold as TaskHold).phase)
+        }
+        val next = first.copy(commit = "b".repeat(40))
+        ledger.before("git_push", empty, "absent", null, next)
+        val reopened = requireNotNull(StudioTaskStore(file).load(project, task.record.sessionId)?.run)
+        assertEquals("git_push", reopened.pending[next.operationId])
+        assertTrue(first.operationId in reopened.executed)
+        assertEquals(2, reopened.executed.size)
+        assertFalse("octocat" in file.readText())
+        assertFalse("example.com/a.git" in file.readText())
+    }
+
+    @Test fun gitWriteInterruptionsHoldForReviewWhileConfirmedRejectionsSettle() {
+        assertEquals(RunPhase.REVIEW, gitMutationHold("git_commit", ProjectGitRepositoryUncertain("partial", null))?.phase)
+        assertEquals(RunPhase.REVIEW, gitMutationHold("git_push", GitPushException(GitPushError.TRANSPORT_FAILED, "unknown"))?.phase)
+        assertNull(gitMutationHold("git_push", GitPushException(GitPushError.REJECTED, "rejected")))
+        assertNull(gitMutationHold("git_push", GitPushException(GitPushError.CHANGED, "not dispatched")))
+        assertNull(gitMutationHold("git_commit", ProjectAccessException("not a repository")))
+        assertFalse(allowedInTestScope("git_commit"))
+        assertFalse(allowedInTestScope("git_push"))
+    }
+
     @Test fun adjustmentStaysWithItsRunningAttemptAndSurvivesReopen() {
         val file = File(files.root, "tasks.json")
         val store = StudioTaskStore(file)

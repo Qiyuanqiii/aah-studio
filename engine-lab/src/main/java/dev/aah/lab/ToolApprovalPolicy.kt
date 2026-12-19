@@ -21,7 +21,7 @@ internal object ToolApprovalPolicy {
 
     fun evaluate(mode: ApprovalMode, name: String, args: JsonObject): ApprovalDecision {
         // A remote tool can change independently of its preview. Its annotations don't grant permission.
-        if (name == "mcp_call_tool" || name == "install_project_apk")
+        if (name == "mcp_call_tool" || name == "install_project_apk" || name == "git_push" || name == "git_commit")
             return ApprovalDecision.ASK
         if (name == "run_project_script") {
             return if (mode == ApprovalMode.FULL) ApprovalDecision.ALLOW else ApprovalDecision.DENY
@@ -38,7 +38,6 @@ internal object ToolApprovalPolicy {
             "create_directory", "create_project", "initialize_project" -> Review.RequestMode
 
             "patch_source", "write_file", "replace_in_file", "apply_project_patch", "compile_test", "build_apk", "test_project",
-            "git_commit", "git_push",
             "gradle_start_job", "gradle_cancel_job",
             "verify_project_ui", "project_parallel_research",
             "web_search", "web_fetch", "mcp_list_tools",

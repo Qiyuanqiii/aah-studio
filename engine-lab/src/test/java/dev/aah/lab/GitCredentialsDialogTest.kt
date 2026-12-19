@@ -17,16 +17,17 @@ class GitCredentialsDialogTest {
         val session = session(vault)
         val token = "example-token-value".toCharArray()
 
-        session.save("octocat", token)
+        session.save("https://example.com/owner/repo.git", "octocat", token)
 
         assertTrue(session.state.configured)
         assertNull(session.state.failure)
-        // 令牌用完即清零，界面状态里只剩「是否已配置」。
+        // 令牌用完即清零，界面仅显示绑定的仓库。
         assertTrue(token.all { it == Char(0) })
         assertFalse(session.state.toString().contains("example-token-value"))
-        // 落盘的是可读回的凭证，刷新读回的也仍然只是「已配置」。
+        // 落盘的是可读回的凭证，刷新时仅展示仓库信息。
         assertEquals("octocat", ProjectGitCredentials(vault).load()!!.username)
         session.refresh()
+        assertEquals("https://example.com/owner/repo.git", session.state.repository)
         assertTrue(session.state.configured)
         assertNull(session.state.failure)
         assertFalse(session.state.toString().contains("example-token-value"))
@@ -36,10 +37,10 @@ class GitCredentialsDialogTest {
     fun rejectedInputKeepsTheSavedCredentialAndNeverEchoesTheToken() {
         val vault = MemoryVault()
         val session = session(vault)
-        session.save("octocat", "example-token-value".toCharArray())
+        session.save("https://example.com/owner/repo.git", "octocat", "example-token-value".toCharArray())
 
         val rejected = "example-token-value-2".toCharArray()
-        session.save("", rejected)
+        session.save("https://example.com/owner/repo.git", "", rejected)
 
         assertNotNull(session.state.failure)
         assertFalse(session.state.failure!!.contains("example-token-value"))
@@ -54,7 +55,7 @@ class GitCredentialsDialogTest {
     fun clearingRemovesTheSavedCredential() {
         val vault = MemoryVault()
         val session = session(vault)
-        session.save("octocat", "example-token-value".toCharArray())
+        session.save("https://example.com/owner/repo.git", "octocat", "example-token-value".toCharArray())
         assertTrue(session.state.configured)
 
         session.clear()

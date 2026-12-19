@@ -44,7 +44,7 @@ final class StudioLiveScopeFixture {
     AgentToolGate gate() {
         AgentToolGate gate = ledger.coordinator().actor();
         return (name, args, approve, action, continuation) -> gate.invoke(
-            name, args, approval -> ledger.before(name, args, "", null, approval), action, continuation);
+            name, args, approval -> ledger.before(name, args, "", null, null, approval), action, continuation);
     }
 
     void admit(String name, JsonObject args) {

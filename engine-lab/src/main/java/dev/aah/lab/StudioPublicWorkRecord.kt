@@ -21,7 +21,8 @@ internal const val MAX_WORK_STEPS = 24
 internal enum class StudioPublicWorkKind(val title: String, private val hostTitle: String = title) {
     READ_FILE("读取工程文件"), LIST_FILES("查看工程目录"), SEARCH("搜索工程"),
     EDIT_FILE("修改工程文件"), APPLY_PATCH("应用工程补丁"), PREPARE_PROJECT("准备工程目录"),
-    READ_GIT("查看 Git"), COMPILE_TEST("编译并运行测试"), JUNIT("运行工程 JUnit"),
+    READ_GIT("查看 Git"), GIT_COMMIT("创建 Git 提交"), GIT_PUSH("推送 Git 提交"),
+    COMPILE_TEST("编译并运行测试"), JUNIT("运行工程 JUnit"),
     BUILD("构建 APK"), SUBMIT_GRADLE("提交 Gradle 作业"), CHECK_GRADLE("查询 Gradle 状态"),
     READ_GRADLE_LOG("读取 Gradle 日志"), REQUEST_STOP_GRADLE("请求取消 Gradle 作业"),
     INSTALL("安装工程 APK"), VERIFY_UI("核验工程界面"), DELIVERY("记录交付物"),

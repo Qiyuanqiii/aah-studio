@@ -1,6 +1,8 @@
 package dev.aah.lab
 
 import org.eclipse.jgit.api.Git
+import org.eclipse.jgit.transport.CredentialItem
+import org.eclipse.jgit.transport.URIish
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -24,11 +26,11 @@ class ProjectGitPushTest {
         )
         val root = GitStatusEntry("unused", "root", true, null)
 
-        val missing = assertThrows(GitPushException::class.java) { pusher.push(root, null) }
+        val missing = assertThrows(GitPushException::class.java) { pusher.plan(root, null) }
         assertEquals(GitPushError.NO_CREDENTIALS, missing.error)
-        assertTrue(missing.message.orEmpty(), "令牌" in missing.message.orEmpty() && "git_push" in missing.message.orEmpty())
+        assertTrue(missing.message.orEmpty(), "Git 推送凭证" in missing.message.orEmpty())
 
-        val empty = assertThrows(GitPushException::class.java) { pusher.push(root, GitCredential("octocat", CharArray(0))) }
+        val empty = assertThrows(GitPushException::class.java) { pusher.plan(root, GitCredential("https://example.com/owner/repo.git", "octocat", CharArray(0))) }
         assertEquals(GitPushError.NO_CREDENTIALS, empty.error)
     }
 
@@ -37,9 +39,10 @@ class ProjectGitPushTest {
         val store = ProjectGitCredentials(vault)
         assertNull(store.load())
 
-        store.save("octocat", "token-value-1".toCharArray())
+        store.save("https://example.com/owner/repo.git", "octocat", "token-value-1".toCharArray())
         val loaded = requireNotNull(store.load())
         assertEquals("octocat", loaded.username)
+        assertEquals("https://example.com/owner/repo.git", loaded.repository)
         assertTrue("token-value-1".toCharArray().contentEquals(loaded.token))
         // The vault only ever receives ciphertext-ready state, and neither it nor toString() carries the token text.
         assertFalse("token-value-1" in vault.state.toString())
@@ -57,7 +60,7 @@ class ProjectGitPushTest {
             "octocat" to "line\nbreak", "octo\u0000cat" to "token",
         )
         for ((name, token) in rejected) {
-            assertThrows(IllegalArgumentException::class.java) { store.save(name, token.toCharArray()) }
+            assertThrows(IllegalArgumentException::class.java) { store.save("https://example.com/owner/repo.git", name, token.toCharArray()) }
         }
         assertNull(store.load())
         assertNull(vault.state)
@@ -121,8 +124,8 @@ class ProjectGitPushTest {
     }
 
     @Test fun remoteAddressesNeverCarryEmbeddedCredentials() {
-        assertEquals("https://example.com/owner/repo.git", redactGitUrl("https://user:secret@example.com/owner/repo.git"))
-        assertEquals("ssh://example.com/owner/repo.git", redactGitUrl("ssh://user:secret@example.com/owner/repo.git"))
+        assertEquals("https://example.com/owner/repo.git", gitRepositoryUrl("https://user:secret@EXAMPLE.com:443/owner/repo.git/", true))
+        assertNull(gitRepositoryUrl("ssh://user:secret@example.com/owner/repo.git", true))
         assertFalse("secret" in resolveGitPushTarget(config, "ref: refs/heads/main\n").url)
     }
 
@@ -140,7 +143,7 @@ class ProjectGitPushTest {
         project.resolve(".git/HEAD").writeText("ref: refs/heads/empty\n")
 
         val error = assertThrows(GitPushException::class.java) {
-            pusher(project).push(project.entry(), GitCredential("octocat", "token-value-1".toCharArray()))
+            pusher(project).plan(project.entry(), GitCredential("https://example.com/owner/repo.git", "octocat", "token-value-1".toCharArray()))
         }
 
         assertEquals(GitPushError.NO_BRANCH, error.error)
@@ -149,6 +152,82 @@ class ProjectGitPushTest {
         // Nothing is written back into the selected project: no tracking refs and no new objects.
         assertFalse(File(project, ".git/refs/remotes").exists())
         assertEquals("ref: refs/heads/empty\n", project.resolve(".git/HEAD").readText())
+    }
+
+    @Test fun missingBlankAndAmbiguousUpstreamsCannotFallBackToTheLocalBranch() {
+        val key = "merge = refs/heads/main"
+        val invalid = listOf(
+            config.replace(key, ""), config.replace(key, "merge = "), config.replace(key, "merge = \" \""),
+            config.replace(key, "$key\n\tmerge = refs/heads/also"),
+            config.replace(key, "$key\n\tremote = other"),
+            config.replace("fetch = ", "pushurl = https://example.com/a\n\tpushurl = https://example.com/b\n\tfetch = "),
+        )
+        for (value in invalid) {
+            val failure = assertThrows(GitPushException::class.java) { resolveGitPushTarget(value, "ref: refs/heads/main") }
+            assertEquals(GitPushError.NO_UPSTREAM, failure.error)
+        }
+    }
+
+    @Test fun credentialsAreBoundToOneRepositoryAndOldUnboundEntriesCannotBeUsed() {
+        val vault = MemoryVault()
+        val store = ProjectGitCredentials(vault)
+        val repo = "https://example.com/owner/repo.git"
+        val token = "fixture-only".toCharArray()
+        for (bad in listOf("http://example.com/repo", "https://example.com", "https://user:secret@example.com/repo",
+            "$repo?token=hidden", "$repo#secret", "$repo/../other", "$repo%2fother", "$repo\u202E")) {
+            assertThrows(IllegalArgumentException::class.java) { store.save(bad, "octocat", token) }
+            assertNull(vault.state)
+        }
+        store.save(repo, "octocat", token)
+        val provider = RepositoryCredentials(requireNotNull(store.load()))
+        val password = CredentialItem.Password()
+        for (other in listOf("$repo-other", repo.replace(".com", ".com:444"),
+            repo.replace("/owner/", "/OWNER/"), repo.replace("example.com", "other.example.com"))) {
+            assertFalse(provider.get(URIish(other), password))
+            assertNull(password.value)
+        }
+        assertTrue(provider.get(URIish(repo), password))
+        assertTrue(token.contentEquals(password.value))
+        provider.clear()
+        vault.write(JsonObject(requireNotNull(vault.state) - "repository"))
+        assertEquals(GitPushError.UNREADABLE, assertThrows(GitPushException::class.java) { store.load() }.error)
+    }
+
+    @Test fun approvalBindsTheDisplayedRemoteAndCommitAndDetectsChangesBeforeTransport() {
+        val project = temporary.newFolder()
+        val repo = "https://example.com/owner/repo.git"
+        val account = GitCredential(repo, "octocat", "fixture-only".toCharArray())
+        val first = Git.init().setDirectory(project).setInitialBranch("main").call().use { git ->
+            project.resolve("one.txt").writeText("first")
+            git.add().addFilepattern(".").call()
+            git.commit().setMessage("first").setAuthor("Test", "test@example.com").setCommitter("Test", "test@example.com").call().name
+        }
+        val cfg = project.resolve(".git/config")
+        cfg.writeText(config)
+        fun preview() = pusher(project).plan(project.entry(), account)
+        val plan = preview()
+        assertEquals(first, plan.commit)
+        val details = plan.approval("Sample").details.joinToString()
+        for (shown in listOf(first, "octocat", repo, "origin", "本地分支  main", "目标分支  main")) assertTrue(shown in details)
+        for (hidden in listOf("fixture-only", "user:secret", "secret@")) assertFalse(hidden in details)
+
+        fun expectBlocked(reason: GitPushError) {
+            val error = assertThrows(GitPushException::class.java) { pusher(project).push(project.entry(), account, plan) }
+            assertEquals(reason, error.error)
+        }
+        cfg.writeText(config.replace("example.com", "other.example.com"))
+        expectBlocked(GitPushError.WRONG_REPOSITORY)
+        cfg.writeText(config.replace("merge = refs/heads/main", "merge = refs/heads/release"))
+        expectBlocked(GitPushError.CHANGED)
+        cfg.writeText(config)
+        Git.open(project).use { git ->
+            project.resolve("one.txt").writeText("second")
+            git.add().addFilepattern(".").call()
+            git.commit().setMessage("second").setAuthor("Test", "test@example.com").setCommitter("Test", "test@example.com").call()
+        }
+        expectBlocked(GitPushError.CHANGED)
+        assertFalse(plan.operationId == preview().operationId)
+        assertFalse(project.resolve(".git/refs/remotes").exists())
     }
 
     private fun pusher(project: File) = ProjectGitPush(

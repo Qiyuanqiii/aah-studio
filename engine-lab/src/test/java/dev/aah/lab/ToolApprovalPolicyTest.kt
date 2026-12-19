@@ -48,7 +48,8 @@ class ToolApprovalPolicyTest {
                 ToolApprovalPolicy.evaluate(ApprovalMode.REQUEST, name, args))
             assertEquals(name, if (name in askInBothModes) ApprovalDecision.ASK else ApprovalDecision.ALLOW,
                 ToolApprovalPolicy.evaluate(ApprovalMode.AUTO, name, args))
-            assertEquals(name, ApprovalDecision.ALLOW, ToolApprovalPolicy.evaluate(ApprovalMode.FULL, name, args))
+            val full = if (name == "git_push" || name == "git_commit") ApprovalDecision.ASK else ApprovalDecision.ALLOW
+            assertEquals(name, full, ToolApprovalPolicy.evaluate(ApprovalMode.FULL, name, args))
         }
     }
 

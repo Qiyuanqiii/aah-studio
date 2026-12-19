@@ -14,8 +14,8 @@ import org.json.JSONObject
  * 交给传输层的推送凭证。令牌只在内存里以 CharArray 存在，
  * 因此日志、工具回执与作品库即使拿到本对象也带不出密钥材料。
  */
-class GitCredential internal constructor(val username: String, val token: CharArray) {
-    override fun toString(): String = "GitCredential(username=$username, token=***)"
+class GitCredential internal constructor(val repository: String, val username: String, val token: CharArray) {
+    override fun toString(): String = "GitCredential(***)"
 }
 
 /** 密文落盘接缝：实现必须保证写入内容是密文。 */
@@ -30,14 +30,17 @@ class ProjectGitCredentials internal constructor(private val vault: GitCredentia
     constructor(context: Context) : this(EncryptedGitCredentialsVault(context))
 
     /** 先完整校验再落盘：任何失败都不留半份配置。 */
-    fun save(username: String, token: CharArray) {
-        require(username.isNotBlank() && username.length <= MAX_USERNAME_CHARS && username.none { it.isISOControl() }) {
+    fun save(repository: String, username: String, token: CharArray) {
+        val url = requireNotNull(gitRepositoryUrl(repository.trim())) { "请填写不含账号、密码或查询参数的 HTTPS 仓库地址" }
+        require(username.isNotBlank() && username.length <= MAX_USERNAME_CHARS && ':' !in username &&
+            username.none { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }) {
             "Git 推送用户名须为 1 至 $MAX_USERNAME_CHARS 个字符的非空文本"
         }
         require(token.isNotEmpty() && token.size <= MAX_TOKEN_CHARS && token.none { it.isISOControl() || it.isWhitespace() }) {
             "Git 推送令牌须为 1 至 $MAX_TOKEN_CHARS 个字符且不含空白字符"
         }
         vault.write(buildJsonObject {
+            put("repository", JsonPrimitive(url))
             put("username", JsonPrimitive(username.trim()))
             put("token", JsonPrimitive(Base64.getEncoder().encodeToString(String(token).toByteArray(Charsets.UTF_8))))
         })
@@ -54,7 +57,9 @@ class ProjectGitCredentials internal constructor(private val vault: GitCredentia
             throw GitPushException(GitPushError.UNREADABLE, "已保存的 Git 推送凭证无法读取，请重新保存")
         }
         return try {
+            // Credentials written before repository binding must be saved again by the owner.
             GitCredential(
+                requireNotNull(gitRepositoryUrl(state.getValue("repository").jsonPrimitive.content)),
                 state.getValue("username").jsonPrimitive.content,
                 String(Base64.getDecoder().decode(state.getValue("token").jsonPrimitive.content), Charsets.UTF_8).toCharArray(),
             )

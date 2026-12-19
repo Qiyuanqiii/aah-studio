@@ -7,6 +7,7 @@ import org.eclipse.jgit.lib.Constants
 import org.eclipse.jgit.lib.ObjectId
 import org.eclipse.jgit.lib.Repository
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder
+import org.eclipse.jgit.transport.CredentialItem
 import org.eclipse.jgit.transport.RefSpec
 import org.eclipse.jgit.transport.RemoteRefUpdate
 import org.eclipse.jgit.transport.URIish
@@ -18,11 +19,12 @@ import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.UncheckedIOException
+import java.net.URI
 import java.net.URISyntaxException
 import java.nio.file.Files
 
 /** 推送失败的原因。调用方据此提示用户并停止，不得自动重试。 */
-enum class GitPushError { NO_CREDENTIALS, NO_BRANCH, NO_UPSTREAM, UNSUPPORTED_REMOTE, REJECTED, TRANSPORT_FAILED, UNREADABLE }
+enum class GitPushError { NO_CREDENTIALS, WRONG_REPOSITORY, CHANGED, NO_BRANCH, NO_UPSTREAM, UNSUPPORTED_REMOTE, REJECTED, TRANSPORT_FAILED, UNREADABLE }
 
 class GitPushException(val error: GitPushError, message: String, cause: Throwable? = null) : Exception(message, cause)
 
@@ -38,11 +40,32 @@ internal data class ProjectGitPushResult(
 /** 当前分支与它的上游。url 已经去掉内嵌的账号密码，可以写进回执与日志。 */
 internal data class GitPushTarget(val branch: String, val remote: String, val url: String, val destination: String)
 
-/** 去掉地址里内嵌的账号密码。无法解析时返回占位文本，绝不回显原文。 */
-internal fun redactGitUrl(url: String): String = try {
-    URIish(url).let { it.setUser(null).setPass(null).toString() }
-} catch (_: URISyntaxException) {
-    "（无法解析的地址）"
+/** Immutable, non-secret details for a single approval, including the exact object to send. */
+internal data class GitPushPlan(val target: GitPushTarget, val commit: String, val username: String) {
+    val operationId get() = studioDigest(listOf("git_push", target.url, target.branch, target.destination, commit).joinToString("\u0000"))
+}
+
+private fun String.visibleGitField() = none { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }
+
+/** Keep path case and port significant. Only remotes may contain embedded user info, which is discarded. */
+internal fun gitRepositoryUrl(raw: String, fromRemote: Boolean = false): String? {
+    val uri = try { URI(raw) } catch (_: URISyntaxException) { return null }
+    if (!uri.scheme.equals("https", ignoreCase = true) || uri.host.isNullOrBlank() ||
+        !fromRemote && uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null ||
+        uri.port != -1 && uri.port !in 1..65535 || !raw.visibleGitField()
+    ) return null
+    val path = uri.rawPath.orEmpty().removeSuffix("/")
+    // Refuse ambiguous encodings so JGit and HTTP use the same repository path.
+    if (path.isEmpty() || path != uri.path.removeSuffix("/") ||
+        path.drop(1).split('/').any { it.isEmpty() || it == "." || it == ".." }) return null
+    val port = uri.port.takeUnless { it == -1 || it == 443 }?.let { ":$it" }.orEmpty()
+    return "https://" + uri.host.lowercase() + port + path
+}
+
+internal class RepositoryCredentials(private val credential: GitCredential) :
+    UsernamePasswordCredentialsProvider(credential.username, credential.token) {
+    override fun get(uri: URIish, vararg items: CredentialItem): Boolean =
+        gitRepositoryUrl(uri.toPrivateString()) == credential.repository && super.get(uri, *items)
 }
 
 /**
@@ -53,7 +76,7 @@ internal fun resolveGitPushTarget(configText: String, head: String): GitPushTarg
     val config = try {
         Config().apply { fromText(configText) }
     } catch (error: ConfigInvalidException) {
-        throw ProjectAccessException("无法读取 Git 配置：${error.message.orEmpty()}", error)
+        throw ProjectAccessException("无法读取 Git 配置", error)
     }
     val reference = head.removePrefix("\uFEFF").trim()
     if (!reference.startsWith("ref: ")) {
@@ -64,31 +87,20 @@ internal fun resolveGitPushTarget(configText: String, head: String): GitPushTarg
         throw GitPushException(GitPushError.NO_BRANCH, "HEAD 指向 $source，不是本地分支，无法推送")
     }
     val branch = source.removePrefix("refs/heads/")
-    val remote = config.getString("branch", branch, "remote")?.takeIf { it.isNotBlank() && it != "." }
-        ?: throw GitPushException(
-            GitPushError.NO_UPSTREAM,
-            "分支 $branch 没有配置上游 remote（branch.$branch.remote），无法推送；请先在外部 Git 客户端中设置上游",
-        )
-    val destination = config.getString("branch", branch, "merge")?.takeIf { it.isNotBlank() } ?: source
-    if (!destination.startsWith("refs/heads/") || !Repository.isValidRefName(destination)) {
-        throw GitPushException(GitPushError.NO_UPSTREAM, "分支 $branch 的上游 $destination 不是远端分支，无法推送")
-    }
-    val url = config.getString("remote", remote, "pushurl")?.takeIf { it.isNotBlank() }
-        ?: config.getString("remote", remote, "url")?.takeIf { it.isNotBlank() }
-        ?: throw GitPushException(GitPushError.NO_UPSTREAM, "remote $remote 没有配置地址，无法推送")
-    val uri = try {
-        URIish(url)
-    } catch (_: URISyntaxException) {
-        throw GitPushException(GitPushError.UNSUPPORTED_REMOTE, "remote $remote 的地址无法解析，当前只支持 HTTPS 推送")
-    }
-    val scheme = uri.scheme
-    if (scheme == null || !scheme.equals("https", ignoreCase = true) || uri.host.isNullOrBlank()) {
-        throw GitPushException(
-            GitPushError.UNSUPPORTED_REMOTE,
-            "remote $remote 的地址 ${redactGitUrl(url)} 不是 HTTPS 地址，当前只支持通过 HTTPS 推送",
-        )
-    }
-    return GitPushTarget(branch, remote, uri.setUser(null).setPass(null).toString(), destination)
+    fun upstreamError(): Nothing = throw GitPushException(GitPushError.NO_UPSTREAM,
+        "请在 Git 客户端中为当前分支配置唯一的上游仓库和目标分支")
+    val remote = config.getStringList("branch", branch, "remote").singleOrNull()
+        ?.takeIf { it.isNotBlank() && it != "." && it.visibleGitField() && Repository.isValidRefName("refs/remotes/$it/HEAD") }
+        ?: upstreamError()
+    val destination = config.getStringList("branch", branch, "merge").singleOrNull() ?: upstreamError()
+    if (!branch.visibleGitField() || !destination.visibleGitField() ||
+        !destination.startsWith("refs/heads/") || !Repository.isValidRefName(destination)) upstreamError()
+    val pushUrls = config.getStringList("remote", remote, "pushurl")
+    val urls = if (pushUrls.isEmpty()) config.getStringList("remote", remote, "url") else pushUrls
+    val url = urls.singleOrNull()?.takeIf { it.isNotBlank() } ?: upstreamError()
+    val repository = gitRepositoryUrl(url, fromRemote = true)
+        ?: throw GitPushException(GitPushError.UNSUPPORTED_REMOTE, "请使用不含查询参数或片段的 HTTPS 仓库地址")
+    return GitPushTarget(branch, remote, repository, destination)
 }
 
 /** Sends the current branch from a private copy of .git; nothing is written back and nothing is retried. */
@@ -101,13 +113,22 @@ internal class ProjectGitPush(
     private var remainingBytes = 512L * 1024 * 1024
     private var remainingEntries = 100_000
 
-    fun push(root: GitStatusEntry, credential: GitCredential?): ProjectGitPushResult {
+    fun plan(root: GitStatusEntry, credential: GitCredential?): GitPushPlan =
+        withSnapshot(root, credential, includeObjects = false) { _, plan, _ -> plan }
+
+    fun push(root: GitStatusEntry, credential: GitCredential?, approved: GitPushPlan): ProjectGitPushResult =
+        withSnapshot(root, credential, includeObjects = true) { repository, current, auth ->
+            if (current != approved) throw GitPushException(GitPushError.CHANGED, "审批后仓库、分支、提交或账号已变更，请重新确认")
+            checkCancelled()
+            send(repository, current, auth)
+        }
+
+    private fun <T> withSnapshot(
+        root: GitStatusEntry, credential: GitCredential?, includeObjects: Boolean,
+        block: (Repository, GitPushPlan, GitCredential) -> T,
+    ): T {
         if (credential == null || credential.token.isEmpty()) {
-            throw GitPushException(
-                GitPushError.NO_CREDENTIALS,
-                "尚未保存 Git 推送凭证，无法推送：请先在 AAH 中保存推送用户名与访问令牌，再调用 git_push。" +
-                    "不会使用远端地址里内嵌的账号密码，也不会自动重试。",
-            )
+            throw GitPushException(GitPushError.NO_CREDENTIALS, "请先在设置中保存此仓库的 Git 推送凭证")
         }
         val git = children(root)[Constants.DOT_GIT]
             ?: throw ProjectAccessException("所选目录中没有可读取的 .git 目录")
@@ -116,11 +137,13 @@ internal class ProjectGitPush(
         val head = metadata[Constants.HEAD] ?: throw ProjectAccessException(".git 缺少 HEAD 文件")
         val configText = metadata["config"]?.let { readControlText(it, ".git/config") }.orEmpty()
         val target = resolveGitPushTarget(configText, readControlText(head, ".git/HEAD"))
+        if (credential.repository != target.url)
+            throw GitPushException(GitPushError.WRONG_REPOSITORY, "仓库地址与凭证绑定的地址不一致，请核对 Git 推送设置")
         val snapshot = ProjectBuildSnapshot(Files.createTempDirectory(cacheDirectory.toPath(), "git-push-").toFile())
         return snapshot.use {
             val gitDir = snapshot.root.resolve(Constants.DOT_GIT).apply { mkdir() }
             val repository = try {
-                prepareGitDirectory(git, metadata, gitDir, configText)
+                prepareGitDirectory(git, metadata, gitDir, configText, includeObjects)
                 // JGit's default system config discovery could launch a host git executable.
                 FS.DETECTED.setGitSystemConfig(null)
                 FileRepositoryBuilder().setGitDir(gitDir).setWorkTree(snapshot.root).setMustExist(true).build()
@@ -129,52 +152,60 @@ internal class ProjectGitPush(
             } catch (error: ProjectAccessException) {
                 throw error
             } catch (error: ConfigInvalidException) {
-                throw ProjectAccessException("无法读取 Git 配置：${error.message.orEmpty()}", error)
+                throw ProjectAccessException("无法读取 Git 配置", error)
             } catch (error: IOException) {
                 throw ProjectAccessException("无法读取完整的 Git 仓库：${error.message.orEmpty()}", error)
             }
-            repository.use { send(it, target, credential) }
+            repository.use {
+                val ref = it.exactRef(Constants.HEAD)
+                if (ref?.target?.name != "refs/heads/${target.branch}" || ref.target.isSymbolic)
+                    throw GitPushException(GitPushError.CHANGED, "当前分支已变更或含间接引用，请先核对 HEAD")
+                val commit = ref.objectId?.name
+                    ?: throw GitPushException(GitPushError.NO_BRANCH, "分支 ${target.branch} 还没有任何提交，无法推送")
+                block(it, GitPushPlan(target, commit, credential.username), credential)
+            }
         }
     }
 
-    private fun send(repository: Repository, target: GitPushTarget, credential: GitCredential): ProjectGitPushResult {
-        val commit = repository.resolve("refs/heads/${target.branch}")
-            ?: throw GitPushException(GitPushError.NO_BRANCH, "分支 ${target.branch} 还没有任何提交，无法推送")
-        // 只有这一个 refspec：当前分支到它已配置的上游，不强制、不推标签、不删除引用、不推其他分支。
+    private fun send(repository: Repository, plan: GitPushPlan, credential: GitCredential): ProjectGitPushResult {
+        val (target, commit) = plan
+        // The snapshot has no inherited project remotes or push refspecs. Never follow a redirect to another endpoint.
+        repository.config.setBoolean("http", null, "followRedirects", false)
+        repository.config.setBoolean("http", null, "sslVerify", true)
         repository.config.setString("remote", target.remote, "url", target.url)
+        val provider = RepositoryCredentials(credential)
         val update = try {
             Git.wrap(repository).push()
                 .setRemote(target.remote)
                 .setRefSpecs(RefSpec("refs/heads/${target.branch}:${target.destination}"))
                 .setForce(false)
-                .setCredentialsProvider(UsernamePasswordCredentialsProvider(credential.username, credential.token))
+                .setCredentialsProvider(provider)
                 .setTimeout(PUSH_TIMEOUT_SECONDS)
                 .call()
-                .firstOrNull()?.remoteUpdates?.firstOrNull()
-                ?: throw GitPushException(GitPushError.TRANSPORT_FAILED, "远端 ${target.url} 没有返回推送结果，不会自动重试")
+                .singleOrNull()?.remoteUpdates?.singleOrNull()
+                ?: throw GitPushException(GitPushError.TRANSPORT_FAILED, "远端没有返回唯一的推送结果，请核对远端分支")
         } catch (error: GitPushException) {
             throw error
-        } catch (error: Exception) {
-            throw GitPushException(
-                GitPushError.TRANSPORT_FAILED,
-                "无法推送到 ${target.url}：${withoutToken(error.message.orEmpty(), credential)}。不会自动重试。",
-                error,
-            )
+        } catch (_: Exception) {
+            // Server error bodies and transport exception messages are not trusted display text.
+            throw GitPushException(GitPushError.TRANSPORT_FAILED, "无法确认推送结果，请核对远端分支")
+        } finally {
+            provider.clear()
         }
         val status = update.status
         if (status != RemoteRefUpdate.Status.OK && status != RemoteRefUpdate.Status.UP_TO_DATE) {
-            val detail = withoutToken(update.message.orEmpty(), credential)
             throw GitPushException(
                 if (status.name.startsWith("REJECTED")) GitPushError.REJECTED else GitPushError.TRANSPORT_FAILED,
-                "远端没有接受 ${target.branch} → ${target.destination}（$status）${if (detail.isBlank()) "" else "：$detail"}。" +
-                    "不会强制推送，也不会自动重试；请在外部 Git 客户端中核对远端状态后再决定是否重新推送。",
+                "远端未接受 ${target.branch} → ${target.destination}（$status），请核对远端分支",
             )
         }
-        return ProjectGitPushResult(target.branch, target.remote, target.url, target.destination, commit.name, status.name)
+        return ProjectGitPushResult(target.branch, target.remote, target.url, target.destination, commit, status.name)
     }
 
     /** 推送只需要对象与引用：工作区、索引和忽略规则都不参与，远端地址由调用方显式给出。 */
-    private fun prepareGitDirectory(git: GitStatusEntry, metadata: Map<String, GitStatusEntry>, target: File, configText: String) {
+    private fun prepareGitDirectory(
+        git: GitStatusEntry, metadata: Map<String, GitStatusEntry>, target: File, configText: String, includeObjects: Boolean,
+    ) {
         if (metadata.keys.any { it in setOf("commondir", "reftable", "config.worktree") }) {
             throw ProjectAccessException("此 Git 工作区使用当前文件提供程序无法核实的引用或共享元数据格式")
         }
@@ -194,11 +225,14 @@ internal class ProjectGitPush(
         for (name in listOf("packed-refs", "shallow")) metadata[name]?.let { copy(it, target.resolve(name), ".git/$name", buffer) }
 
         val objects = metadata["objects"] ?: throw ProjectAccessException(".git 缺少对象目录")
+        target.resolve("objects").mkdir()
+        target.resolve("refs").mkdir()
+        // Preview reads loose and packed refs only. Copy objects once, after explicit approval.
+        if (!includeObjects) return
         val objectDirectories = children(objects)
         objectDirectories["info"]?.let { info ->
             if ("alternates" in children(info)) throw ProjectAccessException("Git 对象存放在所选目录之外")
         }
-        target.resolve("objects").mkdir()
         for ((prefix, directory) in objectDirectories) {
             val allowed = when {
                 prefix == "pack" -> PACK_NAME
@@ -319,11 +353,5 @@ internal class ProjectGitPush(
 
         fun safeName(name: String): Boolean = name.isNotEmpty() && name != "." && name != ".." &&
             '/' !in name && '\\' !in name && ':' !in name && '\u0000' !in name
-
-        /** 远端回显的文本可能带出令牌；写进异常消息前先抹掉。 */
-        fun withoutToken(text: String, credential: GitCredential): String {
-            val token = String(credential.token)
-            return if (token.isEmpty()) text else text.replace(token, "***")
-        }
     }
 }
