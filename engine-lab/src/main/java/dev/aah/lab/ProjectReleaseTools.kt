@@ -359,11 +359,15 @@ internal class ProjectReleaseTools(
             "(blocked, conflict, incompatible, invalid, storage, aborted or unknown) and is never retried. " +
             "Use when the user wants installation.") { install() },
         extensionTool("verify_project_ui", "Launch the installed build and verify ordered transitions. " +
-            "Use initial_text for the unique start value, and steps with tap_label and expected_text. " +
-            "Each expected text must be newly visible and unique. A single tap_label and expected_text is also supported. " +
+            "Use initial_text for the unique start value. Each step needs expected_text, which must be newly visible and unique after the action. " +
+            "action selects the step kind: tap (default) and long_press need tap_label, the unique visible label of a control supporting the action; " +
+            "input needs tap_label naming the field's own label or hint text plus input_text to type; " +
+            "scroll needs scroll_direction (forward or backward) and may add tap_label to pick the container. " +
+            "Typed text stays in the target app and is not reported, so expected_text must be other visible text. " +
+            "A single tap_label and expected_text is also supported. " +
             "capture_window requests separate authorization for local visual evidence (API 34+).",
             mapOf("tap_label" to extensionType("string"), "expected_text" to extensionType("string"),
-                "initial_text" to extensionType("string"), "steps" to extensionArray(uiStepSchema, 8),
+                "initial_text" to extensionType("string"), "steps" to extensionArray(uiStepSchema, uiStepLimit),
                 "capture_window" to extensionType("boolean")),
             optional = setOf("tap_label", "expected_text", "initial_text", "steps", "capture_window")) { args -> verify(args) },
         extensionTool("present", "Record actual delivery for this project task. Optionally reference up to eight existing text files " +
@@ -405,8 +409,7 @@ internal class ProjectReleaseTools(
     private suspend fun verify(args: JsonObject): String {
         val sequence = uiSteps(args)
         val initial = args.text("initial_text")
-        if (sequence.any { ToolApprovalPolicy.isDangerousUiLabel(it.tap) })
-            throw ToolApprovalDenied("审批已拦截危险界面操作")
+        requireSafeUiSteps(sequence)
         checkedTree()
         val artifact = withContext(Dispatchers.Main.immediate) { checkNotNull(project.apk) { "请先构建并安装 APK" } }
         val name = artifact.file.name
@@ -418,7 +421,7 @@ internal class ProjectReleaseTools(
         }
         val activity = withContext(Dispatchers.Main.immediate) { queue.foreground() }
         val checkScope = { execution.enforceLiveToolScope("verify_project_ui", args) }
-        val gui = GuiVerifier(activity, protectDangerous, sequence.map { it.tap }, checkScope) { project.apk }
+        val gui = GuiVerifier(activity, protectDangerous, sequence, checkScope) { project.apk }
         val results = mutableListOf<JsonObject>()
         var visual = ""
         var window: ByteArray? = null
@@ -437,10 +440,10 @@ internal class ProjectReleaseTools(
             }
             observation = gui.observe()
             for ((index, step) in sequence.withIndex()) {
-                stage = "第 ${index + 1} 步 · ${step.tap} → ${step.expected}"
+                stage = "第 ${index + 1} 步 · ${step.describe()} → ${step.expected}"
                 execution.checkpoint { it.copy(step = stage) }
                 val snapshot = Json.parseToJsonElement(gui.observe()).jsonObject.getValue("snapshot").jsonPrimitive.content
-                gui.click(snapshot, step.tap)
+                gui.act(snapshot, step)
                 val result = gui.waitForText(step.expected)
                 gui.verifyFinalText(step.expected)
                 results.add(Json.parseToJsonElement(result).jsonObject)

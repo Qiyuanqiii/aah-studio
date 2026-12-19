@@ -35,6 +35,16 @@ class StudioProjectToolProtocolTest {
         assertTrue(protocol.instructions.contains("same project_id"))
     }
 
+    @Test fun gitWritesCannotBeAdvertisedOrRoutedEvenIfAnEngineProvidesThem() {
+        val writes = setOf("git_commit", "git_push")
+        val protocol = protocol(writes.map { spec(it) }, writes)
+        assertTrue(protocol.specs.isEmpty())
+        assertTrue(crossProjectTools.intersect(writes).isEmpty())
+        for (tool in writes) {
+            assertNull(protocol.resolve(tool, arguments("project_id" to "primary")) { _, _ -> error("unexpected dispatch") })
+        }
+    }
+
     @Test fun missingOrManufacturedTargetsDoNotResolveOrReachAnArgumentValidator() {
         val protocol = protocol(listOf(spec("write_file", "path", "content"), spec("test_project"),
             spec("read_task_progress"), spec("install_project_apk")))

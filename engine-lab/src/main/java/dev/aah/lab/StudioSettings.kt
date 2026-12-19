@@ -37,6 +37,7 @@ internal fun StudioSettings(
     var page by rememberSaveable { mutableStateOf(if (submitAfterSettings) SettingsPage.MODEL else SettingsPage.ROOT) }
     var showLicense by rememberSaveable { mutableStateOf(false) }
     var showSigning by rememberSaveable { mutableStateOf(false) }
+    var showGitCredentials by rememberSaveable { mutableStateOf(false) }
     val navigationScroll = rememberScrollState()
     val api = remember(current, plans) {
         current?.takeIf { it.chatGpt == null } ?: try { apiKeySettings() } catch (_: java.io.IOException) { null }
@@ -120,6 +121,9 @@ internal fun StudioSettings(
                                 )
                                 SettingsPage.ACCESSIBILITY -> SettingsPageAction(
                                     page, R.string.studio_settings_accessibility_open, openAccessibility,
+                                )
+                                SettingsPage.GIT -> SettingsPageAction(
+                                    page, R.string.studio_settings_git_open, { showGitCredentials = true },
                                 )
                                 SettingsPage.SIGNING -> SettingsPageAction(
                                     page, R.string.studio_settings_signing_open, { showSigning = true },
@@ -256,6 +260,7 @@ internal fun StudioSettings(
     }
     if (showLicense) StudioFontLicense(onDismiss = { showLicense = false })
     if (showSigning) ReleaseSigningDialog(onDismiss = { showSigning = false })
+    if (showGitCredentials) GitCredentialsDialog(onDismiss = { showGitCredentials = false })
 }
 
 @Composable

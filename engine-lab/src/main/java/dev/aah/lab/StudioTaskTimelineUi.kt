@@ -219,6 +219,8 @@ private fun StudioPublicWorkKind.displayTitle() = stringResource(when (this) {
     StudioPublicWorkKind.APPLY_PATCH -> R.string.studio_public_work_kind_apply_patch
     StudioPublicWorkKind.PREPARE_PROJECT -> R.string.studio_public_work_kind_prepare_project
     StudioPublicWorkKind.READ_GIT -> R.string.studio_public_work_kind_read_git
+    StudioPublicWorkKind.GIT_COMMIT -> R.string.studio_public_work_kind_git_commit
+    StudioPublicWorkKind.GIT_PUSH -> R.string.studio_public_work_kind_git_push
     StudioPublicWorkKind.COMPILE_TEST -> R.string.studio_public_work_kind_compile_test
     StudioPublicWorkKind.JUNIT -> R.string.studio_public_work_kind_junit
     StudioPublicWorkKind.BUILD -> R.string.studio_public_work_kind_build

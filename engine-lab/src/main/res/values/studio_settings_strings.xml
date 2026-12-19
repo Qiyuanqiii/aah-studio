@@ -26,6 +26,9 @@
     <string name="studio_settings_engine_description">仅适用于新任务，不会切换正在运行的任务。</string>
     <string name="studio_settings_approvals">工具审批</string>
     <string name="studio_settings_approvals_description">查看和管理工具的审批模式</string>
+    <string name="studio_settings_git">Git 推送</string>
+    <string name="studio_settings_git_description">为指定的 HTTPS 仓库保存用户名和访问令牌。</string>
+    <string name="studio_settings_git_open">管理推送凭证</string>
     <string name="studio_settings_signing">签名密钥</string>
     <string name="studio_settings_signing_description">导入自有密钥库用于正式 APK 签名；不会更改调试 APK 的签名。</string>
     <string name="studio_settings_signing_open">管理签名密钥</string>

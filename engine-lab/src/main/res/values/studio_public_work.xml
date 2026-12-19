@@ -17,6 +17,8 @@
     <string name="studio_public_work_kind_edit_file">修改工程文件</string>
     <string name="studio_public_work_kind_apply_patch">应用工程补丁</string>
     <string name="studio_public_work_kind_prepare_project">准备工程目录</string>
+    <string name="studio_public_work_kind_git_commit">创建 Git 提交</string>
+    <string name="studio_public_work_kind_git_push">推送 Git 提交</string>
     <string name="studio_public_work_kind_read_git">查看 Git</string>
     <string name="studio_public_work_kind_compile_test">编译并运行测试</string>
     <string name="studio_public_work_kind_junit">运行工程 JUnit</string>

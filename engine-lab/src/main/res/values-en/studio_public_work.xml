@@ -17,6 +17,8 @@
     <string name="studio_public_work_kind_edit_file">Edit project file</string>
     <string name="studio_public_work_kind_apply_patch">Apply project patch</string>
     <string name="studio_public_work_kind_prepare_project">Prepare project folder</string>
+    <string name="studio_public_work_kind_git_commit">Create Git commit</string>
+    <string name="studio_public_work_kind_git_push">Push Git commit</string>
     <string name="studio_public_work_kind_read_git">Inspect Git</string>
     <string name="studio_public_work_kind_compile_test">Compile and run tests</string>
     <string name="studio_public_work_kind_junit">Run project JUnit</string>

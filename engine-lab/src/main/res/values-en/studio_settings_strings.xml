@@ -26,6 +26,9 @@
     <string name="studio_settings_engine_description">Applies to new tasks only. Running tasks keep their current engine.</string>
     <string name="studio_settings_approvals">Tool approvals</string>
     <string name="studio_settings_approvals_description">View and manage tool approval modes</string>
+    <string name="studio_settings_git">Git push</string>
+    <string name="studio_settings_git_description">Store a username and access token for one HTTPS repository.</string>
+    <string name="studio_settings_git_open">Manage credentials</string>
     <string name="studio_settings_signing">Signing key</string>
     <string name="studio_settings_signing_description">Import your own keystore to sign release APKs. Debug APK signing is unchanged.</string>
     <string name="studio_settings_signing_open">Manage signing key</string>

@@ -24,6 +24,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -104,6 +105,9 @@ internal fun File.checkSigningSourceIsAbsent(selected: SigningSelection) {
     check(!found) { "构建输入中有已导入的签名密钥原文件；请将它移出工程后重试" }
 }
 
+/** Keeps a commit receipt inside the tool text limit; the counts always describe the whole commit. */
+private const val MAX_GIT_RECEIPT_PATHS = 100
+
 internal class AndroidProjectTools(
     private val context: Context,
     tree: AndroidProjectTree?,
@@ -113,6 +117,15 @@ internal class AndroidProjectTools(
     private val onArtifact: (ProjectApk?) -> Unit,
 ) : SampleTools {
     private var currentTree = tree
+    private val approvedPush = java.util.concurrent.atomic.AtomicReference<GitPushPlan?>()
+
+    fun gitPushPlan(): GitPushPlan {
+        approvedPush.set(null)
+        return tree.gitPushPlan()
+    }
+
+    fun approveGitPush(plan: GitPushPlan) = approvedPush.set(plan)
+
     var captureInput: (File) -> Unit = {}
     var gradleBuild: (suspend (AndroidProjectTree) -> GradleApkResult)? = null
     private val tree: AndroidProjectTree get() = checkNotNull(currentTree) { "请先调用 create_project 创建工程" }
@@ -238,6 +251,33 @@ internal class AndroidProjectTools(
         }.toString()
     }
 
+
+    override fun gitCommit(message: String, authorName: String, authorEmail: String): String {
+        val result = tree.gitCommit(message, authorName, authorEmail)
+        report("已创建 Git 提交 · ${result.id.take(12)} · ${result.committed.size} 个文件")
+        return buildJsonObject {
+            put("commit", result.id)
+            put("committed", JsonArray(result.committed.take(MAX_GIT_RECEIPT_PATHS).map(::JsonPrimitive)))
+            put("committed_count", result.committed.size)
+            put("excluded", JsonArray(result.excluded.take(MAX_GIT_RECEIPT_PATHS).map(::JsonPrimitive)))
+            put("excluded_count", result.excluded.size)
+        }.toString()
+    }
+
+    /** 回执只带分支、远端名与去掉内嵌账号密码后的地址；令牌与密钥材料不进入回执。 */
+    override fun gitPush(): String {
+        val approved = approvedPush.getAndSet(null) ?: throw ToolApprovalDenied("请先确认本次 Git 推送")
+        val result = tree.gitPush(approved)
+        report("已推送 ${result.branch} 到 ${result.remote} · ${result.status}")
+        return buildJsonObject {
+            put("branch", result.branch)
+            put("remote", result.remote)
+            put("remote_url", result.url)
+            put("destination", result.destination)
+            put("commit", result.commit)
+            put("status", result.status)
+        }.toString()
+    }
 
     override suspend fun runScript(script: String, path: String): String {
         if (path.isEmpty() && isGitStatusCommand(script)) {

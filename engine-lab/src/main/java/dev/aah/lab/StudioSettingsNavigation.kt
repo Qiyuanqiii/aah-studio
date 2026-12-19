@@ -43,6 +43,8 @@ internal enum class SettingsPage(
         R.string.studio_settings_engine_description),
     APPROVALS(R.string.studio_settings_approvals, StudioSymbol.Shield, SettingsGroup.TASKS,
         R.string.studio_settings_approvals_description),
+    GIT(R.string.studio_settings_git, StudioSymbol.Git, SettingsGroup.TASKS,
+        R.string.studio_settings_git_description),
     SIGNING(R.string.studio_settings_signing, StudioSymbol.Key, SettingsGroup.TASKS,
         R.string.studio_settings_signing_description),
     LICENSE(R.string.studio_settings_license, StudioSymbol.File, SettingsGroup.ABOUT,

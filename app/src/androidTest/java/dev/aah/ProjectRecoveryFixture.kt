@@ -25,7 +25,7 @@ internal const val RECOVERY_AFTER = "fun increment(value: Int): Int = value + 1"
 internal class ProjectRecoveryFixture private constructor(
     val app: Context,
     val workspace: File,
-    private val uri: Uri,
+    val uri: Uri,
 ) : AutoCloseable {
     val reports = CopyOnWriteArrayList<String>()
     val editCalls = AtomicInteger()

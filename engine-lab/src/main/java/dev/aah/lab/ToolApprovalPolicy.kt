@@ -21,7 +21,7 @@ internal object ToolApprovalPolicy {
 
     fun evaluate(mode: ApprovalMode, name: String, args: JsonObject): ApprovalDecision {
         // A remote tool can change independently of its preview. Its annotations don't grant permission.
-        if (name == "mcp_call_tool" || name == "install_project_apk")
+        if (name == "mcp_call_tool" || name == "install_project_apk" || name == "git_push" || name == "git_commit")
             return ApprovalDecision.ASK
         if (name == "run_project_script") {
             return if (mode == ApprovalMode.FULL) ApprovalDecision.ALLOW else ApprovalDecision.DENY

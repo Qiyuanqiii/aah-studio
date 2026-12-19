@@ -5,6 +5,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.os.Build
+import android.os.Bundle
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -25,7 +26,7 @@ internal class ProjectUiAssertionFailed(message: String, cause: Throwable? = nul
 internal class GuiVerifier(
     private val activity: androidx.activity.ComponentActivity,
     private val protectDangerous: Boolean = true,
-    private val approvedLabels: List<String> = emptyList(),
+    private val approvedSteps: List<UiStep> = emptyList(),
     private val checkScope: () -> Unit = {},
     private val selectedApk: () -> ProjectApk?,
 ) {
@@ -41,9 +42,9 @@ internal class GuiVerifier(
         var launchAttempted = false
         var window: Int? = null
         var snapshot: Snapshot? = null
-        var clicks = 0
-        var clickedLabel: String? = null
-        var beforeClick: GuiFrame? = null
+        var actions = 0
+        var acted: UiStep? = null
+        var beforeAction: GuiFrame? = null
     }
 
     private var active: Run? = null
@@ -144,49 +145,64 @@ internal class GuiVerifier(
         })
     }
 
-    suspend fun click(snapshot: String, exactLabel: String): String = withContext(Dispatchers.Main.immediate) {
-        requireLabel(exactLabel)
+    suspend fun act(snapshot: String, step: UiStep): String = withContext(Dispatchers.Main.immediate) {
+        if (step.action != UiAction.SCROLL || step.tap.isNotEmpty()) requireLabel(step.tap)
         val run = launchedRun()
-        if (approvedLabels.isNotEmpty()) {
-            check(approvedLabels.getOrNull(run.clicks) == exactLabel) { "点击超出本次授权步骤" }
-        } else check(!protectDangerous || run.clicks == 0) { "本次授权只允许点击一次" }
+        if (approvedSteps.isNotEmpty()) {
+            check(approvedSteps.getOrNull(run.actions) == step) { "操作超出本次授权步骤" }
+        } else check(!protectDangerous || run.actions == 0) { "本次授权只允许操作一次" }
         val before = run.snapshot
         check(before != null && before.token == snapshot &&
             SystemClock.elapsedRealtime() - before.createdAt <= 30_000) { "观察结果已过期，请重新观察" }
         capture(run) { fresh, handles ->
-            val index = before.frame.clickTarget(fresh, exactLabel)
+            check(before.frame == fresh) { "界面已变化，请重新观察" }
+            val index = fresh.target(step)
             val node = handles[index]
             check(node.refresh() && nodeAllowed(run, node, fresh.window) &&
                 readNode(node, fresh.nodes[index].path) == fresh.nodes[index]) { "控件已变化，请重新观察" }
             if (activeTargetWindow(run) != fresh.window) abort("目标窗口已变化，验收已停止")
-            if (protectDangerous) {
-                val path = fresh.nodes[index].path
-                val dangerous = handles.indices.any { i ->
-                    (i == index || fresh.nodes[i].path.startsWith("$path.")) &&
-                        listOfNotNull(handles[i].text, handles[i].contentDescription,
-                            handles[i].viewIdResourceName?.substringAfterLast('/')).any {
-                                ToolApprovalPolicy.isDangerousUiLabel(it.toString())
-                            }
-                }
-                if (dangerous) throw ToolApprovalDenied("审批已拦截危险控件，未执行点击")
-            }
+            if (protectDangerous && dangerous(step, fresh, handles, index))
+                throw ToolApprovalDenied("审批已拦截危险控件，未执行操作")
             checkScope()
-            run.clicks++
+            run.actions++
             run.snapshot = null
-            run.clickedLabel = null
-            run.beforeClick = null
-            check(node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "系统未接受控件点击" }
-            run.clickedLabel = exactLabel
-            run.beforeClick = before.frame
+            run.acted = null
+            run.beforeAction = null
+            check(perform(step, node)) { "系统未接受控件操作" }
+            run.acted = step
+            run.beforeAction = before.frame
         }
-        buildJsonObject { put("status", "CLICK_SUBMITTED") }.toString()
+        buildJsonObject { put("status", "ACTION_SUBMITTED") }.toString()
+    }
+
+    private fun perform(step: UiStep, node: AccessibilityNodeInfo): Boolean = when (step.action) {
+        UiAction.TAP -> node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        UiAction.LONG_PRESS -> node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+        UiAction.SCROLL -> node.performAction(
+            if (step.scroll == UiScroll.FORWARD) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+        UiAction.INPUT -> node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, step.input)
+        })
+    }
+
+    private fun dangerous(step: UiStep, fresh: GuiFrame, handles: List<AccessibilityNodeInfo>, index: Int): Boolean {
+        // 滚动只移动容器、不激活任何子控件，因此只核对其自身；其余动作仍核对目标及其子树。
+        val path = fresh.nodes[index].path
+        return handles.indices.any { i ->
+            (i == index || (step.action != UiAction.SCROLL && fresh.nodes[i].path.startsWith("$path."))) &&
+                listOfNotNull(handles[i].text, handles[i].contentDescription,
+                    handles[i].viewIdResourceName?.substringAfterLast('/')).any {
+                        ToolApprovalPolicy.isDangerousUiLabel(it.toString())
+                    }
+        }
     }
 
     suspend fun waitForText(exactText: String): String = withContext(Dispatchers.Main.immediate) {
         requireLabel(exactText)
         val run = launchedRun()
-        val label = checkNotNull(run.clickedLabel) { "请先在当前验收中提交一次点击" }
-        val before = checkNotNull(run.beforeClick)
+        val step = checkNotNull(run.acted) { "请先在当前验收中提交一次操作" }
+        val before = checkNotNull(run.beforeAction)
         uiAssertion { before.requireTextAbsent(exactText) }
         var observed: String? = null
         awaitResult(8_000) {
@@ -201,14 +217,15 @@ internal class GuiVerifier(
         }
         buildJsonObject {
             put("status", "VERIFIED")
-            put("clicked", label)
+            put("action", step.action.wire)
+            if (step.tap.isNotEmpty()) put("clicked", step.tap)
             put("observed", exactText)
         }.toString()
     }
 
     suspend fun verifyFinalText(expected: String) = withContext(Dispatchers.Main.immediate) {
         val run = launchedRun()
-        val before = checkNotNull(run.beforeClick) { "未提交成功的点击，无法核验最终结果" }
+        val before = checkNotNull(run.beforeAction) { "未提交成功的操作，无法核验最终结果" }
         checkNotNull(capture(run) { frame, _ ->
             check(frame.window == before.window) { "目标窗口已变化" }
             uiAssertion { frame.verifyTransitionFrom(before, expected) }
@@ -362,15 +379,27 @@ internal class GuiVerifier(
             !(Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive)
 
     private fun readNode(node: AccessibilityNodeInfo, path: String): GuiNode {
-        val readable = node.isVisibleToUser && !node.isEditable
+        val visible = node.isVisibleToUser
+        val readable = visible && !node.isEditable
+        val actionable = visible && node.isEnabled
+        val actions = node.actionList
+        fun supports(id: Int) = actionable && actions.any { it.id == id }
         return GuiNode(
             path,
             node.className?.toString(),
             Rect().also(node::getBoundsInScreen).toShortString(),
             if (readable) node.text?.toString()?.takeIf { it.length <= 160 } else null,
             if (readable) node.contentDescription?.toString()?.takeIf { it.length <= 160 } else null,
-            readable && node.isEnabled && node.isClickable &&
-                node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK },
+            readable && node.isClickable && supports(AccessibilityNodeInfo.ACTION_CLICK),
+            longClickable = readable && supports(AccessibilityNodeInfo.ACTION_LONG_CLICK),
+            inputLabels = if (node.isEditable && supports(AccessibilityNodeInfo.ACTION_SET_TEXT)) {
+                listOfNotNull(node.contentDescription, node.hintText).map(CharSequence::toString)
+                    .filter { it.isNotBlank() && it.length <= 160 }.toSet()
+            } else emptySet(),
+            scrolls = buildSet {
+                if (supports(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) add(UiScroll.FORWARD)
+                if (supports(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) add(UiScroll.BACKWARD)
+            },
         )
     }
 }

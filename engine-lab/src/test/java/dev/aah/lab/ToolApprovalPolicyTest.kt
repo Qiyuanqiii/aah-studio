@@ -35,6 +35,7 @@ class ToolApprovalPolicyTest {
         )
         val askInBothModes = setOf(
             "patch_source", "write_file", "replace_in_file", "apply_project_patch", "compile_test", "build_apk", "test_project",
+            "git_commit", "git_push",
             "gradle_start_job", "gradle_cancel_job",
             "open_display_settings", "launch_target", "click_ui",
         )
@@ -47,7 +48,8 @@ class ToolApprovalPolicyTest {
                 ToolApprovalPolicy.evaluate(ApprovalMode.REQUEST, name, args))
             assertEquals(name, if (name in askInBothModes) ApprovalDecision.ASK else ApprovalDecision.ALLOW,
                 ToolApprovalPolicy.evaluate(ApprovalMode.AUTO, name, args))
-            assertEquals(name, ApprovalDecision.ALLOW, ToolApprovalPolicy.evaluate(ApprovalMode.FULL, name, args))
+            val full = if (name == "git_push" || name == "git_commit") ApprovalDecision.ASK else ApprovalDecision.ALLOW
+            assertEquals(name, full, ToolApprovalPolicy.evaluate(ApprovalMode.FULL, name, args))
         }
     }
 

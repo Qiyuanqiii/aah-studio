@@ -23,6 +23,8 @@ internal fun studioToolTimelineLabel(name: String): String = when (name) {
     "apply_project_patch" -> "应用工程补丁"
     "create_directory", "create_project", "initialize_project" -> "准备工程目录"
     "git_status", "git_diff", "git_log" -> "查看 Git"
+    "git_commit" -> "创建 Git 提交"
+    "git_push" -> "推送 Git 提交"
     "compile_test" -> "编译并运行测试"
     "test_project" -> "运行工程 JUnit"
     "build_apk" -> "构建 APK"
