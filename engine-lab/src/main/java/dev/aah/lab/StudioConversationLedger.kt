@@ -164,6 +164,7 @@ internal class StudioConversationLedger(private val root: File) {
             put("id", step.id)
             put("kind", step.kind.name)
             put("state", nextState.name)
+            step.projectCode.validWorkProjectCode()?.let { put("projectCode", it) }
             junit?.let { put("tests", it.tests); put("failures", it.failures) }
         }
         val writes = linkedMapOf(row to body.relink(predecessor))
@@ -509,7 +510,7 @@ private fun JsonObject.step(): StudioPublicWorkStep? {
     val failures = (get("failures") as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
     val junit = if (kind.acceptsJUnitCounts && tests != null && failures != null)
         StudioJUnitCounts(tests, failures).takeIf { it.matches(state) } else null
-    return StudioPublicWorkStep(id, kind, state, junit)
+    return StudioPublicWorkStep(id, kind, state, junit, workProjectCode())
 }
 
 private fun JsonObject.ledgerText(key: String) = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content

@@ -43,9 +43,9 @@ internal class StudioRunner(
         }
     }
 
-    private fun startToolTimeline(name: String): (JsonObject?) -> Unit {
+    private fun startToolTimeline(name: String, projectId: String? = null): (JsonObject?) -> Unit {
         val live = timeline ?: return {}
-        val id = live.begin(studioToolTimelineLabel(name), StudioTimelineState.RUNNING)
+        val id = live.begin(studioToolTimelineLabel(name), StudioTimelineState.RUNNING, projectId)
         return { result ->
             val (status, detail, junit) = studioToolTimelineOutcome(name, result)
             live.finish(id, status, detail, junit)
@@ -56,7 +56,8 @@ internal class StudioRunner(
         val detail = safe(text)
         execution.checkpoint {
             val logged = it.note(detail)
-            if (it.phase == RunPhase.WAITING) logged else logged.copy(step = detail.lineSequence().first().take(110))
+            if (it.phase == RunPhase.WAITING) logged else logged.copy(step = detail.lineSequence().first().take(110),
+                stepProjectId = null)
         }
     }
 
@@ -82,7 +83,7 @@ internal class StudioRunner(
 
     private suspend fun requestApproval(prompt: StudioApprovalPrompt, checkScope: () -> Unit = {}): String? {
         execution.checkpoint { it.copy(phase = RunPhase.WAITING, step = prompt.title, reason = "等待确认 · " + prompt.title) }
-        val approval = timeline?.begin("工具审批", StudioTimelineState.WAITING)
+        val approval = timeline?.begin("工具审批", StudioTimelineState.WAITING, prompt.projectId)
         try {
             return withContext(Dispatchers.Main.immediate) {
                 checkScope()
@@ -273,6 +274,7 @@ internal class StudioRunner(
         boundary()
         val record = execution.record
         val task = record.task
+        record.projects?.let { return runAcrossProjects(record, it) }
         val mode = if (state.child.isNotBlank()) TaskMode.PROJECT else record.scope.mode
         val scope = state.project
         val workspaceUri = externalProject.workspaceUri
@@ -538,26 +540,7 @@ internal class StudioRunner(
             compactConversation(execution, providerSettings, work)
             val turnExtensions = scopedExtensions + orchestration + deviceTools + attachmentTools.tools()
             val allowed = delegated + turnExtensions.map(AgentExtensionTool::name)
-            val showProviderSummary = state.engine == AgentEngineKind.KOTLIN &&
-                providerSettings.publicReasoningSummary && liveModel != null
-            CodexProvider(providerSettings, allowed, mode, ::line, OkHttpClient.Builder(),
-                reserveRequest = { reserveRequest(main = true) }, usageDetails = { usage(it, main = true) },
-                liveText = liveModel?.let { observer -> { event ->
-                    observer.accept(event)
-                    if (showProviderSummary && queue.active.value === execution && !state.testsOnly) {
-                        if (event is StudioVisibleTextEvent.Started && timeline?.state?.value?.requestId == event.requestId) {
-                            StudioProviderSummaryPresentation.begin(execution.record, event.requestId)
-                        } else if (event is StudioVisibleTextEvent.Finished && !event.accepted) {
-                            StudioProviderSummaryPresentation.reject(execution.record, event.requestId)
-                        }
-                    }
-                } }, liveTextRedactionKey = redactionKey,
-                publishPublicSummary = if (!showProviderSummary) null else { request, text ->
-                    // This callback is only emitted for an accepted, completely read main response.
-                    if (queue.active.value === execution && !state.testsOnly) {
-                        StudioProviderSummaryPresentation.publish(execution.record, request, text)
-                    }
-                }, summaryAllowed = { queue.active.value === execution && !state.testsOnly }).use { provider ->
+            mainProvider(providerSettings, allowed, mode).use { provider ->
                 val result = engine.run(provider = provider, tools = tools,
                     workspace = work, log = ::line, task = modelTask, model = providerSettings.model, mode = mode,
                     enableProjectScripts = scripts,
@@ -615,6 +598,327 @@ internal class StudioRunner(
                 return StudioRunCompletion(safe(result.message), outcome)
             }
         } finally { connectors?.close(); attachmentTools.close() }
+    }
+
+    private fun mainProvider(providerSettings: ProviderSettings, allowed: Set<String>, mode: TaskMode): CodexProvider {
+        val showProviderSummary = state.engine == AgentEngineKind.KOTLIN &&
+            providerSettings.publicReasoningSummary && liveModel != null
+        return CodexProvider(providerSettings, allowed, mode, ::line, OkHttpClient.Builder(),
+            reserveRequest = { reserveRequest(main = true) }, usageDetails = { usage(it, main = true) },
+            liveText = liveModel?.let { observer -> { event ->
+                observer.accept(event)
+                if (showProviderSummary && queue.active.value === execution && !state.testsOnly) {
+                    if (event is StudioVisibleTextEvent.Started && timeline?.state?.value?.requestId == event.requestId) {
+                        StudioProviderSummaryPresentation.begin(execution.record, event.requestId)
+                    } else if (event is StudioVisibleTextEvent.Finished && !event.accepted) {
+                        StudioProviderSummaryPresentation.reject(execution.record, event.requestId)
+                    }
+                }
+            } }, liveTextRedactionKey = redactionKey,
+            publishPublicSummary = if (!showProviderSummary) null else { request, text ->
+                // This callback is only emitted for an accepted, completely read main response.
+                if (queue.active.value === execution && !state.testsOnly) {
+                    StudioProviderSummaryPresentation.publish(execution.record, request, text)
+                }
+            }, summaryAllowed = { queue.active.value === execution && !state.testsOnly })
+    }
+
+    /** All project actions in a multi-project turn enter through this frozen, explicitly targeted dispatcher. */
+    private suspend fun runAcrossProjects(record: StudioTaskRecord, projects: StudioTaskProjects): StudioRunCompletion {
+        check(record.scope.mode == TaskMode.PROJECT && state.kind == RunKind.MODEL && record.target == projects.primary.uri)
+        if (state.pending.isNotEmpty()) throw TaskHold(RunPhase.REVIEW, "请先核对多工程任务中未确认的操作，不会自动重放")
+        check(attachments.isEmpty && !record.hasTurnAttachments) { "首版多工程不发送工程附件；请用单工程任务处理附件" }
+        val roots = listOf(projects.primary) + projects.secondary
+        val owner = queue.project
+        val vault = ModelVault(this)
+        val settings = vault.load()?.takeIf(record.scope::matches)
+            ?: throw TaskHold(RunPhase.REVIEW, "请恢复原模型与服务地址，以及原计费账户")
+        redactionKey = settings.keyForRedaction(vault::loadApiKey)
+        val configured = getSharedPreferences("studio-approval", MODE_PRIVATE).getString("mode", null)
+        val approvals = minOf(state.approval, ApprovalMode.entries.find { it.name == configured } ?: ApprovalMode.REQUEST)
+        val work = File(filesDir, "device-session").apply { mkdirs() }
+
+        fun verify(root: StudioProjectRoot) {
+            boundary()
+            check(owner.validateTaskProject(projects, root.id).sameGrant(root)) { "工程授权已变更，必须重新提交任务" }
+        }
+        fun role(root: StudioProjectRoot) = if (root.id == projects.primary.id) "主工程" else "次工程"
+        fun label(root: StudioProjectRoot) = "${role(root)} · ${displayText(root.name)} · ${root.id.takeLast(8)}"
+        fun step(root: StudioProjectRoot, message: String, dispatched: Boolean = false) {
+            val visible = "${label(root)} · ${displayText(message)}"
+            execution.checkpoint { current ->
+                val logged = current.crossProjectStep(root.id, visible, dispatched)
+                if (current.phase == RunPhase.WAITING) logged.copy(step = current.step) else logged
+            }
+        }
+        // Determine each compiler route from its own root before making a model request.
+        val trees = roots.associate { root ->
+            verify(root)
+            val journal = changeJournal.edit(ProjectChangeJournal.projectKey(Uri.parse(root.uri)), record.changeId, record.task)
+            root.id to AndroidProjectTree(this, Uri.parse(root.uri), journal)
+        }
+        val wrappers = trees.mapValues { (_, tree) -> runInterruptible { tree.hasGradleWrapper() } }
+        val jobs = wrappers.mapValues { (_, wrapper) -> wrapper && gradleWorker.supportsJobs() }
+
+        if (approvals == ApprovalMode.REQUEST) requestApproval(StudioApprovalPrompt(
+            title = if (state.attempt > 1) "继续这项多工程任务？" else "发送这项多工程任务给模型？",
+            message = "仅使用本次列出的工程，读写遵循当前审批模式。不会自动安装、运行应用或推送。",
+            details = modelApprovalDetails(settings) + roots.map(::label),
+        ))
+
+        val catalog = linkedMapOf<String, Set<String>>()
+        val routes = linkedMapOf<String, suspend (String, JsonObject) -> JsonObject>()
+        val unverifiedBuilds = mutableSetOf<String>()
+        val extensions = interactions.tools(execution) + development.plan()
+        val sharedNames = extensions.map(AgentExtensionTool::name).toSet()
+        for (root in roots) {
+            val tree = trees.getValue(root.id)
+            val wrapper = wrappers.getValue(root.id)
+            val hasJobs = jobs.getValue(root.id)
+            var input: SourceInput? = null
+            var archiveOperation: String? = null
+            var workerBuildOperation: String? = null
+            lateinit var project: AndroidProjectTools
+
+            fun checkScope(name: String, args: JsonObject = JsonObject(emptyMap())) {
+                verify(root)
+                execution.enforceLiveToolScope(name, args)
+            }
+            fun recordTest(output: String) {
+                val receipt = projectTestReceipt(output)
+                val test = receipt?.durableJson()
+                execution.checkpoint { it.withFacts(crossProjectFact(root.id, "tests") to test,
+                    crossProjectFact(root.id, "testAttempt") to test?.let { state.attempt.toString() }) }
+            }
+            fun invalidate(confirmed: Boolean) {
+                val last = execution.record.gradleJobs.lastOrNull { it.belongsTo(root) }?.jobId
+                execution.checkpoint { run ->
+                    val revision = run.fact(crossProjectFact(root.id, "revision"))?.toLongOrNull() ?: 0L
+                    run.withFacts(
+                        crossProjectFact(root.id, "tests") to null,
+                        crossProjectFact(root.id, "testAttempt") to null,
+                        crossProjectFact(root.id, "checkedGradle") to null,
+                        crossProjectFact(root.id, "version") to null,
+                        crossProjectFact(root.id, "apk") to null,
+                        crossProjectFact(root.id, "lastJobBeforeEdit") to last,
+                        crossProjectFact(root.id, "revision") to if (confirmed) (revision + 1L).toString() else revision.toString(),
+                    )
+                }
+            }
+            fun captureSource(rootFile: File) {
+                input = SourceInput.read(rootFile, listOf(redactionKey, extensionSettings.mcpToken))
+            }
+
+            project = AndroidProjectTools(this, tree, { step(root, it) }, protectFileClearing = true, onArtifact = { apk ->
+                if (apk == null) {
+                    input = null
+                    execution.checkpoint { it.withFacts(crossProjectFact(root.id, "version") to null,
+                        crossProjectFact(root.id, "apk") to null, crossProjectFact(root.id, "tests") to null) }
+                } else {
+                    checkScope("build_apk")
+                    val identity = inspectProjectArtifact(this, apk)
+                    checkScope("build_apk")
+                    val archiveId = studioDigest("cross-archive\n${root.id}\n${root.grantGeneration}\n${identity.sha256}")
+                    val existing = library.list().firstOrNull {
+                        it.change == record.changeId && it.project == root.uri && it.apkPath?.let(it.files::get) == identity.sha256
+                    }
+                    execution.checkpoint { it.copy(pending = it.pending + (archiveId to "${root.id} · 归档 APK")) }
+                    archiveOperation = archiveId
+                    val version = existing ?: library.save(root.uri, root.name, record, input,
+                        outputs = mapOf("${apk.applicationId}-debug.apk" to apk.file),
+                        packageName = apk.applicationId, certificate = identity.signer, expectedApk = identity.sha256,
+                        tests = project.lastBuildTestReport.orEmpty(), summary = record.task,
+                        credentials = listOf(redactionKey, extensionSettings.mcpToken))
+                    execution.checkpoint { run ->
+                        run.withFacts(crossProjectFact(root.id, "version") to version.id,
+                            crossProjectFact(root.id, "apk") to identity.sha256)
+                            .copy(pending = run.pending - archiveId,
+                                executed = run.executed + (archiveId to "${root.id} · APK 已归档"))
+                    }
+                    archiveOperation = null
+                    step(root, "已归档 APK · ${identity.applicationId}")
+                }
+            })
+            project.captureInput = ::captureSource
+            project.beforePackage = { tests ->
+                try { checkScope("build_apk") }
+                catch (changed: StudioTaskScopeChanged) {
+                    recordTest(projectJUnitResult(tests))
+                    throw changed
+                }
+            }
+            project.gradleBuild = { target ->
+                withContext(Dispatchers.Main.immediate) { queue.foreground() }.gradleWorker
+                    .build(target, root.name, { step(root, it) }, ::captureSource) {
+                        checkScope("build_apk")
+                        val op = studioDigest("cross-worker-build\n${root.id}\n${root.grantGeneration}\n${state.attempt}")
+                        check(op !in state.pending) { "请先核对已发给构建器的任务" }
+                        workerBuildOperation = op
+                        execution.checkpoint { it.copy(pending = it.pending + (op to "${root.id} · 构建器构建")) }
+                    }
+            }
+            val tools = if (hasJobs) ProjectGradleTools(project, tree, root.name, execution, gradleWorker, { step(root, it) },
+                root, verifyRoot = { verify(root) }) else project
+            val allowed = EngineSession.toolNames(TaskMode.PROJECT, enableGradleJobs = hasJobs)
+                .filter { it in crossProjectTools && (!wrapper || it != "test_project") }.toSet()
+            catalog[root.id] = allowed
+            val gate = ProjectToolCoordinator(onSourceChange = ::invalidate, onProjectTest = ::recordTest).actor()
+            var admittedOperation: String? = null
+            var stamps: Map<String, String?> = emptyMap()
+            val dispatch = EngineSession.projectWorkflowDispatch(TaskMode.PROJECT, tools, false, hasJobs, emptyList(), gate,
+                { step(root, it) }, { name, args, result ->
+                    val success = result["success"] == JsonPrimitive(true)
+                    val scopeChanged = result["scopeChanged"] == JsonPrimitive(true)
+                    if (name == "gradle_job_status" && success && state.testsOnly) {
+                        val job = args.approvalString("job_id")
+                        if (job != null) execution.checkpoint { it.withFacts(crossProjectFact(root.id, "checkedGradle") to "${state.attempt}:$job") }
+                    }
+                    val op = admittedOperation
+                    if (op != null && (success || scopeChanged)) execution.checkpoint { run ->
+                        val receipt = "${root.id} · $name · 已执行"
+                        run.copy(pending = run.pending - op, executed = if (success) run.executed + (op to receipt)
+                            else run.executed).note(if (success) receipt else "${root.id} · $name · 未执行（要求已更改）")
+                    }
+                    admittedOperation = null
+                    if (name == "build_apk") {
+                        if (success) {
+                            unverifiedBuilds.remove(root.id)
+                            workerBuildOperation?.let { operation -> execution.checkpoint { it.copy(pending = it.pending - operation) } }
+                            workerBuildOperation = null
+                        } else if (!scopeChanged) unverifiedBuilds += root.id
+                        // An uncertain archive or Worker handoff stays pending until checked by the user.
+                        check(archiveOperation == null || !success)
+                    }
+                    step(root, "$name · " + if (success) "已返回回执" else if (scopeChanged) "未执行" else "未通过")
+                    if (op != null && !success && !scopeChanged)
+                        throw TaskHold(RunPhase.REVIEW, "${label(root)}的操作可能已部分发生，请核对后再提交任务")
+                },
+                admitTool = { name, args ->
+                    checkScope(name, args)
+                    for ((path, stamp) in stamps) if (tree.fileStamp(path) != stamp) throw ProjectFileChanged(path)
+                    execution.beforeTool(name)
+                    step(root, "正在执行 $name", dispatched = true)
+                    if (name in crossProjectMutations && name != "build_apk") {
+                        val op = crossProjectOperationId(root, name, args, state.fact(crossProjectFact(root.id, "revision")).takeIf { name == "gradle_start_job" })
+                        if (op in state.pending || op in state.executed)
+                            throw TaskHold(RunPhase.REVIEW, "已拦截重复工程操作 · ${root.name} · $name")
+                        execution.checkpoint { it.copy(pending = it.pending + (op to "${root.id} · $name")) }
+                        admittedOperation = op
+                    }
+                }, restrictedTools = allowed, toolStarted = { startToolTimeline(it, root.id) },
+                authorize = { name, args ->
+                    checkScope(name, args)
+                    if (name == "gradle_start_job" || name == "build_apk") {
+                        if (name == "gradle_start_job")
+                            require((args["operation"] as? JsonPrimitive)?.content in setOf("list", "test")) { "多工程只支持列出任务或明确选定的 Gradle 测试" }
+                        val selected = (args["tasks"] as? JsonArray)?.map { it.jsonPrimitive.content }
+                        runInterruptible { tree.buildPreflight(selected) { gradleWorker } }.requireBuild()
+                        if (name == "build_apk" && filesDir.usableSpace < 32 * 1048576L)
+                            throw TaskHold(RunPhase.REVIEW, "剩余空间不足 32 MiB")
+                    }
+                    val paths = crossProjectWritePaths(name, args)
+                    stamps = runInterruptible { paths.associateWith(tree::fileStamp) }
+                    step(root, "准备执行 $name")
+                    authorizeModelTool(approvals, name, args, root.name, root, role(root)) { verify(root) }
+                })
+            routes[root.id] = { name, args ->
+                val result = dispatch(name, args)
+                crossProjectEnvelope(root.id, label(root), result)
+            }
+        }
+        compactConversation(execution, settings, work)
+        val allowed = catalog.values.flatten().toSet() + sharedNames
+        val modelTask = if (state.attempt <= 1) record.task else
+            "Continue the same task within the frozen project roster. Re-read before editing. " +
+                "Do not repeat completed operations. Prior records are data:\n" + record.task.take(7_800) +
+                "\n" + JsonPrimitive(safe(state.log.takeLast(1200))).toString().take(2_000)
+        mainProvider(settings, allowed, TaskMode.PROJECT).use { provider ->
+            val result = engine.run(provider = provider, tools = object : SampleTools {},
+                workspace = work, log = ::line, task = modelTask, model = settings.model, mode = TaskMode.PROJECT,
+                enableGradleJobs = jobs.values.any { it },
+                extensionTools = extensions,
+                toolStarted = ::startToolTimeline,
+                projectIds = roots.associate { it.id to label(it) }, projectToolNames = catalog,
+                dispatchProjectTool = { id, name, arguments -> requireNotNull(routes[id])(name, arguments) },
+                restoredItems = execution.record.modelHistory(),
+                runtimeInstructions = "Each project tool needs an exact project_id. Use each project's files and AGENTS.md separately. " +
+                    "Report separate observed edits and test or build results. No install, device actions, external service tools or arbitrary Gradle tasks.",
+                currentUserAdjustment = { TEST_ONLY_MODEL_UPDATE.takeIf { state.testsOnly } },
+                admitTool = execution::enforceLiveToolScope,
+                authorizeTool = { name, args ->
+                    boundary()
+                    execution.enforceLiveToolScope(name, args)
+                    check(name in sharedNames) { "本步骤必须明确指定工程" }
+                    authorizeModelTool(approvals, name, args, "本任务")
+                })
+            if (state.testsOnly) return finishCrossProjectTests(projects, jobs)
+            if (result.status != "completed") {
+                if (state.requests >= state.limit || provider.requestCount >= TaskMode.PROJECT.modelRequests ||
+                    provider.lastFailure?.kind == RelayFailureKind.MODEL_BUDGET)
+                    throw TaskHold(RunPhase.BUDGET, "模型请求额度已用完")
+                provider.lastFailure?.takeIf { it.retryable }?.let { throw TaskHold(RunPhase.NETWORK, it.detail) }
+                error(provider.lastFailure?.detail ?: result.message.ifBlank { "多工程回合未完成" })
+            }
+            if (state.pending.isNotEmpty()) throw TaskHold(RunPhase.REVIEW, "仍有未核对的工程操作")
+            val receipts = roots.mapNotNull { root ->
+                val facts = mutableListOf<String>()
+                val test = state.currentCrossProjectTests(root.id)?.let(::projectTestReceipt)
+                test?.let { facts += it.headline }
+                if (state.fact(crossProjectFact(root.id, "apk")) != null) facts += "已归档 APK"
+                if (root.id in unverifiedBuilds) facts += "构建未通过"
+                val pending = execution.record.gradleJobs.lastOrNull {
+                    it.belongsTo(root) && execution.record.crossProjectJobIsCurrent(root, it.jobId)
+                }
+                pending?.let { ref ->
+                    verify(root)
+                    val actual = gradleWorker.jobStatus(ref.jobId)
+                    if (actual == null) facts += "Gradle 作业已提交，状态待确认"
+                    else facts += "Gradle 作业${actual.label}" + (actual.counts?.let { " · $it" } ?: "")
+                }
+                facts.takeIf { it.isNotEmpty() }?.let { "${root.name} · ${root.id.takeLast(8)}：${it.joinToString("；")}" }
+            }
+            val suffix = if (receipts.isEmpty()) "" else "\n\n按工程核对的结果：\n" + receipts.joinToString("\n")
+            execution.checkpoint { it.copy(stepProjectId = null) }
+            return StudioRunCompletion(safe(result.message) + suffix,
+                if (unverifiedBuilds.isEmpty()) "多工程任务结束" else "部分工程构建未通过")
+        }
+    }
+
+    /** Tests-only never starts new Gradle work; results below refer to exact, separately chosen roots. */
+    private suspend fun finishCrossProjectTests(
+        projects: StudioTaskProjects, jobs: Map<String, Boolean>,
+    ): StudioRunCompletion {
+        if (state.pending.isNotEmpty()) throw TaskHold(RunPhase.REVIEW, "要求已更改；请先核对已开始操作的结果")
+        val record = execution.record
+        val results = (listOf(projects.primary) + projects.secondary).mapNotNull { root ->
+            val name = "${root.name} · ${root.id.takeLast(8)}"
+            val test = state.currentCrossProjectTests(root.id)?.let(::projectTestReceipt)
+            if (test != null) return@mapNotNull test.passed to "$name：${test.headline}"
+            if (jobs[root.id] != true) return@mapNotNull null
+            val checked = state.fact(crossProjectFact(root.id, "checkedGradle"))?.takeIf { it.startsWith("${state.attempt}:") }
+                ?.substringAfter(':') ?: return@mapNotNull null
+            queue.project.validateTaskProject(projects, root.id)
+            val ref = record.gradleJobs.lastOrNull { it.belongsTo(root) && it.jobId == checked && record.crossProjectJobIsCurrent(root, it.jobId) }
+                ?: return@mapNotNull null
+            val status = gradleWorker.jobStatus(ref.jobId)
+                ?: return@mapNotNull false to "$name：原 Gradle 测试状态待确认"
+            if (status.operation != "test") return@mapNotNull null
+            val snapshot = Json.parseToJsonElement(status.asToolResult(ref.jobId)).jsonObject
+            val passed = checkedCrossProjectGradleTests(status.operation, status.state) { field ->
+                (snapshot[field] as? JsonPrimitive)?.longOrNull
+            }
+            val detail = passed ?: "${status.label}，未确认有实际执行且通过的测试" +
+                (status.counts?.let { " · $it" } ?: "")
+            (passed != null) to "$name：核对先前已提交的 Gradle 测试，$detail"
+        }
+        if (results.isEmpty()) throw TaskHold(RunPhase.REVIEW,
+            "已切换为只跑测试，收窄后未修改源文件；本轮没有可核对的定向结果。请明确要测试的工程，不会自动遍历全部工程。")
+        val details = results.joinToString("\n") { it.second }
+        if (results.any { !it.first }) throw TaskHold(RunPhase.REVIEW,
+            "定向测试尚未确认通过；已保留此前改动，未安装。\n$details")
+        execution.checkpoint { it.copy(stepProjectId = null) }
+        return StudioRunCompletion("已保留此前改动。收窄后未继续修改、构建 APK 或安装。\n$details",
+            "已核对定向测试结果", testsOnly = true)
     }
 
     private suspend fun finishTestsOnly(tree: AndroidProjectTree): StudioRunCompletion {
@@ -735,12 +1039,16 @@ internal class StudioRunner(
 
     private suspend fun authorizeModelTool(
         mode: ApprovalMode, name: String, args: JsonObject, scope: String,
+        root: StudioProjectRoot? = null, projectRole: String? = null,
         specific: StudioApprovalPrompt? = null, checkTarget: () -> Unit = {},
     ) {
         val decision = ToolApprovalPolicy.evaluate(mode, name, args)
         if (decision == ApprovalDecision.DENY) throw ToolApprovalDenied("当前审批模式拦截了此操作")
         if (decision == ApprovalDecision.ASK || name == "verify_project_ui" && args["capture_window"] == JsonPrimitive(true)) {
-            val prompt = (specific ?: modelToolApproval(name, args, scope)).let {
+            val action = specific ?: modelToolApproval(name, args, scope)
+            val targeted = if (root == null) action else action.copy(
+                projectLabel = root.name, projectId = root.id, projectRole = projectRole)
+            val prompt = targeted.let {
                 val record = execution.record
                 if (!allowedInTestScope(name) && record.canRequestTestsOnly)
                     it.copy(testsOnlyTarget = StudioTestScopeApprovalTarget(record.changeId, state.attempt))

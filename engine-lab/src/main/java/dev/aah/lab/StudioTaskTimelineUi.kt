@@ -114,7 +114,7 @@ internal fun StudioPublicWorkRecordCard(
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.studio_public_work_title), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                     val summary = if (recent == null) latest?.attemptOutcomeTitle() else
-                        stringResource(R.string.studio_public_work_status_pair, recent.kind.displayTitle(), recent.state.displayTitle())
+                        stringResource(R.string.studio_public_work_status_pair, recent.displayTitle(), recent.state.displayTitle())
                     if (summary != null) Text(summary, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -197,11 +197,17 @@ internal fun StudioPublicWorkRow(entry: StudioPublicWorkStep, attempt: Int) {
     ) {
         StudioMark(symbol, Modifier.padding(top = 2.dp).size(14.dp), statusColor)
         Column(Modifier.weight(1f)) {
-            Text(entry.kind.displayTitle(), style = MaterialTheme.typography.bodyMedium)
+            Text(entry.displayTitle(), style = MaterialTheme.typography.bodyMedium)
             entry.junit?.let { Text(it.displayHeadline(), style = MaterialTheme.typography.bodySmall) }
         }
         Text(entry.state.displayTitle(), style = MaterialTheme.typography.labelMedium, color = statusColor)
     }
+}
+
+@Composable
+private fun StudioPublicWorkStep.displayTitle(): String {
+    val title = kind.displayTitle()
+    return projectCode?.let { "$title · $it" } ?: title
 }
 
 @Composable

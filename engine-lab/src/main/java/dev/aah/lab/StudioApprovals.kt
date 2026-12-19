@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -77,6 +78,9 @@ internal data class StudioApprovalPrompt(
     val details: List<String> = emptyList(),
     val acceptsClickLabel: Boolean = false,
     val testsOnlyTarget: StudioTestScopeApprovalTarget? = null,
+    val projectLabel: String? = null,
+    val projectId: String? = null,
+    val projectRole: String? = null,
 )
 
 @Composable
@@ -103,6 +107,12 @@ internal fun StudioApprovalDialog(
         ) {
             StudioPromptBody(maximumHeight = 640.dp, content = {
                 Text(prompt.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                prompt.projectLabel?.takeIf { it.isNotBlank() }?.let { name ->
+                    val role = prompt.projectRole?.takeIf { it == "主工程" || it == "次工程" }
+                    Text(listOfNotNull("目标工程", role, studioTaskProjectLabel(name, prompt.projectId)).joinToString(" · "),
+                        Modifier.testTag("studio-approval-project"), style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary)
+                }
                 Text(prompt.message, style = MaterialTheme.typography.bodyMedium)
                 if (prompt.details.isNotEmpty()) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
