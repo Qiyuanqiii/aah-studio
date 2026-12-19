@@ -15,6 +15,8 @@ internal class ProjectGradleTools(
     private val execution: StudioTaskExecution,
     private val worker: GradleWorkerClient,
     private val report: (String) -> Unit,
+    private val root: StudioProjectRoot? = null,
+    private val verifyRoot: () -> Unit = {},
 ) : SampleTools by project {
     private val uri = tree.uri.toString()
 
@@ -22,8 +24,9 @@ internal class ProjectGradleTools(
         val request = GradleJobRequest(operation, tasks, testFilter)
         val id = UUID.randomUUID().toString()
         worker.startJob(tree, projectName, id, request, beforeLaunch = {
+            verifyRoot()
             execution.enforceLiveToolScope("gradle_start_job", JsonObject(emptyMap()))
-        }) { execution.recordGradleJob(id, uri) }
+        }) { execution.recordGradleJob(id, uri, root) }
         report("已请求 Gradle 作业 · ${tasks.joinToString("、").ifBlank { "列出任务" }}")
         return buildJsonObject {
             put("job_id", id)
@@ -33,7 +36,7 @@ internal class ProjectGradleTools(
 
     override fun listGradleJobs(): String {
         tree.checkAccess()
-        return JsonArray(execution.record.gradleJobs.filter { it.project == uri }.map { JsonPrimitive(it.jobId) }).toString()
+        return JsonArray(execution.record.gradleJobs.filter(::owns).map { JsonPrimitive(it.jobId) }).toString()
     }
 
     override suspend fun gradleJobStatus(id: String, waitSeconds: Int): String {
@@ -59,9 +62,12 @@ internal class ProjectGradleTools(
 
     suspend fun currentJobsOutcome(): String? = execution.record.currentGradleOutcome(uri) { worker.jobStatus(it) }
 
+    private fun owns(ref: StudioGradleJobRef) = root?.let(ref::belongsTo) ?: (ref.project == uri && ref.projectId == null)
+
     private suspend fun requireJob(id: String) {
         checkedGradleJobId(id)
-        check(execution.record.gradleJobs.any { it.project == uri && it.jobId == id }) { "作业不属于当前工程会话" }
+        verifyRoot()
+        check(execution.record.gradleJobs.any { it.jobId == id && owns(it) }) { "作业不属于当前工程会话" }
         runInterruptible { tree.checkAccess() }
     }
 }

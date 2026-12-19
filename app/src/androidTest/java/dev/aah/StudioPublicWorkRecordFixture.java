@@ -78,7 +78,7 @@ final class StudioPublicWorkRecordFixture {
                 next.getHistory(), next.getReceipts(), next.getChangeId(), next.getSessionId(), next.getUpdatedAtMillis(),
                 next.getGradleJobs(), next.getSessionTitle(), next.getPreviousChangeId(), next.getAgentProgress(),
                 next.getDelivery(), next.getMemory(), next.getHasTurnAttachments(), next.getEndNote(),
-                fixtureRun, next.getPublicWork());
+                fixtureRun, next.getPublicWork(), next.getProjects());
         StudioTaskExecution other = new StudioTaskExecution(store, continuing, saved -> Unit.INSTANCE);
         other.start();
         StudioTaskTimeline search = new StudioTaskTimeline();
@@ -126,7 +126,7 @@ final class StudioPublicWorkRecordFixture {
             String name = index == 1 ? "list_project_files" : index == 26 ? "build_apk" : "git_status";
             String label = StudioTimelineReceiptKt.studioToolTimelineLabel(name);
             store.recordDisplayWork(first.getRecord(), 1,
-                    new StudioTimelineEntry(index, label, StudioTimelineState.PASSED, SECRET, null));
+                    new StudioTimelineEntry(index, label, StudioTimelineState.PASSED, SECRET, null, null));
             observed(firstSteps, name, true, SECRET);
         }
         finish(first, firstSteps, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED, "第一轮合成答复");
@@ -141,13 +141,13 @@ final class StudioPublicWorkRecordFixture {
                     next.getHistory(), next.getReceipts(), next.getChangeId(), next.getSessionId(), next.getUpdatedAtMillis(),
                     next.getGradleJobs(), next.getSessionTitle(), next.getPreviousChangeId(), next.getAgentProgress(),
                     next.getDelivery(), next.getMemory(), next.getHasTurnAttachments(), next.getEndNote(),
-                    template, next.getPublicWork());
+                    template, next.getPublicWork(), next.getProjects());
             StudioTaskExecution execution = new StudioTaskExecution(store, continuing, saved -> Unit.INSTANCE);
             execution.start();
             StudioTaskTimeline work = new StudioTaskTimeline();
             String label = StudioTimelineReceiptKt.studioToolTimelineLabel(tools[round]);
             store.recordDisplayWork(execution.getRecord(), 1,
-                    new StudioTimelineEntry(1L, label, StudioTimelineState.PASSED, SECRET, null));
+                    new StudioTimelineEntry(1L, label, StudioTimelineState.PASSED, SECRET, null, null));
             observed(work, tools[round], true, SECRET);
             finish(execution, work, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED, answers[round]);
             previous = execution.getRecord();

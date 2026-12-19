@@ -13,6 +13,7 @@ internal data class StudioTimelineEntry(
     val state: StudioTimelineState,
     val detail: String? = null,
     val junit: StudioJUnitCounts? = null,
+    val projectCode: String? = null,
 )
 
 internal data class StudioLiveSnapshot(
@@ -75,7 +76,8 @@ internal class StudioTaskTimeline @JvmOverloads constructor(
     }
 
     @Synchronized
-    fun begin(label: String, status: StudioTimelineState): Long {
+    @JvmOverloads
+    fun begin(label: String, status: StudioTimelineState, projectId: String? = null): Long {
         if (closed || status.terminal || lastRow == Long.MAX_VALUE) return NO_ROW
         val id = ++lastRow
         val existing = current.value.rows
@@ -83,7 +85,8 @@ internal class StudioTaskTimeline @JvmOverloads constructor(
             val drop = existing.indexOfFirst { it.state.terminal }.takeIf { it >= 0 } ?: 0
             existing.filterIndexed { index, _ -> index != drop }
         } else existing
-        val row = StudioTimelineEntry(id, label.oneLine(MAX_LABEL_CHARS), status)
+        val row = StudioTimelineEntry(id, label.oneLine(MAX_LABEL_CHARS), status,
+            projectCode = projectId.studioWorkProjectCode())
         inFlight[id] = row
         persistRow(row)
         publishRows(retained + row)

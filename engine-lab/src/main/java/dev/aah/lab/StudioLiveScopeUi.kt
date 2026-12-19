@@ -15,7 +15,7 @@ import androidx.compose.ui.window.DialogProperties
 internal const val STUDIO_CHANGE_REQUIREMENTS = "更改任务要求"
 internal const val STUDIO_TESTS_ONLY = "只跑测试，不安装"
 private const val TESTS_ONLY_EFFECT =
-    "检查和测试现有源码（测试可编译）。跳过尚未开始的文件修改、打包、安装和界面验收，保留已完成的操作。原有审批照常。"
+    "检查和测试现有源码（测试可编译），不会自动测试清单里的所有工程。跳过尚未开始的文件修改、打包、安装和界面验收，保留已完成的操作。原有审批照常。"
 private const val TESTS_ONLY_WRAPPER_LIMIT =
     "如果工程使用 Gradle Wrapper，只核对已经启动的测试，不新开 Gradle 作业。"
 private const val TESTS_ONLY_INSTALL =

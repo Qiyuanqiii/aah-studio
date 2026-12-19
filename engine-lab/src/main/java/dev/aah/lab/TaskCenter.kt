@@ -253,6 +253,7 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
             run?.approval?.studioTitle?.takeIf { engine != null })
         if (details.isNotEmpty())
             Text(details.joinToString(" · "), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        StudioTaskProjectSummary(item)
         StudioTestsOnlyStatus(run)
         if (run == null || run.kind == RunKind.MODEL) {
             val reader = remember(queue, item.scope, item.sessionId, id) {

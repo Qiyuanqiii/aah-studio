@@ -61,7 +61,14 @@ internal data class StudioPublicWorkStep(
     val kind: StudioPublicWorkKind,
     val state: StudioPublicWorkState,
     val junit: StudioJUnitCounts? = null,
+    val projectCode: String? = null,
 )
+
+// Persist only the host-generated short ID. Directory names and URIs stay outside work rows.
+private val workProjectCode = Regex("[0-9a-f]{8}")
+internal fun String?.validWorkProjectCode(): String? = this?.takeIf(workProjectCode::matches)
+internal fun JsonObject.workProjectCode(): String? =
+    (get("projectCode") as? JsonPrimitive)?.takeIf { it.isString }?.content.validWorkProjectCode()
 
 internal data class StudioPublicWorkAttempt(
     val number: Int,
@@ -95,7 +102,7 @@ internal fun StudioTimelineEntry.publicWorkStep(showPending: Boolean = false): S
     // A persisted start is not proof that the work is still running after cold start.
     val settled = if (state.pending && !showPending) StudioPublicWorkState.UNCONFIRMED else state
     val junit = this.junit?.takeIf { kind.acceptsJUnitCounts && it.matches(settled) }
-    return StudioPublicWorkStep(id, kind, settled, junit)
+    return StudioPublicWorkStep(id, kind, settled, junit, projectCode.validWorkProjectCode())
 }
 
 /** Only changed host projections reach the store; while throttled, keep the newest. */
@@ -164,6 +171,7 @@ internal fun List<StudioPublicWorkAttempt>.publicWorkJson() = JsonArray(takeLast
                 put("id", step.id)
                 put("kind", step.kind.name)
                 put("state", step.state.name)
+                step.projectCode.validWorkProjectCode()?.let { put("projectCode", it) }
                 step.junit?.takeIf { step.kind.acceptsJUnitCounts && it.matches(step.state) }?.let {
                     put("tests", it.tests)
                     put("failures", it.failures)
@@ -188,7 +196,7 @@ internal fun JsonElement?.readPublicWork(): List<StudioPublicWorkAttempt> =
             val failures = step.number("failures")?.intOrNull
             val junit = if (kind.acceptsJUnitCounts && tests != null && failures != null)
                 StudioJUnitCounts(tests, failures).takeIf { it.matches(state) } else null
-            StudioPublicWorkStep(id, kind, state, junit)
+            StudioPublicWorkStep(id, kind, state, junit, step.workProjectCode())
         }.distinctBy(StudioPublicWorkStep::id)
         StudioPublicWorkAttempt(number, steps, outcome).takeIf { it.steps.isNotEmpty() || outcome != null }
     }.distinctBy(StudioPublicWorkAttempt::number).sortedBy(StudioPublicWorkAttempt::number)
