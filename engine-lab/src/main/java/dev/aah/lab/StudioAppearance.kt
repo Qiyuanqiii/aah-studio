@@ -1,5 +1,6 @@
 package dev.aah.lab
 
+import android.os.Build
 import android.view.Window
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -7,13 +8,20 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,11 +32,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.core.view.WindowCompat
 
 /** Floating windows leave the system bars over the dimmed scrim, not the window surface. */
@@ -49,6 +66,7 @@ internal fun StudioSystemBars(window: Window?, floating: Boolean = false) {
 internal fun StudioThemePicker() {
     val current = LocalStudioVisuals.current
     val select = LocalStudioThemeSelect.current
+    val mist = LocalStudioMistAppearance.current
     val systemDark = isSystemInDarkTheme()
     val colors = MaterialTheme.colorScheme
     val label = MaterialTheme.typography.labelLarge
@@ -65,8 +83,9 @@ internal fun StudioThemePicker() {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
                     row.forEach { mode ->
                         val selected = mode == current.mode
-                        val preview = remember(mode, systemDark, current.highContrast) {
-                            studioVisuals(mode, systemDark, highContrast = current.highContrast)
+                        val appearance = if (mode == StudioThemeMode.MIST) mist else StudioMistAppearance()
+                        val preview = remember(mode, systemDark, current.highContrast, appearance) {
+                            studioVisuals(mode, systemDark, highContrast = current.highContrast, mist = appearance)
                         }
                         Column(
                             Modifier.weight(1f).heightIn(min = 48.dp)
@@ -93,14 +112,135 @@ internal fun StudioThemePicker() {
             }
         }
     }
+    if (current.mode == StudioThemeMode.MIST) StudioMistControls(mist, current.highContrast)
+}
+
+@Composable
+private fun StudioMistControls(appearance: StudioMistAppearance, highContrast: Boolean) {
+    val save = LocalStudioMistSave.current
+    val chinese = LocalConfiguration.current.locales[0]?.language == "zh"
+    val colors = MaterialTheme.colorScheme
+    var draft by remember(appearance, highContrast) { mutableStateOf(appearance) }
+    val preview = remember(draft, highContrast) {
+        studioVisuals(StudioThemeMode.MIST, systemDark = true, highContrast = highContrast, mist = draft)
+    }
+    val opacityLabel = if (chinese) "玻璃不透明度" else "Glass opacity"
+    val depthLabel = if (chinese) "玻璃深度" else "Glass depth"
+
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(if (chinese) "雾透调节" else "Frosted glass",
+            Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+        if (highContrast) {
+            Text(if (chinese) "系统高对比度已开启；暂用实底，保留你的雾透设置。"
+                else "System high contrast uses a solid background. Your glass settings are kept.",
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+        val controls: @Composable (Modifier) -> Unit = { modifier ->
+            Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                StudioMistSlider(opacityLabel, draft.opacity, !highContrast,
+                    if (chinese) "值越高，应用底图上的灰色覆盖越强。"
+                    else "Higher opacity adds more gray tint over the app backdrop.",
+                    onChange = { draft = draft.copy(opacity = it) },
+                    onCommit = { if (draft != appearance) save(draft) })
+                StudioMistSlider(depthLabel, draft.depth, !highContrast,
+                    if (chinese) "只改变边框和控件的层次，不改变底图。"
+                    else "Changes the contrast of borders and controls, not the backdrop.",
+                    onChange = { draft = draft.copy(depth = it) },
+                    onCommit = { if (draft != appearance) save(draft) })
+                TextButton(
+                    onClick = {
+                        val defaults = StudioMistAppearance(useSystemWallpaper = appearance.useSystemWallpaper)
+                        draft = defaults
+                        save(defaults)
+                    },
+                    enabled = !highContrast && (draft.opacity != StudioMistAppearance.DEFAULT_OPACITY ||
+                        draft.depth != StudioMistAppearance.DEFAULT_DEPTH),
+                ) { Text(if (chinese) "恢复雾透默认值" else "Reset glass settings") }
+            }
+        }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (maxWidth >= 450.dp) {
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    controls(Modifier.weight(1f))
+                    ThemeWindow(preview, maxWidth = 180.dp)
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ThemeWindow(preview, maxWidth = 180.dp)
+                    controls(Modifier.fillMaxWidth())
+                }
+            }
+        }
+        StudioWallpaperToggle(
+            checked = appearance.useSystemWallpaper,
+            highContrast = highContrast, chinese = chinese,
+        ) { save(appearance.copy(useSystemWallpaper = it)) }
+    }
+}
+
+@Composable
+private fun StudioWallpaperToggle(
+    checked: Boolean,
+    highContrast: Boolean,
+    chinese: Boolean,
+    onChange: (Boolean) -> Unit,
+) {
+    val supported = Build.VERSION.SDK_INT >= 34
+    val enabled = supported && !highContrast
+    val label = if (chinese) "使用系统壁纸" else "Use system wallpaper"
+    val hint = when {
+        !supported -> if (chinese) "需要 Android 14 或更新版本。" else "Requires Android 14 or later."
+        highContrast -> if (chinese) "系统高对比度开启时不会使用壁纸。" else "Unavailable while system high contrast is on."
+        chinese -> "仅在支持的前台全屏工作台显示，并保留深色衬底。应用不读取壁纸，也不向壁纸转发触摸。"
+        else -> "Shows with a dark tint in the supported full-screen workspace. Studio does not read the wallpaper or forward touches to it."
+    }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .semantics { text = AnnotatedString(label) }
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(label, Modifier.weight(1f).clearAndSetSemantics {}, style = MaterialTheme.typography.labelLarge)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+    }
+    Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/** Preview while dragging; commit once when the pointer, keyboard, or accessibility adjustment ends. */
+@Composable
+private fun StudioMistSlider(
+    label: String,
+    value: Int,
+    enabled: Boolean,
+    hint: String,
+    onChange: (Int) -> Unit,
+    onCommit: () -> Unit,
+) {
+    val typography = MaterialTheme.typography
+    Text("$label · $value%", Modifier.clearAndSetSemantics {}, style = typography.labelLarge)
+    Slider(
+        value = value.toFloat(),
+        onValueChange = { onChange(it.roundToInt().coerceIn(0, 100)) },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics {
+            // A content description on Material3's merged slider becomes a
+            // separate virtual child. Put the name and value on the seek bar.
+            text = AnnotatedString(label)
+            stateDescription = "$value%"
+        },
+        enabled = enabled,
+        valueRange = 0f..100f,
+        onValueChangeFinished = onCommit,
+    )
+    Text(hint, style = typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 // Miniature workspace, drawn locally from the same palette. No extra focus targets or screenshots.
 @Composable
-private fun ThemeWindow(visual: StudioVisuals) {
+private fun ThemeWindow(visual: StudioVisuals, maxWidth: Dp = 140.dp) {
     val shape = RoundedCornerShape(10.dp)
     val colors = visual.colors
-    Canvas(Modifier.widthIn(max = 140.dp).fillMaxWidth().aspectRatio(1.5f)
+    Canvas(Modifier.widthIn(max = maxWidth).fillMaxWidth().aspectRatio(1.5f)
         .clip(shape).studioWindowBackground(visual).border(1.dp, colors.outlineVariant, shape)) {
         scale(size.width / 120f, size.height / 80f, pivot = Offset.Zero) {
             fun pane(x: Float, width: Float, fill: Color) {

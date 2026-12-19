@@ -326,6 +326,62 @@ class StudioTaskStoreTest {
         assertFalse(execution.record.canRestart(local))
     }
 
+    @Test fun preservesPublicWorkAcrossPauseRetryAndReopenWithoutExtendingModelHistory() {
+        val queued = StudioRun(RunKind.MODEL, "project", ApprovalMode.REQUEST, phase = RunPhase.QUEUED, attempt = 0)
+        val execution = StudioTaskExecution(store(), StudioTaskRecord(scope, "check project", run = queued))
+        execution.start()
+        assertTrue(execution.claim())
+        val read = StudioTimelineEntry(1, "读取工程文件", StudioTimelineState.PASSED, "private path and output")
+        execution.recordPublicWork(StudioPublicWorkAttempt.capture(1, listOf(read)))
+        assertEquals(StudioPublicWorkKind.READ_FILE,
+            store().load()?.publicWork?.single()?.steps?.single()?.kind)
+        execution.checkpointWithPublicWork(StudioPublicWorkAttempt.capture(1, listOf(read), StudioPublicWorkState.BLOCKED)) {
+            it.copy(phase = RunPhase.PAUSED)
+        }
+        execution.checkpoint { it.copy(phase = RunPhase.QUEUED) }
+        assertTrue(execution.claim())
+        val stale = StudioTimelineEntry(2, "安装工程 APK", StudioTimelineState.PASSED)
+        execution.recordPublicWork(StudioPublicWorkAttempt.capture(1, listOf(stale)))
+        val test = StudioTimelineEntry(1, "运行工程 JUnit", StudioTimelineState.PASSED)
+        execution.complete("confirmed final answer", scope,
+            work = StudioPublicWorkAttempt.capture(2, listOf(test), StudioPublicWorkState.PASSED))
+
+        val restored = requireNotNull(store().load(scope, execution.record.sessionId))
+        assertEquals(listOf(1, 2), restored.publicWork.map { it.number })
+        assertEquals(listOf(StudioPublicWorkState.BLOCKED, StudioPublicWorkState.PASSED),
+            restored.publicWork.map { it.outcome })
+        assertEquals(listOf(StudioPublicWorkKind.READ_FILE, StudioPublicWorkKind.JUNIT),
+            restored.publicWork.flatMap { it.steps }.map { it.kind })
+        assertEquals(restored.publicWork, restored.publicWorkForConversation(null))
+        assertEquals("confirmed final answer", restored.reply())
+        assertEquals(restored.copy(publicWork = emptyList()).modelHistory(), restored.modelHistory())
+        val wire = taskFile().readText()
+        assertFalse(wire.contains("private path"))
+        assertFalse(wire.contains("INSTALL"))
+
+        val next = restored.forNext("next script", scope, false).copy(run = queued)
+        store().start(next)
+        assertTrue(requireNotNull(store().load(scope, restored.sessionId)).publicWork.isEmpty())
+        assertEquals(restored.publicWork, store().tasks().first { it.changeId == restored.changeId }.publicWork)
+        val other = restored.forNext("separate conversation", scope, true)
+        assertTrue(other.publicWork.isEmpty())
+    }
+
+    @Test fun cancelledWorkReopensWithoutClaimingUnconfirmedToolResults() {
+        val queued = StudioRun(RunKind.MODEL, "project", ApprovalMode.REQUEST, phase = RunPhase.QUEUED)
+        val execution = StudioTaskExecution(store(), StudioTaskRecord(scope, "try build", run = queued))
+        execution.start()
+        assertTrue(execution.claim())
+        val rows = listOf(StudioTimelineEntry(1, "构建 APK", StudioTimelineState.RUNNING))
+        execution.finish(StudioTaskStatus.CANCELLED, "user cancelled",
+            StudioPublicWorkAttempt.capture(1, rows, StudioPublicWorkState.CANCELLED))
+        val reopened = requireNotNull(store().load(scope, execution.record.sessionId))
+        assertEquals(StudioTaskStatus.CANCELLED, reopened.status)
+        val work = reopened.publicWorkForConversation(null).single()
+        assertEquals(StudioPublicWorkState.CANCELLED, work.outcome)
+        assertEquals(StudioPublicWorkState.UNCONFIRMED, work.steps.single().state)
+    }
+
     private fun taskFile() = files.root.resolve("studio-task.json")
 
     private fun store() = StudioTaskStore(taskFile())

@@ -28,7 +28,10 @@ internal fun StringBuilder.appendCodingToolGuidance(mode: TaskMode, tools: Set<S
     }
     if (STUDIO_ASK_USER_QUESTION in tools) append("Use ask_user_question only for missing decisions that block progress. ")
     if (STUDIO_READ_TASK_PROGRESS in tools) append("Use read_task_progress for saved goals and decisions. ")
-    if (STUDIO_UPDATE_TASK_PROGRESS in tools) append("For multi-step work, record milestones with update_task_progress. ")
+    if (STUDIO_UPDATE_TASK_PROGRESS in tools) {
+        append("For multi-step work, use update_task_progress at the first meaningful step, verified milestones, and blockers only. ")
+        append("Use the user's language. Distinguish tests run from planned or skipped tests. Never share hidden reasoning or secrets; the checklist is not execution evidence. ")
+    }
     if (mode.androidProject && "plan_development" in tools) {
         append("For development, the parent sets plan_development once; reuse it on resume. ")
         append("Choose source for code edits, files for standalone deliverables, apk for a package; install or verify only if requested. ")

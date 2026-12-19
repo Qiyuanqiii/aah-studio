@@ -25,6 +25,6 @@ final class StudioCrossProjectDeviceBridge {
                 (name, args) -> {
                     if (expired) throw new StudioTaskScopeChanged();
                     return Unit.INSTANCE;
-                }, allowed, approve);
+                }, allowed, null, approve);
     }
 }

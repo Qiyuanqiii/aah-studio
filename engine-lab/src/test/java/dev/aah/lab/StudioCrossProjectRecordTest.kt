@@ -18,6 +18,39 @@ class StudioCrossProjectRecordTest {
         StudioTaskScope(TaskMode.PROJECT, root.uri, "https://example.test/responses", "test-model")
     private fun run() = StudioRun(RunKind.MODEL, "同名工程", ApprovalMode.REQUEST)
 
+    @Test fun sameNameProjectsRemainDistinctInBothWorkStoresAfterRestart() {
+        val a = root(1)
+        val b = root(2)
+        val task = StudioTaskRecord(scope(a), "Test both", run = run().copy(attempt = 1, phase = RunPhase.ACTIVE),
+            projects = StudioTaskProjects(a, listOf(b)))
+        val storage = store()
+        val execution = StudioTaskExecution(storage, task).apply { start() }
+        val timeline = StudioTaskTimeline { storage.recordDisplayWork(execution.record, 1, it) }
+        for (root in listOf(a, b)) {
+            val id = timeline.begin("运行工程 JUnit", StudioTimelineState.RUNNING, root.id)
+            timeline.finish(id, StudioTimelineState.PASSED, "private output", StudioJUnitCounts(1, 0))
+        }
+        val expected = listOf(a, b).map { it.id.takeLast(8) }
+        val preview = StudioPublicWorkAttempt.capture(1, timeline.state.value.rows)
+        val json = listOf(preview).publicWorkJson()
+        assertEquals(expected, json.readPublicWork().single().steps.map { it.projectCode })
+        for (privateValue in listOf(a.id, b.id, a.uri, b.uri, a.name, a.grantGeneration, "private output"))
+            assertFalse(privateValue in json.toString())
+        val restored = store().publicWorkPage(task.scope, task.sessionId, task.changeId)
+        assertEquals(expected, restored.attempts.single().steps.map { it.projectCode })
+        assertTrue(restored.attempts.single().steps.all { it.junit == StudioJUnitCounts(1, 0) })
+    }
+
+    @Test fun workRowsNeverUseAnUnvalidatedLabelOrAPathAsTheProjectCode() {
+        val timeline = StudioTaskTimeline()
+        timeline.begin("工具审批", StudioTimelineState.WAITING, "content://fixture/1234abcd")
+        assertNull(timeline.state.value.rows.single().projectCode)
+        val bad = StudioTimelineEntry(1, "查看 Git", StudioTimelineState.PASSED, projectCode = "name/unsafe")
+        assertNull(bad.publicWorkStep()?.projectCode)
+        val former = StudioPublicWorkAttempt.capture(1, listOf(bad))
+        assertNull(listOf(former).publicWorkJson().readPublicWork().single().steps.single().projectCode)
+    }
+
     @Test fun aFrozenTurnRetainsFiveRootIdentifiersAndCannotBeRebound() {
         val roots = (0..4).map(::root)
         val primary = roots.first()

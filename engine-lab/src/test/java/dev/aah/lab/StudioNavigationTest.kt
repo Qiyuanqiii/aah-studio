@@ -1,6 +1,7 @@
 package dev.aah.lab
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -58,6 +59,18 @@ class StudioNavigationTest {
         assertEquals("", localBuildReply(report, false))
         assertEquals("3 项测试中有 1 项失败。", localBuildReply("Tests run: 3, Failures: 1", false))
         assertEquals("已生成调试 APK。", localBuildReply("无测试文件", true))
+    }
+
+    @Test fun bothArtifactWordingsCountAsABuiltApkAndTheReplyFollowsTheSigner() {
+        val debug = "Tests run: 2, Failures: 0\n已生成调试 APK · dev.aah.sample · 1024 字节"
+        val signed = "Tests run: 2, Failures: 0\n签名身份 · 自有密钥 · 证书 SHA-256 abcd\n" +
+            "已生成签名 APK · dev.aah.sample · 1024 字节"
+        assertTrue(generatedApkOutput(debug))
+        assertTrue(generatedApkOutput(signed))
+        assertFalse(generatedApkOutput("Tests run: 2, Failures: 0\n已构建 APK"))
+        assertEquals("2 项测试通过，已生成调试 APK。", localBuildReply(debug, generatedApkOutput(debug)))
+        assertEquals("2 项测试通过，已生成签名 APK。", localBuildReply(signed, generatedApkOutput(signed)))
+        assertEquals("已生成签名 APK。", localBuildReply("无测试文件\n已生成签名 APK · dev.aah.sample · 1024 字节", true))
     }
 
     @Test fun failedLocalTestShowsTheSpecificCaseOnceAndKeepsTheFullDiagnosticInTheLog() {

@@ -1,9 +1,12 @@
 package dev.aah.lab
 
 import android.Manifest
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
 import android.net.Uri
 import android.util.Log
+import android.view.WindowManager
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -41,9 +44,15 @@ open class CodingActivity : ComponentActivity() {
         const val PENDING_GRADLE_BUILD = "pending-gradle-build"
     }
     private val saf by viewModels<StudioSafModel>()
+    // Window callbacks may arrive before onCreate has initialized our controller.
+    private var wallpaperController: StudioWallpaperWindow? = null
+    private var wallpaperFileRequests by mutableStateOf(emptySet<Int>())
+    private var wallpaperPermissionPrompt by mutableStateOf(false)
     private val queue by lazy { StudioQueue.get(this) }
     private var center by mutableStateOf<String?>(null)
-    private val notifyPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    private val notifyPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        wallpaperPermissionPrompt = false
+    }
     private var recoveringGradleResult by mutableStateOf(false)
     private var output by mutableStateOf("")
     private var lastTrace = ""
@@ -86,6 +95,9 @@ open class CodingActivity : ComponentActivity() {
         center = if (savedInstanceState != null) savedInstanceState.getString(TASK_DESTINATION)
             else intent.getStringExtra(OPEN_STUDIO_TASK)
         queue.attach(this)
+        val wallpaperWindow = StudioWallpaperWindow(this)
+        wallpaperWindow.prepareMainSurface()
+        wallpaperController = wallpaperWindow
         enableEdgeToEdge()
         lifecycleScope.launch(Dispatchers.IO) {
             try { cleanInterruptedSqliteImports(applicationContext) }
@@ -130,7 +142,7 @@ open class CodingActivity : ComponentActivity() {
         } catch (e: Exception) { notice = "无法读取任务恢复记录" }
         val hasInterruptedTask = savedTask?.status == StudioTaskStatus.RUNNING
         setContent {
-            StudioTheme {
+            StudioTheme(wallpaperShowing = wallpaperWindow.showing) {
                 StudioSystemBars(window)
                 val wide = LocalConfiguration.current.screenWidthDp >= 600
                 var deskTab by rememberSaveable { mutableStateOf(DeskTab.SESSION) }
@@ -199,6 +211,15 @@ open class CodingActivity : ComponentActivity() {
                 val buildScreenshot = rememberBuildScreenshot(project.apk)
                 var showArtifactActions by rememberSaveable(project.apk?.file?.name) { mutableStateOf(false) }
                 var showConversationHistory by rememberSaveable { mutableStateOf(false) }
+                fun confirmForget(workspace: Boolean) {
+                    wallpaperWindow.offer(null)
+                    forgetWorkspace = workspace
+                }
+                fun openChanges(change: String?) {
+                    wallpaperWindow.offer(null)
+                    reviewId = change
+                    reviewingChanges = true
+                }
                 var showGradleJobs by rememberSaveable { mutableStateOf(false) }
                 var showDelivery by rememberSaveable { mutableStateOf(false) }
                 var showExtensionSettings by rememberSaveable { mutableStateOf(false) }
@@ -371,18 +392,25 @@ open class CodingActivity : ComponentActivity() {
                         showProjectRoster = true
                     }
                 }
-                fun showInstaller() {
-                    try { startActivity(project.installIntent()) }
-                    catch (e: Exception) { notice = e.message ?: "无法打开系统安装器" }
+                fun installArtifact() {
+                    val artifact = project.apk ?: return
+                    scope.launch {
+                        try {
+                            installation.install(project, artifact)
+                            notice = "已安装并核验 · ${artifact.applicationId}"
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { notice = e.message ?: "安装失败" }
+                    }
                 }
-                val allowInstall = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-                    if (packageManager.canRequestPackageInstalls() && project.apk != null) showInstaller()
-                    else notice = "系统尚未允许此应用安装 APK"
-                }
+                var exportingApk by remember { mutableStateOf<ProjectApk?>(null) }
                 val saveApk = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")) { target ->
-                    val built = project.apk
-                    if (target != null && built != null) scope.launch {
-                        try { withContext(Dispatchers.IO) { project.export(target, built) }; notice = "已导出 APK" }
+                    val built = exportingApk
+                    exportingApk = null
+                    if (target != null && (built == null || built != project.apk)) {
+                        notice = "构建产物已更改，请重新选择导出"
+                    } else if (target != null && built != null) scope.launch {
+                        try { withContext(Dispatchers.IO) { project.export(target, built) }; notice = "已导出 · ${built.displayName}" }
+                        catch (cancel: CancellationException) { throw cancel }
                         catch (failure: Exception) { notice = "导出失败 · ${failure.message}" }
                     }
                 }
@@ -415,6 +443,7 @@ open class CodingActivity : ComponentActivity() {
                         mode == TaskMode.NEW_PROJECT && project.workspaceUri == null -> chooseWorkspace.launch(null)
                         settings == null -> {
                             submitAfterSettings = true
+                            wallpaperWindow.offer(null)
                             editSettings = true
                         }
                         else -> if (enqueue(instruction, mode, RunKind.MODEL, attachments, displayedRecord)) {
@@ -528,7 +557,7 @@ open class CodingActivity : ComponentActivity() {
                             chooseWorkspace.launch(project.workspaceUri)
                         })
                         if (project.workspaceUri != null) add(StudioProjectAction(StudioSymbol.Unlink,
-                            "移除工作区授权") { forgetWorkspace = true })
+                            "移除工作区授权") { confirmForget(true) })
                     }
                 }
                 val attachmentChips: @Composable () -> Unit = {
@@ -551,19 +580,36 @@ open class CodingActivity : ComponentActivity() {
                     enqueue("本机构建 APK · " + project.name, TaskMode.PROJECT, RunKind.BUILD)
                 }
 
-                fun install() {
-                    if (packageManager.canRequestPackageInstalls()) showInstaller()
-                    else allowInstall.launch(Intent(AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:" + packageName)))
+                fun buildManuallySigned() {
+                    if (!controlsEnabled || project.uri == null) return
+                    showMode(TaskMode.PROJECT)
+                    drafting = false
+                    enqueue("本机自有签名构建 · " + project.name, TaskMode.PROJECT, RunKind.BUILD, releaseBuild = true)
                 }
-                fun export() { project.apk?.let { saveApk.launch(it.applicationId + "-debug.apk") } }
-                fun openSettings() { submitAfterSettings = false; editSettings = true }
+
+                fun install() = installArtifact()
+                fun export() {
+                    if (exportingApk != null) return
+                    val artifact = project.apk ?: return
+                    exportingApk = artifact
+                    try { saveApk.launch(artifact.displayName) }
+                    catch (_: ActivityNotFoundException) {
+                        exportingApk = null
+                        notice = "未找到系统保存位置"
+                    }
+                }
+                fun openSettings() {
+                    wallpaperWindow.offer(null)
+                    submitAfterSettings = false
+                    editSettings = true
+                }
                 fun closeSettings() {
                     showExtensionSettings = false
                     editSettings = false
                     submitAfterSettings = false
                 }
                 fun openProjectFile(path: String?) {
+                    wallpaperWindow.offer(null)
                     mode = TaskMode.PROJECT
                     editorPath = path
                     editFiles = true
@@ -583,21 +629,26 @@ open class CodingActivity : ComponentActivity() {
                 val gradleJobs: (() -> Unit)? = if (projectScope != null && gradleWorker.supportsJobs()) {
                     { showGradleJobs = true }
                 } else null
-                val review: () -> Unit = { reviewId = null; reviewingChanges = true }
+                val review: () -> Unit = { openChanges(null) }
                 val preflight = rememberBuildPreflightAction(project, gradleWorker) { notice = it }
                 val importSkill = rememberStudioSkillPicker(project, changeJournal,
                     writable = controlsEnabled && currentProject != null && activeTask?.record?.target != currentProject &&
                         records.none { it.target == currentProject && it.phase == RunPhase.QUEUED },
                     onChanged = { fileRevision++ },
-                    onReview = { reviewId = it; reviewingChanges = true },
+                    onReview = ::openChanges,
                     report = { notice = it })
+                val openLocalZip = rememberStudioLocalArchivePicker(report = { notice = it })
+                val openLocalMedia = rememberStudioLocalMediaPicker(report = { notice = it })
                 val tools = buildList {
+                    add(StudioProjectAction(StudioSymbol.Package, "本地预览 ZIP（不发送）", run = openLocalZip))
+                    add(StudioProjectAction(StudioSymbol.Play, "本地播放音视频（不发送）", run = openLocalMedia))
                     if (mode == TaskMode.PROJECT && project.uri != null) {
                         add(StudioProjectAction(StudioSymbol.Layers, STUDIO_PROJECT_ROSTER, run = ::openProjectRoster))
                         if (!wide) {
                             add(StudioProjectAction(StudioSymbol.Files, "工程文件") { openProjectFile(null) })
                             add(StudioProjectAction(StudioSymbol.Build, "构建 APK", run = ::localBuild))
                         }
+                        add(StudioProjectAction(StudioSymbol.Key, "构建签名 APK", run = ::buildManuallySigned))
                         add(StudioProjectAction(StudioSymbol.Check, "构建预检", run = preflight))
                         add(StudioProjectAction(StudioSymbol.Git, "变更审阅", run = review))
                         add(StudioProjectAction(StudioSymbol.Download, "导入技能", run = importSkill))
@@ -632,7 +683,11 @@ open class CodingActivity : ComponentActivity() {
                     }.value
                 }
                 val history: (() -> Unit)? = if (modeScope != null && mode != TaskMode.NEW_PROJECT) {
-                    { hideKeyboard(); showConversationHistory = true }
+                    {
+                        wallpaperWindow.offer(null)
+                        hideKeyboard()
+                        showConversationHistory = true
+                    }
                 } else null
                 val inputFocus = remember { FocusRequester() }
                 var focusComposer by remember { mutableStateOf(false) }
@@ -650,9 +705,18 @@ open class CodingActivity : ComponentActivity() {
                         keyboard?.show()
                         focusComposer = false
                     }
+                    val progress by queue.liveProgress.collectAsState()
+                    val live = progress?.takeIf {
+                        displayedRecord?.changeId == it.changeId && displayedAttempt == it.attempt
+                    }?.snapshot
+                    // The persisted reply is already present in the terminal record, before
+                    // the saved-session refresh effect. Replace the draft on that same frame.
+                    val reply = if (displayedRecord?.run?.kind == RunKind.MODEL &&
+                        displayedRecord.status == StudioTaskStatus.COMPLETED
+                    ) displayText(displayedRecord.reply().orEmpty()) else latestReply
                     StudioSession(
                         mode, project, if (showRecord) title else "",
-                        if (showRecord) output else "", if (showRecord) latestReply else "",
+                        if (showRecord) output else "", if (showRecord) reply else "",
                         running, task, { task = it }, controlsEnabled,
                         settings?.let { if (it.chatGpt == null) it.model else "ChatGPT 方案 · ${it.model}" },
                         displayedRecord?.run?.takeIf { running && it.kind == RunKind.MODEL }?.engine ?: defaultEngine,
@@ -661,16 +725,20 @@ open class CodingActivity : ComponentActivity() {
                         onOpen = { chooseTree.launch(project.uri) }, onBuild = ::localBuild,
                         onWorkspace = { chooseWorkspace.launch(project.workspaceUri) },
                         onRun = ::submit, onCancel = ::cancelTask,
+                        conversationStore = taskStore,
                         onChangeRequirements = if (testsOnlyTarget != null) {
                             { hideKeyboard(); showTestsOnly = true }
                         } else null,
                         onArtifact = { if (wide) deskTab = DeskTab.BUILD else openArtifactActions() },
                         onSource = ::openProjectFile, record = displayedRecord, journal = changeJournal,
-                        revision = fileRevision, wide = wide, inputFocus = inputFocus, onReview = {
-                            reviewId = displayedRecord?.changeId
-                            reviewingChanges = true
+                        revision = fileRevision, wide = wide, inputFocus = inputFocus, live = live, onReview = {
+                            openChanges(displayedRecord?.changeId)
                         },
                     ) {
+                        val publishedSummary by StudioProviderSummaryPresentation.current.collectAsState()
+                        if (showRecord) publishedSummary?.forConversation(displayedRecord, settings)?.let {
+                            StudioProviderSummaryCard(it)
+                        }
                         if (displayedRecord != null) {
                             StudioAgentProgress(displayedExecution, displayedRecord)
                         }
@@ -707,7 +775,7 @@ open class CodingActivity : ComponentActivity() {
                     if (displayed.first == StudioPage.TASKS) {
                         TaskCenter(queue, records, displayed.second, select = { center = it }, close = { center = null },
                             version = { libraryPage = it; center = null },
-                            notifications = { notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                            notifications = { launchWallpaperPermission { notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS) } },
                             open = ::openTaskConversation, composeTask = {
                                 closePanel()
                                 deskTab = DeskTab.SESSION
@@ -737,7 +805,20 @@ open class CodingActivity : ComponentActivity() {
                             })
                     }
                 }
-                StudioDestinations(panel?.first ?: page, showNavigation = !wide, onPage = ::navigate) {
+                val privateSurface = editSettings || showExtensionSettings || pendingApproval != null || agentPrompt != null ||
+                    selectingDirectory || wallpaperFileRequests.isNotEmpty() || wallpaperPermissionPrompt ||
+                    exportingApk != null || editFiles || editScript || previewDatabase || reviewingChanges ||
+                    forgetWorkspace != null || showConversationHistory || showProjectRoster || secondaryPickerOwner != null ||
+                    showTestsOnly || showArtifactActions || showShizukuFiles || showGradleJobs || showDelivery
+                val visual = LocalStudioVisuals.current
+                val wallpaperTint = studioWallpaperTint(
+                    Build.VERSION.SDK_INT, visual.mode, visual.highContrast, privateSurface, LocalStudioMistAppearance.current,
+                )
+                SideEffect { wallpaperWindow.offer(wallpaperTint) }
+                StudioDestinations(
+                    panel?.first ?: page, showNavigation = !wide, onPage = ::navigate,
+                    useWallpaper = wallpaperTint != null && wallpaperWindow.showing,
+                ) {
                     if (wide) {
                         StudioDeskFrame(
                             projectName = project.name.takeIf { project.uri != null }, taskTitle = title,
@@ -760,12 +841,12 @@ open class CodingActivity : ComponentActivity() {
                             when (displayedTab) {
                                 DeskTab.SESSION -> session()
                                 DeskTab.FILES -> DeskFiles(project, controlsEnabled, select = { chooseTree.launch(project.uri) },
-                                    open = ::openProjectFile, forget = { forgetWorkspace = false },
+                                    open = ::openProjectFile, forget = { confirmForget(false) },
                                     createProject = ::beginProject, onReview = review, importSkill = importSkill, refreshKey = fileRevision,
                                     onTaskProjects = ::openProjectRoster)
                                 DeskTab.BUILD -> DeskBuild(project, controlsEnabled, buildScreenshot,
                                     select = { chooseTree.launch(project.uri) }, build = ::localBuild,
-                                    install = ::install, export = ::export, verify = ::prepareUiCheck,
+                                    buildSigned = ::buildManuallySigned, install = ::install, export = ::export, verify = ::prepareUiCheck,
                                     createProject = ::beginProject, onGradle = gradleJobs,
                                     builds = remember(records, currentProject) {
                                         records.filter { item ->
@@ -788,8 +869,8 @@ open class CodingActivity : ComponentActivity() {
                                     createProject = ::beginProject,
                                     chooseProject = { chooseTree.launch(project.uri) },
                                     chooseWorkspace = { chooseWorkspace.launch(project.workspaceUri) },
-                                    forget = { forgetWorkspace = it }, editor = { openProjectFile(null) },
-                                    build = ::localBuild, onArtifact = ::openArtifactActions,
+                                    forget = ::confirmForget, editor = { openProjectFile(null) },
+                                    build = ::localBuild, buildSigned = ::buildManuallySigned, onArtifact = ::openArtifactActions,
                                     privateWorkspace = { showMode(TaskMode.CODE) }, onTaskProjects = ::openProjectRoster)
                             } else session()
                         }
@@ -823,8 +904,7 @@ open class CodingActivity : ComponentActivity() {
                     }, openArtifact = { showDelivery = false; openArtifactActions() },
                         openChanges = {
                             showDelivery = false
-                            reviewId = visibleRecord.deliveryChangeId
-                            reviewingChanges = true
+                            openChanges(visibleRecord.deliveryChangeId)
                         },
                         openJobs = { showDelivery = false; showGradleJobs = true }, onClose = { showDelivery = false })
                 }
@@ -919,13 +999,17 @@ open class CodingActivity : ComponentActivity() {
                         }
                     }, openExtensions = { showExtensionSettings = true },
                     plans = if (BuildConfig.LOCAL_CHATGPT) vault.plans else null,
-                    apiKeySettings = vault::loadApiKey, onAccountChange = { settings = vault.load() },
+                    apiKeySettings = vault::loadApiKey, onAccountChange = {
+                        StudioProviderSummaryPresentation.clear()
+                        settings = vault.load()
+                    },
                     submitAfterSettings = submitAfterSettings, openAccessibility = {
                         try { startActivity(Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)) }
                         catch (_: android.content.ActivityNotFoundException) { notice = "无法打开无障碍设置" }
                     }, dismiss = ::closeSettings,
                 ) { value ->
                     vault.save(value)
+                    StudioProviderSummaryPresentation.clear()
                     settings = value
                     notice = ""
                     editSettings = false
@@ -1062,14 +1146,94 @@ open class CodingActivity : ComponentActivity() {
         intent.getStringExtra(OPEN_STUDIO_TASK)?.let { center = it }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // A document activity result is handled before resume. If recreation or
+        // an OEM picker lost the result, the new focused workbench is not locked.
+        wallpaperFileRequests = emptySet()
+        wallpaperController?.setResumed(true)
+    }
+
     override fun onPause() {
+        wallpaperController?.setResumed(false)
         interactions.detach()
         super.onPause()
+    }
+
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        wallpaperController?.setTopResumed(isTopResumedActivity)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        wallpaperController?.setFocused(hasFocus)
+        super.onWindowFocusChanged(hasFocus)
+    }
+
+    override fun onWindowAttributesChanged(params: WindowManager.LayoutParams) {
+        val controller = wallpaperController
+        if (controller == null) {
+            super.onWindowAttributesChanged(params)
+            return
+        }
+        // Secure/touch/alpha flags can change while focus and theme do not. Fix
+        // unsafe combinations before forwarding the latest attributes to WM.
+        controller.refresh()
+        super.onWindowAttributesChanged(window.attributes)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        wallpaperController?.refresh()
+    }
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        wallpaperController?.refresh()
+    }
+
+    // AndroidX SAF launchers (including the text/skill pickers) call this same
+    // Activity boundary. Do not change their intents or result routing.
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        val privatePicker = requestCode >= 0 && when (intent.action) {
+            Intent.ACTION_OPEN_DOCUMENT, Intent.ACTION_OPEN_DOCUMENT_TREE,
+            Intent.ACTION_CREATE_DOCUMENT, Intent.ACTION_GET_CONTENT -> true
+            else -> false
+        }
+        if (privatePicker) {
+            wallpaperController?.offer(null)
+            wallpaperFileRequests = wallpaperFileRequests + requestCode
+        }
+        try {
+            super.startActivityForResult(intent, requestCode, options)
+        } catch (failure: RuntimeException) {
+            if (privatePicker) wallpaperFileRequests = wallpaperFileRequests - requestCode
+            throw failure
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        try {
+            super.onActivityResult(requestCode, resultCode, data)
+        } finally {
+            if (requestCode in wallpaperFileRequests) wallpaperFileRequests = wallpaperFileRequests - requestCode
+        }
+    }
+
+    private fun launchWallpaperPermission(launch: () -> Unit) {
+        wallpaperController?.offer(null)
+        wallpaperPermissionPrompt = true
+        try { launch() }
+        catch (failure: RuntimeException) {
+            wallpaperPermissionPrompt = false
+            throw failure
+        }
     }
 
     private fun enqueue(
         title: String, mode: TaskMode, kind: RunKind,
         attachments: StudioTurnAttachments = StudioTurnAttachments(), displayed: StudioTaskRecord? = null,
+        releaseBuild: Boolean = false,
     ): Boolean {
         val submitted = try {
             val model = settings.takeIf { kind == RunKind.MODEL }
@@ -1085,7 +1249,7 @@ open class CodingActivity : ComponentActivity() {
             val limits = getSharedPreferences("studio-budget", MODE_PRIVATE)
             val run = StudioRun(kind, name, approvalMode, limits.getInt("requests", 48),
                 limits.getInt("minutes", 30), limits.getInt("repairs", 3),
-                engine = if (kind == RunKind.MODEL) defaultEngine else AgentEngineKind.CODEX)
+                engine = if (kind == RunKind.MODEL) defaultEngine else AgentEngineKind.CODEX, releaseBuild = releaseBuild)
             try {
                 queue.submit(record.copy(run = run, hasTurnAttachments = !attachments.isEmpty), attachments)
             } catch (failure: Exception) {
@@ -1153,10 +1317,11 @@ open class CodingActivity : ComponentActivity() {
         val reply = CompletableDeferred<Boolean>()
         calendarPermissionReply = reply
         try {
-            calendarPermissionLauncher.launch(calendarPermissions)
+            launchWallpaperPermission { calendarPermissionLauncher.launch(calendarPermissions) }
             withTimeoutOrNull(90_000) { reply.await() } ?: false
         } finally {
             calendarPermissionReply = null
+            wallpaperPermissionPrompt = false
         }
     }
 
@@ -1181,6 +1346,7 @@ open class CodingActivity : ComponentActivity() {
             }
         }
         lifecycle.addObserver(observer)
+        wallpaperController?.offer(null)
         pendingApproval = request
         try {
             val answer = withTimeoutOrNull(90_000L) { request.answer.await() }

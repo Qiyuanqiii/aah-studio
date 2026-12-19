@@ -15,6 +15,8 @@ internal const val MAX_SECONDARY_PROJECTS = 4
 private const val MAX_PROJECT_GROUPS = 12
 private val projectRootId = Regex("p_[0-9a-f]{24}")
 
+internal fun String?.studioWorkProjectCode() = this?.takeIf(projectRootId::matches)?.takeLast(8)
+
 /** Host-only authorization record. Model-visible project listings use only id/name. */
 internal data class StudioProjectRoot(val id: String, val name: String, val uri: String, val grantGeneration: String) {
     fun sameGrant(other: StudioProjectRoot) =

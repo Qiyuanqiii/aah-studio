@@ -2,7 +2,7 @@
 
 1. Open the main Android project as usual. Open **任务工程** from the project view, tablet Files, or conversation tools.
 2. Choose **添加次工程** and explicitly grant the selected directory read and write through Android's directory picker. A main project may have up to four secondary projects.
-3. Submit a normal project task. Specify which project to change and which to test. During execution, the target appears on the current step, operation approvals, and project-specific results. Same-name directories have different short IDs.
+3. Submit a normal project task. Specify which project to change and which to test. During execution, the target appears on the current step, operation approvals, and project-specific results. The work record keeps the last eight characters of the project ID for each targeted step, so same-name directories remain distinguishable when you reopen a conversation. Single-project steps have no extra label.
 
 ## Scope
 

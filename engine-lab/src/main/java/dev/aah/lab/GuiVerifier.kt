@@ -20,6 +20,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+internal class ProjectUiAssertionFailed(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
+
 internal class GuiVerifier(
     private val activity: androidx.activity.ComponentActivity,
     private val protectDangerous: Boolean = true,
@@ -99,14 +101,17 @@ internal class GuiVerifier(
     suspend fun expect(text: String) = withContext(Dispatchers.Main.immediate) {
         requireLabel(text)
         val run = launchedRun()
-        var observed = "无可读窗口"
+        var observed: String? = null
         awaitResult(6_000) {
             check(launchedRun() === run)
             capture(run) { frame, _ ->
                 observed = frame.visibleText()
-                true.takeIf { frame.hasUniqueText(text) }
+                true.takeIf { uiAssertion { frame.hasUniqueText(text) } }
             }
-        } ?: error("未找到初始文字「$text」，实测 $observed")
+        } ?: run {
+            val frame = observed ?: error("未取得目标窗口，无法核验初始文字")
+            throw ProjectUiAssertionFailed("未找到初始文字「$text」，实测 $frame")
+        }
     }
 
     suspend fun returnToStudio() = withContext(Dispatchers.Main.immediate) {
@@ -182,15 +187,18 @@ internal class GuiVerifier(
         val run = launchedRun()
         val label = checkNotNull(run.clickedLabel) { "请先在当前验收中提交一次点击" }
         val before = checkNotNull(run.beforeClick)
-        before.requireTextAbsent(exactText)
-        var observed = "无可读窗口"
+        uiAssertion { before.requireTextAbsent(exactText) }
+        var observed: String? = null
         awaitResult(8_000) {
             check(launchedRun() === run) { "界面验收已取消" }
             capture(run) { frame, _ ->
                 observed = frame.visibleText()
-                exactText.takeIf { frame.hasUniqueText(exactText) }
+                exactText.takeIf { uiAssertion { frame.hasUniqueText(exactText) } }
             }
-        } ?: error("等待超时，预期「$exactText」，实测 $observed")
+        } ?: run {
+            val frame = observed ?: error("未取得目标窗口，无法核验文字变化")
+            throw ProjectUiAssertionFailed("等待超时，预期「$exactText」，实测 $frame")
+        }
         buildJsonObject {
             put("status", "VERIFIED")
             put("clicked", label)
@@ -201,7 +209,19 @@ internal class GuiVerifier(
     suspend fun verifyFinalText(expected: String) = withContext(Dispatchers.Main.immediate) {
         val run = launchedRun()
         val before = checkNotNull(run.beforeClick) { "未提交成功的点击，无法核验最终结果" }
-        checkNotNull(capture(run) { frame, _ -> frame.verifyTransitionFrom(before, expected) })
+        checkNotNull(capture(run) { frame, _ ->
+            check(frame.window == before.window) { "目标窗口已变化" }
+            uiAssertion { frame.verifyTransitionFrom(before, expected) }
+        })
+    }
+
+    // Only conditions checked against a real target frame count as failed assertions.
+    private inline fun <T> uiAssertion(block: () -> T): T = try {
+        block()
+    } catch (failure: IllegalArgumentException) {
+        throw ProjectUiAssertionFailed(failure.message.orEmpty(), failure)
+    } catch (failure: IllegalStateException) {
+        throw ProjectUiAssertionFailed(failure.message.orEmpty(), failure)
     }
 
     private suspend fun <T : Any> awaitResult(timeout: Long, probe: () -> T?): T? = withTimeoutOrNull(timeout) {
