@@ -101,7 +101,7 @@ class StudioVisibleTextEventTest {
         private val live = StudioVisibleTextPreview(41, secrets, {
             events += it
             if (emitError) error("fixture UI failure")
-        }, clockNanos)
+        }, clockNanos = clockNanos)
 
         fun read(events: String, writeLine: (String) -> Unit = {}): String {
             var accepted = false

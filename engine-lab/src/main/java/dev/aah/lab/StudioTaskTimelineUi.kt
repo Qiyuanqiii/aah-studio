@@ -9,12 +9,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -23,8 +27,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.conflate
 
-private const val COLLAPSED_PROGRESS_ROWS = 3
 internal const val STUDIO_REPLY_BATCH_MILLIS = 80L
+private const val INLINE_WORK_STEPS = 4
 
 /** Coalesce real cumulative text; never synthesize characters or replay an already finished reply. */
 @Composable
@@ -82,68 +86,178 @@ internal fun StudioFollowConversation(scroll: ScrollState, enabled: Boolean) {
 }
 
 @Composable
-internal fun StudioTaskTimeline(rows: List<StudioTimelineEntry>) {
-    if (rows.isEmpty()) return
-    var reviewing by remember { mutableStateOf(false) }
+internal fun StudioPublicWorkRecordCard(
+    changeId: String,
+    attempts: List<StudioPublicWorkAttempt>,
+    expanded: Boolean,
+    onExpanded: (Boolean) -> Unit,
+    readPage: StudioWorkPageReader? = null,
+    knownSavedWork: Boolean = false,
+) {
+    val latest = attempts.lastOrNull()
+    if (latest == null && !knownSavedWork) return
+    val recent = latest?.steps?.lastOrNull()
+    var reviewing by remember(changeId) { mutableStateOf(false) }
+    val toggleLabel = stringResource(if (expanded) R.string.studio_public_work_collapse else R.string.studio_public_work_expand)
     val visual = LocalStudioVisuals.current
     val shape = MaterialTheme.shapes.medium
     Surface(Modifier.fillMaxWidth().testTag("studio-task-timeline"), shape = shape, color = visual.readingPanel) {
-        Column(Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 8.dp)) {
+        Column {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .studioControl(shape, pressedScale = .985f, onClickLabel = toggleLabel) { onExpanded(!expanded) }
+                    .semantics { contentDescription = toggleLabel }
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
             ) {
                 StudioMark(StudioSymbol.Layers, Modifier.size(17.dp), MaterialTheme.colorScheme.primary)
-                Text("任务进度", Modifier.weight(1f).semantics { heading() },
-                    style = MaterialTheme.typography.titleSmall)
-                if (rows.size > COLLAPSED_PROGRESS_ROWS) {
-                    StudioIconButton(StudioSymbol.Down, "展开任务进度", onClick = { reviewing = true })
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.studio_public_work_title), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                    val summary = if (recent == null) latest?.attemptOutcomeTitle() else
+                        stringResource(R.string.studio_public_work_status_pair, recent.kind.displayTitle(), recent.state.displayTitle())
+                    if (summary != null) Text(summary, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                StudioMark(StudioSymbol.Down, Modifier.size(14.dp).graphicsLayer { rotationZ = if (expanded) 180f else 0f },
+                    MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Column(Modifier.padding(end = 6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                for (entry in rows.takeLast(COLLAPSED_PROGRESS_ROWS)) key(entry.id) {
-                    StudioTaskTimelineRow(entry, expanded = false)
+            if (expanded) {
+                // Use the enclosing conversation's scroll; this bounded inline list never takes focus.
+                Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
+                    .testTag("studio-task-inline-work"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (readPage != null) {
+                        StudioInlineWorkHistory(changeId, attempts, readPage)
+                    } else if (latest != null) {
+                        StudioWorkAttemptHeading(latest)
+                        for (step in latest.steps.takeLast(INLINE_WORK_STEPS)) key(latest.number, step.id) {
+                            StudioPublicWorkRow(step, latest.number)
+                        }
+                        if (attempts.size > 1 || latest.steps.size > INLINE_WORK_STEPS) {
+                            TextButton(onClick = { reviewing = true }) { Text(stringResource(R.string.studio_public_work_view_all)) }
+                        }
+                    }
                 }
             }
         }
     }
-    if (reviewing) ToolDialogFrame("任务进度", StudioSymbol.Layers, onDismiss = { reviewing = false }) {
+    if (reviewing && LocalStudioActive.current) ToolDialogFrame(
+        stringResource(R.string.studio_public_work_all), StudioSymbol.Layers, onDismiss = { reviewing = false },
+        dismissLabel = stringResource(R.string.studio_public_work_close),
+    ) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(rows, key = StudioTimelineEntry::id) { StudioTaskTimelineRow(it, expanded = true) }
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item(key = "retention-policy") {
+                Text(
+                    stringResource(R.string.studio_public_work_retention, MAX_WORK_ATTEMPTS, MAX_WORK_STEPS),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            for (attempt in attempts.asReversed()) {
+                item(key = "attempt-" + attempt.number) { StudioWorkAttemptHeading(attempt) }
+                items(attempt.steps, key = { "step-" + attempt.number + "-" + it.id }) {
+                    StudioPublicWorkRow(it, attempt.number)
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun StudioTaskTimelineRow(entry: StudioTimelineEntry, expanded: Boolean) {
+private fun StudioPublicWorkAttempt.attemptOutcomeTitle(): String? =
+    if (outcome == StudioPublicWorkState.PASSED) stringResource(R.string.studio_public_work_saved_reply)
+    else outcome?.displayTitle()
+
+@Composable
+internal fun StudioWorkAttemptHeading(attempt: StudioPublicWorkAttempt) {
+    val title = stringResource(R.string.studio_public_work_attempt, attempt.number)
+    val state = attempt.attemptOutcomeTitle()
+    Text(if (state == null) title else stringResource(R.string.studio_public_work_status_pair, title, state),
+        Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+}
+
+@Composable
+internal fun StudioPublicWorkRow(entry: StudioPublicWorkStep, attempt: Int) {
     val colors = MaterialTheme.colorScheme
-    val (symbol, status) = when (entry.state) {
-        StudioTimelineState.WAITING -> StudioSymbol.History to "等待"
-        StudioTimelineState.RUNNING -> StudioSymbol.Play to "进行中"
-        StudioTimelineState.PASSED -> StudioSymbol.Check to "已完成"
-        StudioTimelineState.FAILED -> StudioSymbol.Warning to "失败"
-        StudioTimelineState.CANCELLED -> StudioSymbol.Close to "已取消"
+    val symbol = when (entry.state) {
+        StudioPublicWorkState.WAITING, StudioPublicWorkState.UNCONFIRMED, StudioPublicWorkState.OBSERVED -> StudioSymbol.History
+        StudioPublicWorkState.RUNNING -> StudioSymbol.Play
+        StudioPublicWorkState.PASSED -> StudioSymbol.Check
+        StudioPublicWorkState.FAILED, StudioPublicWorkState.BLOCKED -> StudioSymbol.Warning
+        StudioPublicWorkState.CANCELLED -> StudioSymbol.Close
     }
     val statusColor = when (entry.state) {
-        StudioTimelineState.FAILED -> colors.error
-        StudioTimelineState.WAITING, StudioTimelineState.CANCELLED -> colors.onSurfaceVariant
-        StudioTimelineState.RUNNING, StudioTimelineState.PASSED -> colors.primary
+        StudioPublicWorkState.FAILED -> colors.error
+        StudioPublicWorkState.RUNNING, StudioPublicWorkState.PASSED -> colors.primary
+        else -> colors.onSurfaceVariant
     }
     Row(
-        Modifier.fillMaxWidth().testTag("studio-progress-entry-${entry.id}").padding(vertical = 3.dp),
+        Modifier.fillMaxWidth().testTag("studio-progress-entry-$attempt-" + entry.id).padding(vertical = 3.dp),
         horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.Top,
     ) {
         StudioMark(symbol, Modifier.padding(top = 2.dp).size(14.dp), statusColor)
         Column(Modifier.weight(1f)) {
-            Text(entry.label, style = MaterialTheme.typography.bodyMedium,
-                maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
-            val detail = entry.detail
-            if (!detail.isNullOrBlank() && detail != entry.label) {
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-                    maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
-            }
+            Text(entry.kind.displayTitle(), style = MaterialTheme.typography.bodyMedium)
+            entry.junit?.let { Text(it.displayHeadline(), style = MaterialTheme.typography.bodySmall) }
         }
-        Text(status, style = MaterialTheme.typography.labelMedium, color = statusColor)
+        Text(entry.state.displayTitle(), style = MaterialTheme.typography.labelMedium, color = statusColor)
     }
 }
+
+@Composable
+private fun StudioPublicWorkKind.displayTitle() = stringResource(when (this) {
+    StudioPublicWorkKind.READ_FILE -> R.string.studio_public_work_kind_read_file
+    StudioPublicWorkKind.LIST_FILES -> R.string.studio_public_work_kind_list_files
+    StudioPublicWorkKind.SEARCH -> R.string.studio_public_work_kind_search
+    StudioPublicWorkKind.EDIT_FILE -> R.string.studio_public_work_kind_edit_file
+    StudioPublicWorkKind.APPLY_PATCH -> R.string.studio_public_work_kind_apply_patch
+    StudioPublicWorkKind.PREPARE_PROJECT -> R.string.studio_public_work_kind_prepare_project
+    StudioPublicWorkKind.READ_GIT -> R.string.studio_public_work_kind_read_git
+    StudioPublicWorkKind.COMPILE_TEST -> R.string.studio_public_work_kind_compile_test
+    StudioPublicWorkKind.JUNIT -> R.string.studio_public_work_kind_junit
+    StudioPublicWorkKind.BUILD -> R.string.studio_public_work_kind_build
+    StudioPublicWorkKind.SUBMIT_GRADLE -> R.string.studio_public_work_kind_submit_gradle
+    StudioPublicWorkKind.CHECK_GRADLE -> R.string.studio_public_work_kind_check_gradle
+    StudioPublicWorkKind.READ_GRADLE_LOG -> R.string.studio_public_work_kind_read_gradle_log
+    StudioPublicWorkKind.REQUEST_STOP_GRADLE -> R.string.studio_public_work_kind_request_stop_gradle
+    StudioPublicWorkKind.INSTALL -> R.string.studio_public_work_kind_install
+    StudioPublicWorkKind.VERIFY_UI -> R.string.studio_public_work_kind_verify_ui
+    StudioPublicWorkKind.DELIVERY -> R.string.studio_public_work_kind_delivery
+    StudioPublicWorkKind.PROGRESS -> R.string.studio_public_work_kind_progress
+    StudioPublicWorkKind.USER_DECISION -> R.string.studio_public_work_kind_user_decision
+    StudioPublicWorkKind.CHILD_TASK -> R.string.studio_public_work_kind_child_task
+    StudioPublicWorkKind.PROJECT_SCRIPT -> R.string.studio_public_work_kind_project_script
+    StudioPublicWorkKind.SKILL -> R.string.studio_public_work_kind_skill
+    StudioPublicWorkKind.ATTACHMENT -> R.string.studio_public_work_kind_attachment
+    StudioPublicWorkKind.DATABASE -> R.string.studio_public_work_kind_database
+    StudioPublicWorkKind.WEB -> R.string.studio_public_work_kind_web
+    StudioPublicWorkKind.MCP -> R.string.studio_public_work_kind_mcp
+    StudioPublicWorkKind.APPROVAL -> R.string.studio_public_work_kind_approval
+    StudioPublicWorkKind.SCOPE_CHANGE -> R.string.studio_public_work_kind_scope_change
+    StudioPublicWorkKind.MODEL_REQUEST -> R.string.studio_public_work_kind_model_request
+    StudioPublicWorkKind.DIRECT_JUNIT -> R.string.studio_public_work_kind_direct_junit
+    StudioPublicWorkKind.GENERIC_TOOL -> R.string.studio_public_work_kind_generic_tool
+})
+
+@Composable
+private fun StudioPublicWorkState.displayTitle() = stringResource(when (this) {
+    StudioPublicWorkState.WAITING -> R.string.studio_public_work_state_waiting
+    StudioPublicWorkState.RUNNING -> R.string.studio_public_work_state_running
+    StudioPublicWorkState.PASSED -> R.string.studio_public_work_state_passed
+    StudioPublicWorkState.FAILED -> R.string.studio_public_work_state_failed
+    StudioPublicWorkState.CANCELLED -> R.string.studio_public_work_state_cancelled
+    StudioPublicWorkState.BLOCKED -> R.string.studio_public_work_state_blocked
+    StudioPublicWorkState.UNCONFIRMED -> R.string.studio_public_work_state_unconfirmed
+    StudioPublicWorkState.OBSERVED -> R.string.studio_public_work_state_observed
+})
+
+@Composable
+private fun StudioJUnitCounts.displayHeadline(): String =
+    if (failures == 0) stringResource(
+        R.string.studio_public_work_junit_counts,
+        pluralStringResource(R.plurals.studio_public_work_junit_passed, tests, tests),
+    ) else stringResource(
+        R.string.studio_public_work_junit_failure,
+        pluralStringResource(R.plurals.studio_public_work_junit_tests, tests, tests),
+        pluralStringResource(R.plurals.studio_public_work_junit_failed, failures, failures),
+    )

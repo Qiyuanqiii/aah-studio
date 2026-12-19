@@ -39,6 +39,8 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 internal fun studioTime(time: Long) = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(time))
@@ -53,10 +55,12 @@ internal fun StudioPageFrame(title: String, back: () -> Unit, actions: @Composab
     // Match the phone destination header. A tablet drawer has no persistent bottom navigation.
     val root = !detail && LocalConfiguration.current.screenWidthDp < 600
     val colors = MaterialTheme.colorScheme
-    val mist = LocalStudioVisuals.current.mode == StudioThemeMode.MIST
-    val page = if (mist) Modifier.studioWindowBackground() else Modifier
-    Surface(Modifier.fillMaxSize().then(page),
-        color = if (mist) Color.Transparent else if (root) colors.background else colors.surface,
+    val visual = LocalStudioVisuals.current
+    // Both task and library destinations live under StudioDestinations. Use its
+    // window-sized glass backdrop rather than reprojecting it into this pane.
+    val glass = visual.mode == StudioThemeMode.MIST && !visual.highContrast
+    Surface(Modifier.fillMaxSize(),
+        color = if (glass) Color.Transparent else if (root) colors.background else colors.surface,
         contentColor = if (root) colors.onBackground else colors.onSurface) {
         Box(Modifier.safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = 1100.dp).fillMaxSize()) {
@@ -205,6 +209,16 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
     val run = item.run
     val id = item.changeId
     val active by queue.active.collectAsState()
+    val attempt = run?.attempt
+    val publicProgress = remember(queue, id, attempt) {
+        queue.liveProgress.map { progress ->
+            progress?.takeIf { it.changeId == id && it.attempt == attempt }?.snapshot?.rows
+        }.distinctUntilChanged()
+    }
+    val rows by publicProgress.collectAsState(initial = null)
+    val live = rows?.takeIf { LocalStudioActive.current }?.let { StudioLiveSnapshot(rows = it) }
+    val publicWork = item.publicWorkForConversation(live)
+    var workExpanded by remember(id) { mutableStateOf(false) }
     var strict by rememberSaveable(id) { mutableStateOf(false) }
     var viewer by rememberSaveable(id) { mutableStateOf("") }
     var clipped by remember(item.task) { mutableStateOf(false) }
@@ -240,6 +254,15 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
         if (details.isNotEmpty())
             Text(details.joinToString(" · "), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         StudioTestsOnlyStatus(run)
+        if (run == null || run.kind == RunKind.MODEL) {
+            val reader = remember(queue, item.scope, item.sessionId, id) {
+                StudioConversationSource(queue.store, item.scope, item.sessionId, id).workReader(id)
+            }
+            val saved = StudioSavedWorkExists(id, reader, publicWork.isNotEmpty())
+            if (publicWork.isNotEmpty() || saved)
+                StudioPublicWorkRecordCard(id, publicWork, workExpanded, { workExpanded = it },
+                    readPage = reader, knownSavedWork = saved)
+        }
         if (reason.isNotBlank() && !item.phase.ended) Text(reason)
         val resume = !missingAttachments && item.phase.group == 1 &&
             item.status == StudioTaskStatus.RUNNING && active?.record?.changeId != id

@@ -22,7 +22,7 @@ class StudioLiveProgressIntegrationTest {
         assertEquals("第一段\n继续实际内容", timeline.state.value.text)
         progress.accept(StudioVisibleTextEvent.Finished(1, false))
         assertNull(timeline.state.value.text)
-        assertEquals(StudioTimelineState.FAILED, timeline.state.value.rows.single().state)
+        assertEquals(StudioTimelineState.UNCONFIRMED, timeline.state.value.rows.single().state)
 
         progress.accept(StudioVisibleTextEvent.Started(2))
         progress.accept(StudioVisibleTextEvent.Text(1, "旧请求不应出现"))
@@ -83,6 +83,33 @@ class StudioLiveProgressIntegrationTest {
         assertFalse(row.toString().contains("ordinary private diagnostic marker"))
     }
 
+    @Test fun actualDispatchOnlyMarksMeasuredAssertionFailuresInTheObserver() = runBlocking {
+        val observed = mutableListOf<StudioTimelineOutcome>()
+        var returned: JsonObject? = null
+        var action: suspend () -> String = { throw ProjectUiAssertionFailed("measured negative assertion") }
+        val dispatch = EngineSession.workflowDispatch(
+            TaskMode.PROJECT, object : SampleTools {}, enableProjectScripts = false, enableGradleJobs = false,
+            extensionTools = listOf(extensionTool("verify_project_ui", "synthetic test") { action() }),
+            gate = ProjectToolCoordinator().actor(), log = {}, onToolResult = { _, _, value -> returned = value },
+            toolStarted = { name -> { result -> observed += studioToolTimelineOutcome(name, result) } },
+            authorize = { _, _ -> },
+        )
+        val args = buildJsonObject {}
+        assertTrue(runCatching { dispatch("verify_project_ui", args) }.exceptionOrNull() is WorkflowToolFailure)
+        assertEquals(StudioTimelineState.FAILED, observed.single().state)
+        assertFalse(requireNotNull(returned).containsKey(PROJECT_UI_ASSERTION_FAILED))
+
+        action = { throw IllegalStateException("target window no longer available") }
+        assertTrue(runCatching { dispatch("verify_project_ui", args) }.exceptionOrNull() is WorkflowToolFailure)
+        assertEquals(StudioTimelineState.UNCONFIRMED, observed.last().state)
+        action = { """{"snapshot":"00000000-0000-0000-0000-000000000001","nodes":[]}""" }
+        assertTrue(dispatch("verify_project_ui", args).contains("snapshot"))
+        assertEquals(StudioTimelineState.OBSERVED, observed.last().state)
+        action = { throw kotlinx.coroutines.CancellationException("pause fixture") }
+        assertTrue(runCatching { dispatch("verify_project_ui", args) }.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertEquals(StudioTimelineState.UNCONFIRMED, observed.last().state)
+    }
+
     private val fileArgs = buildJsonObject {
         put("path", "example.txt")
         put("content", "ordinary private source marker")
@@ -102,8 +129,8 @@ class StudioLiveProgressIntegrationTest {
         toolStarted = { name ->
             val id = timeline.begin(studioToolTimelineLabel(name), StudioTimelineState.RUNNING)
             val finish: (JsonObject?) -> Unit = { result ->
-                val (state, detail) = studioToolTimelineOutcome(name, result)
-                timeline.finish(id, state, detail)
+                val (state, detail, junit) = studioToolTimelineOutcome(name, result)
+                timeline.finish(id, state, detail, junit)
                 Unit
             }
             finish

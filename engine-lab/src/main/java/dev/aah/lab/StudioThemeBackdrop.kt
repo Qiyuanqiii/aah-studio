@@ -16,10 +16,17 @@ import androidx.compose.ui.graphics.drawscope.scale
 import kotlin.math.max
 import kotlin.math.sqrt
 
+// Keep every gradient stop and glow channel at 0x5B or below. At 0% tint this
+// bounds the brightest possible backdrop, including overlaps from both glows.
+private val MistUpperGlow = Color(0xFF5A585B)
+
 /** The same local backdrop for the workbench and thumbnail; never sample another window. */
 @Composable
 internal fun Modifier.studioWindowBackground(visual: StudioVisuals = LocalStudioVisuals.current): Modifier {
     if (visual.mode != StudioThemeMode.MIST || visual.highContrast) return background(visual.colors.background)
+    val tint = visual.mistBackdropTint
+    // At full opacity, paint only the solid tint; never create gradient shaders.
+    if (tint.alpha == 1f) return background(tint)
     return drawWithCache {
         if (size.isEmpty()) return@drawWithCache onDrawBehind {}
         // CSS 125deg is clockwise from up. Project the rectangle onto this
@@ -32,13 +39,12 @@ internal fun Modifier.studioWindowBackground(visual: StudioVisuals = LocalStudio
             start = size.center - extent, end = size.center + extent,
         )
         val lowerLeft = mistGlow(.12f, .77f, .43f, Color(0xFF53555A))
-        val upperRight = mistGlow(.69f, .17f, .36f, Color(0xFF646264))
-        val tint = Color(0xFF303438).copy(alpha = .20f)
+        val upperRight = mistGlow(.69f, .17f, .36f, MistUpperGlow)
         onDrawBehind {
             drawRect(sky)
             lowerLeft()
             upperRight()
-            drawRect(tint)
+            if (tint.alpha > 0f) drawRect(tint)
         }
     }
 }

@@ -97,6 +97,7 @@ internal data class StudioVisuals(
     val isDark: Boolean,
     val colors: ColorScheme,
     val highContrast: Boolean = false,
+    val mistBackdropTint: Color = Color.Transparent,
     val action: Color = colors.primary,
     val onAction: Color = colors.onPrimary,
     val actionPressed: Color = colors.onPrimaryContainer,
@@ -234,22 +235,24 @@ private val Dark = run {
     ).diff(Color(0xFF7EE787), Color(0xFFFFA198), .20f, .18f)
 }
 
-private val Mist = run {
-    val depth = .11f
+private val DefaultMist = mistVisuals(StudioMistAppearance.DEFAULT_DEPTH)
+
+private fun mistVisuals(depthPercent: Int): StudioVisuals {
+    val depth = depthPercent / 100f
     val control = .03f + .045f * depth
     val accent = Color(0xFFF1F2F5)
     val solid = Color(0xFF24252A)
     val selection = Color(0xFF46474C).copy(alpha = .80f + .04f * depth)
     val colors = workbenchColors(
         dark = true, window = solid, surface = solid,
-        text = Color(0xFFF9F9FA), muted = Color(0xFFD7D8DD),
+        text = Color(0xFFF9F9FA), muted = Color(0xFFE8E9ED),
         accent = accent, onAccent = Color(0xFF292B31), selected = selection.compositeOver(solid),
         low = Color(0xFF26272C), control = Color.White.mixWith(solid, control),
         raised = Color.White.mixWith(solid, .025f + control), hover = Color.White.mixWith(solid, .065f + control),
         border = accent.copy(alpha = .10f + .09f * depth), strong = accent.copy(alpha = .18f + .14f * depth),
         danger = Color(0xFFFFB5B3), dangerStrength = .12f,
     )
-    StudioVisuals(
+    return StudioVisuals(
         StudioThemeMode.MIST, true, colors,
         actionPressed = Color.White, actionBorder = Color.White.copy(alpha = .35f),
         dangerAction = Color(0xFFAD3541), onDangerAction = Color.White,
@@ -292,12 +295,23 @@ private val Sketchbook = run {
     ).diff(Color(0xFF326747), Color(0xFFA23D38), .14f, .12f)
 }
 
-internal fun studioVisuals(mode: StudioThemeMode, systemDark: Boolean, highContrast: Boolean = false): StudioVisuals {
+internal fun studioVisuals(
+    mode: StudioThemeMode,
+    systemDark: Boolean,
+    highContrast: Boolean = false,
+    mist: StudioMistAppearance = StudioMistAppearance(),
+): StudioVisuals {
     val visual = when (mode) {
         StudioThemeMode.NATIVE -> if (systemDark) NativeDark else NativeLight
         StudioThemeMode.LIGHT -> Light
         StudioThemeMode.DARK -> Dark
-        StudioThemeMode.MIST -> Mist
+        StudioThemeMode.MIST -> {
+            if (highContrast) DefaultMist
+            else {
+                val palette = if (mist.depth == StudioMistAppearance.DEFAULT_DEPTH) DefaultMist else mistVisuals(mist.depth)
+                palette.copy(mistBackdropTint = Color(0xFF303438).copy(alpha = mist.opacity / 100f))
+            }
+        }
         StudioThemeMode.SKETCHBOOK -> Sketchbook
     }
     if (!highContrast) return visual

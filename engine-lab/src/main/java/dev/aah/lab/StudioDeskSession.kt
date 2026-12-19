@@ -74,6 +74,7 @@ internal fun StudioSession(
     onReview: () -> Unit,
     inputFocus: FocusRequester,
     live: StudioLiveSnapshot? = null,
+    conversationStore: StudioTaskStore? = null,
     progress: @Composable () -> Unit,
 ) {
     val projectUri = project.uri?.takeIf { mode == TaskMode.PROJECT }
@@ -81,7 +82,16 @@ internal fun StudioSession(
     val files = rememberStudioFiles(projectUri?.takeUnless { blank }, record, journal, running, revision)
     val scroll = key(mode, record?.changeId, title) { rememberScrollState() }
     val liveSnapshot = if (LocalStudioActive.current) live else null
-    StudioFollowConversation(scroll, running && liveSnapshot != null)
+    var workExpanded by remember(record?.changeId) { mutableStateOf(false) }
+    val historySource = remember(record?.scope, record?.sessionId, record?.changeId, conversationStore) {
+        if (record != null && conversationStore != null && (record.run == null || record.run.kind == RunKind.MODEL))
+            StudioConversationSource(conversationStore, record.scope, record.sessionId, record.changeId)
+        else null
+    }
+    val workReader = remember(historySource) { historySource?.let { it.workReader(it.changeId) } }
+    val savedReply = StudioSavedConversationReply(historySource, record?.status == StudioTaskStatus.COMPLETED)
+    var readingArchive by remember(historySource) { mutableStateOf(false) }
+    StudioFollowConversation(scroll, running && liveSnapshot != null && !workExpanded && !readingArchive)
     var selected by rememberSaveable(projectUri, record?.changeId, title) { mutableStateOf<String?>(null) }
     var closed by rememberSaveable(projectUri, record?.changeId, title) { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -111,10 +121,12 @@ internal fun StudioSession(
                         StudioStart(mode, project, controlsEnabled, compact, wide,
                             onCreate, onOpen, onFiles = { onSource(null) }, onBuild, onWorkspace)
                     }
+                    if (!blank && historySource != null) StudioHistoricalConversation(historySource) { readingArchive = true }
                     if (title.isNotBlank()) key(title, record?.changeId) { StudioPrompt(title) }
                     StudioTestsOnlyStatus(record?.run)
                     key(record?.changeId, record?.run?.attempt, title) {
-                        StudioTaskResult(title, output, reply, running, record, liveSnapshot)
+                        StudioTaskResult(title, output, reply, running, record, liveSnapshot, workExpanded,
+                            { workExpanded = it }, workReader, savedReply = savedReply)
                     }
                     progress()
                     if (!blank && projectUri != null && !running) {
@@ -153,7 +165,9 @@ internal fun StudioSession(
 @Composable
 private fun StudioTaskResult(
     title: String, output: String, reply: String, running: Boolean, record: StudioTaskRecord?,
-    live: StudioLiveSnapshot?,
+    live: StudioLiveSnapshot?, workExpanded: Boolean, setWorkExpanded: (Boolean) -> Unit,
+    readWorkPage: StudioWorkPageReader? = null,
+    savedReply: String? = null,
 ) {
     val trace = remember(output, title, reply) {
         val withoutPrompt = if (title.isBlank()) output else output.removePrefix("$title\n")
@@ -169,15 +183,20 @@ private fun StudioTaskResult(
             else -> reply
         }
     }
-    val rows = live?.rows.orEmpty()
-    if (rows.isNotEmpty()) StudioTaskTimeline(rows)
+    val work = if (title.isNotBlank()) record.publicWorkForConversation(live) else emptyList()
+    if (record != null && title.isNotBlank()) {
+        val saved = StudioSavedWorkExists(record.changeId, readWorkPage, work.isNotEmpty())
+        if (work.isNotEmpty() || saved)
+            StudioPublicWorkRecordCard(record.changeId, work, workExpanded, setWorkExpanded,
+                readPage = readWorkPage, knownSavedWork = saved)
+    }
     val incoming = live?.text?.takeIf { running && it.isNotBlank() }
     val isLiveReply = incoming != null
     // Compose can coalesce a request ending and its replacement into a single nonempty update.
     // Key the draft independently so the progress dialog and its rows do not reset with a request.
     val visibleReply = if (incoming != null) {
         key(record?.changeId, record?.run?.attempt, live?.requestId) { studioBatchedReply(incoming) }
-    } else response
+    } else savedReply ?: response
     if (visibleReply.isNotBlank()) {
         Row(
             Modifier.fillMaxWidth(),
@@ -189,6 +208,8 @@ private fun StudioTaskResult(
                 Text("AAH", style = MaterialTheme.typography.titleSmall)
                 if (isLiveReply) {
                     key(record?.changeId, record?.run?.attempt, live?.requestId) { StudioLiveReply(visibleReply) }
+                } else if (savedReply != null) {
+                    StudioArchivedMessageText(visibleReply) { visible -> StudioReply(visible) }
                 } else StudioReply(visibleReply)
             }
         }
@@ -201,7 +222,7 @@ private fun StudioTaskResult(
         }, Modifier.background(LocalStudioVisuals.current.readingPanel, MaterialTheme.shapes.small),
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
     }
-    if (trace.isNotBlank() || (running && rows.isEmpty())) {
+    if (trace.isNotBlank() || (running && work.isEmpty())) {
         StudioExecutionRecord(trace, running, record)
     }
 }

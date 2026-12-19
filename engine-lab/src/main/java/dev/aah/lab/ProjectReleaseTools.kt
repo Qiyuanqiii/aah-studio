@@ -472,6 +472,7 @@ internal class ProjectReleaseTools(
                 development.facts("verified" to null)
                 library.evidence(record.changeId, name, "界面验收", "失败 · $message")
             }
+            if (error is ProjectUiAssertionFailed) throw ProjectUiAssertionFailed(message, error)
             throw IllegalStateException(message, error)
         } finally {
             try { gui.returnToStudio() } finally { gui.stop() }

@@ -151,4 +151,4 @@ x86_64 AVD 先执行 `python engine-lab/tools/prepare_codex.py --abi x86_64`，�
 
 [Codex 与 OpenSSL 声明](engine-lab/src/main/assets/native-third-party) · [Shizuku API 许可](engine-lab/src/main/assets/shizuku-api-LICENSE.txt) · [Phosphor 图标许可](engine-lab/src/main/assets/licenses/phosphor-icons-MIT.txt) · [工程脚本依赖](engine-lab/src/main/assets/project-shell) · [JGit 依赖](engine-lab/src/main/assets/git-third-party) · [RE2/J 许可](engine-lab/src/main/assets/licenses/re2j-LICENSE.txt) · [Bouncy Castle 许可](engine-lab/src/main/assets/licenses/bouncycastle-LICENSE.txt)
 
-AAH 原创代码的开源许可证尚未指定。
+AAH Studio 的原创代码采用 [MIT 许可](LICENSE)。第三方代码、素材（包括字体和图标）及依赖继续适用各自的许可与声明，不受本仓库 MIT 许可覆盖。

@@ -1,8 +1,18 @@
 package dev.aah.lab
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+
+internal const val PROJECT_UI_ASSERTION_FAILED = "projectUiAssertionFailed"
+
+internal data class StudioTimelineOutcome(
+    val state: StudioTimelineState,
+    val detail: String? = null,
+    val junit: StudioJUnitCounts? = null,
+)
 
 /** Presentation labels are fixed by the host; a provider's tool name is not a UI label. */
 internal fun studioToolTimelineLabel(name: String): String = when (name) {
@@ -42,33 +52,89 @@ internal fun studioToolTimelineLabel(name: String): String = when (name) {
 internal fun studioToolTimelineOutcome(
     name: String,
     result: JsonObject?,
-): Pair<StudioTimelineState, String?> {
-    if (result == null) return StudioTimelineState.CANCELLED to null
+): StudioTimelineOutcome {
+    if (result == null) return StudioTimelineOutcome(StudioTimelineState.UNCONFIRMED)
     if (result["scopeChanged"] == JsonPrimitive(true))
-        return StudioTimelineState.CANCELLED to "任务要求已变更"
-    val success = result["success"] == JsonPrimitive(true)
-    if (name == "test_project") {
-        val item = (result["contentItems"] as? JsonArray)?.singleOrNull() as? JsonObject
-        val text = (item?.get("text") as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
-        return studioProjectTestTimelineOutcome(text, success)
+        return StudioTimelineOutcome(StudioTimelineState.CANCELLED, "任务要求已变更")
+    val success = (result["success"] as? JsonPrimitive)?.takeUnless(JsonPrimitive::isString)?.booleanOrNull
+        ?: return StudioTimelineOutcome(StudioTimelineState.UNCONFIRMED)
+    if (name == "test_project") return studioProjectTestTimelineOutcome(result.hostToolText(), success)
+    if (name == "verify_project_ui") {
+        val body = result.hostToolText()
+        val state = when {
+            success && hasProjectUiAssertion(body) -> StudioTimelineState.PASSED
+            success && isProjectUiObservation(body) -> StudioTimelineState.OBSERVED
+            !success && result[PROJECT_UI_ASSERTION_FAILED] == JsonPrimitive(true) -> StudioTimelineState.FAILED
+            else -> StudioTimelineState.UNCONFIRMED
+        }
+        return StudioTimelineOutcome(state)
     }
-    if (!success) return StudioTimelineState.FAILED to null
+    if (!success) return StudioTimelineOutcome(StudioTimelineState.FAILED)
     val detail = when (name) {
         "gradle_start_job" -> "已提交，等待构建器结果"
         "gradle_job_status", "gradle_list_jobs" -> "状态查询已完成"
         "gradle_cancel_job" -> "停止请求已返回"
         else -> null
     }
-    return StudioTimelineState.PASSED to detail
+    return StudioTimelineOutcome(StudioTimelineState.PASSED, detail)
 }
+
+private fun JsonObject.hostToolText(): String? {
+    val item = (get("contentItems") as? JsonArray)?.singleOrNull() as? JsonObject
+    return (item?.get("text") as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
+}
+
+private fun uiReceipt(text: String?): JsonObject? {
+    val payload = text?.takeIf { it.length <= 16 * 1024 } ?: return null
+    return try { Json.parseToJsonElement(payload) as? JsonObject }
+        catch (_: IllegalArgumentException) { null }
+}
+
+private val projectUiSnapshotId = Regex("[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+
+/** A host snapshot proves observation, not that any assertion passed. */
+private fun isProjectUiObservation(text: String?): Boolean {
+    val receipt = uiReceipt(text) ?: return false
+    val id = (receipt["snapshot"] as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content ?: return false
+    val nodes = receipt["nodes"] as? JsonArray ?: return false
+    return receipt.keys == setOf("snapshot", "nodes") && projectUiSnapshotId.matches(id) &&
+        nodes.size <= 129 && nodes.all { it is JsonObject }
+}
+
+private fun hasProjectUiAssertion(text: String?): Boolean {
+    val receipt = uiReceipt(text) ?: return false
+    if (receipt["status"] != JsonPrimitive("VERIFIED")) return false
+    val steps = receipt["steps"] as? JsonArray ?: return false
+    val initial = receipt.uiAssertionText("initial")
+    if (steps.size > 8 || (initial == null && ("initial" in receipt || steps.isEmpty()))) return false
+    var observed = initial
+    for (raw in steps) {
+        val step = raw as? JsonObject ?: return false
+        if (step["status"] != JsonPrimitive("VERIFIED") || step.uiAssertionText("clicked") == null) return false
+        observed = step.uiAssertionText("observed") ?: return false
+    }
+    return observed != null && receipt.uiAssertionText("observed") == observed
+}
+
+private fun JsonObject.uiAssertionText(field: String): String? =
+    (get(field) as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
+        ?.takeIf { it.isNotBlank() && it.length <= 160 && '\u0000' !in it }
 
 /** Also used when the host directly runs the built-in test tool after the user narrows scope. */
 internal fun studioProjectTestTimelineOutcome(
     text: String?,
-    toolSucceeded: Boolean = true,
-): Pair<StudioTimelineState, String> {
+    toolSucceeded: Boolean? = null,
+): StudioTimelineOutcome {
     val receipt = text?.takeIf { it.length <= 16 * 1024 }?.let(::projectTestReceipt)
-    if (toolSucceeded && receipt?.passed == true) return StudioTimelineState.PASSED to receipt.headline
-    val detail = receipt?.takeUnless { it.passed }?.headline ?: "未确认有实际执行且通过的 JUnit 测试"
-    return StudioTimelineState.FAILED to detail
+    if (toolSucceeded != false && receipt?.passed == true) {
+        return StudioTimelineOutcome(StudioTimelineState.PASSED, receipt.headline, StudioJUnitCounts(receipt.tests, 0))
+    }
+    if (toolSucceeded != true && receipt != null && receipt.status == "failed" && receipt.failures in 1..receipt.tests) {
+        return StudioTimelineOutcome(StudioTimelineState.FAILED, receipt.headline,
+            StudioJUnitCounts(receipt.tests, receipt.failures))
+    }
+    if (toolSucceeded != true && receipt != null && receipt.status == "no_tests" && receipt.tests == 0 && receipt.failures == 0) {
+        return StudioTimelineOutcome(StudioTimelineState.UNCONFIRMED, receipt.headline)
+    }
+    return StudioTimelineOutcome(StudioTimelineState.UNCONFIRMED, "未确认有实际执行且通过的 JUnit 测试")
 }

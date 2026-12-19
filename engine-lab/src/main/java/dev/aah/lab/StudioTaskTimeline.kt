@@ -5,13 +5,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal enum class StudioTimelineState { WAITING, RUNNING, PASSED, FAILED, CANCELLED }
+internal enum class StudioTimelineState { WAITING, RUNNING, PASSED, FAILED, CANCELLED, UNCONFIRMED, OBSERVED }
 
 internal data class StudioTimelineEntry(
     val id: Long,
     val label: String,
     val state: StudioTimelineState,
     val detail: String? = null,
+    val junit: StudioJUnitCounts? = null,
 )
 
 internal data class StudioLiveSnapshot(
@@ -25,13 +26,17 @@ internal data class StudioLiveSnapshot(
  * and use a new one after a retry. Receipts and authorization remain with their existing hosts.
  * Only pass user-visible assistant text and host-owned labels/details, never tool inputs/results.
  */
-internal class StudioTaskTimeline {
+internal class StudioTaskTimeline @JvmOverloads constructor(
+    private val persistRow: (StudioTimelineEntry) -> Unit = {},
+) {
     private val current = MutableStateFlow(StudioLiveSnapshot())
     val state: StateFlow<StudioLiveSnapshot> = current.asStateFlow()
 
     private var lastRequest = 0L
     private var textOpen = false
     private var lastRow = 0L
+    // Track actual in-flight work separately from the rolling live UI preview.
+    private val inFlight = mutableMapOf<Long, StudioTimelineEntry>()
     private var closed = false
 
     /** Called only when the main provider starts an actual request. */
@@ -78,7 +83,10 @@ internal class StudioTaskTimeline {
             val drop = existing.indexOfFirst { it.state.terminal }.takeIf { it >= 0 } ?: 0
             existing.filterIndexed { index, _ -> index != drop }
         } else existing
-        publishRows(retained + StudioTimelineEntry(id, label.oneLine(MAX_LABEL_CHARS), status))
+        val row = StudioTimelineEntry(id, label.oneLine(MAX_LABEL_CHARS), status)
+        inFlight[id] = row
+        persistRow(row)
+        publishRows(retained + row)
         return id
     }
 
@@ -88,12 +96,14 @@ internal class StudioTaskTimeline {
         if (row.state != StudioTimelineState.WAITING) null else row.copy(state = StudioTimelineState.RUNNING)
     }
 
+    @JvmOverloads
     @Synchronized
-    fun finish(id: Long, state: StudioTimelineState, detail: String? = null): Boolean {
+    fun finish(id: Long, state: StudioTimelineState, detail: String? = null, junit: StudioJUnitCounts? = null): Boolean {
         if (!state.terminal) return false
         return updateRow(id) { row -> row.copy(
             state = state,
             detail = detail?.oneLine(MAX_DETAIL_CHARS)?.takeUnless(String::isBlank),
+            junit = junit,
         ) }
     }
 
@@ -107,8 +117,9 @@ internal class StudioTaskTimeline {
         closed = true
         textOpen = false
         val rows = current.value.rows.map { row ->
-            if (row.state.terminal) row else row.copy(state = StudioTimelineState.CANCELLED)
+            if (row.state.terminal) row else row.copy(state = StudioTimelineState.UNCONFIRMED)
         }
+        inFlight.clear() // persisted starts already mean “unconfirmed” after cold launch
         current.value = StudioLiveSnapshot(rows = Collections.unmodifiableList(rows))
     }
 
@@ -118,11 +129,15 @@ internal class StudioTaskTimeline {
 
     private fun updateRow(id: Long, transform: (StudioTimelineEntry) -> StudioTimelineEntry?): Boolean {
         if (closed || id == NO_ROW) return false
+        val previous = inFlight[id] ?: return false
+        val next = transform(previous) ?: return false
+        if (next.state.terminal) {
+            inFlight.remove(id)
+            persistRow(next)
+        } else inFlight[id] = next
         val rows = current.value.rows
         val index = rows.indexOfFirst { it.id == id }
-        if (index < 0 || rows[index].state.terminal) return false
-        val next = transform(rows[index]) ?: return false
-        publishRows(rows.toMutableList().apply { this[index] = next })
+        if (index >= 0) publishRows(rows.toMutableList().apply { this[index] = next })
         return true
     }
 
@@ -141,7 +156,7 @@ internal class StudioTaskTimeline {
 
 private val StudioTimelineState.terminal: Boolean
     get() = this == StudioTimelineState.PASSED || this == StudioTimelineState.FAILED ||
-        this == StudioTimelineState.CANCELLED
+        this == StudioTimelineState.CANCELLED || this == StudioTimelineState.UNCONFIRMED || this == StudioTimelineState.OBSERVED
 
 private fun String.boundedText(limit: Int): String {
     val end = minOf(length, limit)
