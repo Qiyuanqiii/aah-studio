@@ -39,6 +39,16 @@ class ProjectSessionGrantsTest {
     }
 
     @Test
+    fun sharedAndIndependentlyAcquiredPermissionBitsSurviveAnUnlink() {
+        val registry = StudioProjectRegistry(ownedPermissions = mapOf(parent to 3, independent to 2))
+        // A direct picker had already acquired read access to 'independent'. Its bit is not ours to release.
+        assertEquals(mapOf(independent to 2), registry.unusedPermissions(setOf(parent, other)))
+        assertEquals(mapOf(parent to 3), registry.unusedPermissions(setOf(independent)))
+        assertTrue(registry.unusedPermissions(setOf(parent, independent)).isEmpty())
+        assertFalse(registry.unusedPermissions(emptySet()).containsKey(other))
+    }
+
+    @Test
     fun activationReleasesAnIndependentPreviousProject() {
         val previous = ProjectGrants(project = independent, workspace = parent)
         assertEquals(setOf(independent), previous.unusedAfter(previous.copy(project = parent)))

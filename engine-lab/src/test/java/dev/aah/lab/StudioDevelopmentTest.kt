@@ -251,6 +251,44 @@ class StudioDevelopmentTest {
         }
     }
 
+    @Test fun commitLedgerUsesTheApprovedSelectionAndOnlySettlesTheAdmittedCall(): Unit = runBlocking {
+        val task = execution(run)
+        val ledger = StudioToolLedger(task, StudioDevelopment(task), {}, { it }) { null }
+        val args = buildJsonObject {
+            put("message", "Fix")
+            put("author_name", "Tester")
+            put("author_email", "tester@example.invalid")
+        }
+        val file = GitCommitFile("path.txt", GitCommitChange.MODIFY, GitCommitChange.MODIFY, "new", false, true, false)
+        val snapshot = GitCommitSnapshot("repo", "refs/heads/main", "a".repeat(40), "index",
+            GitCommitRequest.from(args).digest, listOf(file))
+        fun approve(source: GitCommitSource): GitCommitApproval {
+            val plan = GitCommitPlan(snapshot)
+            return plan.select(plan.choice(mapOf(file.path to source)))
+        }
+        val first = approve(GitCommitSource.STAGED)
+        val rejected = buildJsonObject { put("success", false) }
+        val ok = buildJsonObject { put("success", true) }
+        ledger.before("git_commit", args, "absent", null, commit = first)
+        ledger.after("git_commit", JsonObject(args), rejected)
+        assertEquals(setOf(first.operationId), task.record.run!!.pending.keys)
+        ledger.after("git_commit", args, rejected)
+        assertTrue(task.record.run!!.pending.isEmpty())
+        assertTrue(task.record.run!!.executed.isEmpty())
+        ledger.before("git_commit", args, "absent", null, commit = approve(GitCommitSource.STAGED))
+        ledger.after("git_commit", args, ok)
+        val duplicate = runCatching {
+            ledger.before("git_commit", args, "absent", null, commit = approve(GitCommitSource.STAGED))
+        }.exceptionOrNull()
+        assertEquals(RunPhase.REVIEW, (duplicate as TaskHold).phase)
+        val working = approve(GitCommitSource.WORKTREE)
+        ledger.before("git_commit", args, "absent", null, commit = working)
+        ledger.after("git_commit", args, ok)
+        val saved = requireNotNull(store.load()?.run)
+        assertEquals(setOf(first.operationId, working.operationId), saved.executed.keys)
+        assertFalse("tester@example.invalid" in saved.json().toString())
+    }
+
     @Test fun orderedUiActionsAreBoundToVersionAndCannotMixModes() {
         val step = buildJsonObject { put("tap_label", "Continue"); put("expected_text", "Finished") }
         fun sequence(n: Int) = buildJsonObject { put("steps", JsonArray(List(n) { step })) }

@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -18,10 +20,58 @@ import androidx.compose.ui.unit.dp
 internal const val STUDIO_PROJECT_ROSTER = "任务工程"
 internal const val STUDIO_ADD_SECONDARY = "添加次工程"
 
-internal fun studioTaskProjectLabel(name: String, id: String?): String =
-    if (id.isNullOrBlank()) name else "$name · ${id.takeLast(8)}"
+internal enum class StudioPrimaryOnlyReason { ATTACHMENTS, ACCEPTANCE }
 
-internal fun StudioProjectRoot.studioTaskLabel() = studioTaskProjectLabel(name, id)
+@Composable
+internal fun StudioPrimaryOnlyDialog(
+    project: String, reason: StudioPrimaryOnlyReason, enabled: Boolean, onClose: () -> Unit, onConfirm: () -> Unit,
+) {
+    val attachments = reason == StudioPrimaryOnlyReason.ATTACHMENTS
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("本轮只用主工程？") },
+        text = {
+            Text((if (attachments) "多工程任务暂不支持附件。" else "在对话中验收需要单工程任务。") +
+                "本轮仅使用「$project」，后续任务仍使用原工程清单。", Modifier.verticalScroll(rememberScrollState()))
+        },
+        confirmButton = {
+            StudioButton(enabled = enabled, onClick = onConfirm) {
+                Text(if (attachments) "仅用主工程发送" else "仅用主工程验收")
+            }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text(if (attachments) "返回编辑" else "取消") } },
+    )
+}
+
+@Composable
+internal fun StudioGrantRemovalDialog(removal: ProjectGrantRemoval, onClose: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(if (removal.workspace) "移除工作区授权？" else "移除工程授权？") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val action = if (removal.workspace) {
+                    "将移除工作区「${removal.name}」的授权" +
+                        removal.clearedProject?.let { "，并关闭工程「$it」" }.orEmpty()
+                } else "将关闭工程「${removal.name}」并移除其授权"
+                Text("$action。源码和作品归档会保留。")
+                val links = removal.links.affected.filter { it.secondary.isNotEmpty() }
+                if (links.isNotEmpty()) {
+                    Text("同步解除以下关联（主工程 → 次工程）", style = MaterialTheme.typography.titleSmall)
+                    for (group in links) {
+                        Text(group.primary.studioTaskLabel() + " → " + group.secondary.joinToString("、") { it.studioTaskLabel() })
+                    }
+                }
+                if (removal.retained.isNotEmpty()) {
+                    Text("保留的权限", style = MaterialTheme.typography.titleSmall)
+                    removal.retained.forEach { Text(it) }
+                }
+            }
+        },
+        confirmButton = { StudioButton(destructive = true, onClick = onConfirm) { Text("移除授权") } },
+        dismissButton = { TextButton(onClick = onClose) { Text("取消") } },
+    )
+}
 
 // The chooser manages the current group. Frozen task details reuse this view without any
 // chooser callbacks, and don't read the currently browsed project.
@@ -31,7 +81,7 @@ internal fun StudioProjectRosterDialog(
     secondary: List<StudioProjectRoot>,
     onClose: () -> Unit,
     onAdd: (() -> Unit)? = null,
-    onRemove: ((String, Uri?) -> Unit)? = null,
+    onRemove: ((StudioProjectRoot, Uri?) -> Unit)? = null,
     primaryOwner: Uri? = null,
     onChoosePrimary: (() -> Unit)? = null,
     editable: Boolean = true,
@@ -41,7 +91,7 @@ internal fun StudioProjectRosterDialog(
     feedback: String = "",
     feedbackIsError: Boolean = false,
 ) {
-    var removingRequest by remember { mutableStateOf<Pair<String, Uri?>?>(null) }
+    var removingRequest by remember(primaryOwner) { mutableStateOf<Pair<StudioProjectRoot, Uri?>?>(null) }
     ToolDialogFrame(if (frozen) "本次任务工程" else STUDIO_PROJECT_ROSTER, StudioSymbol.Folder, onClose) {
         LazyColumn(
             Modifier.fillMaxSize().testTag(if (frozen) "studio-frozen-projects" else "studio-project-roster"),
@@ -51,7 +101,7 @@ internal fun StudioProjectRosterDialog(
             item {
                 Text(
                     if (frozen) "这是提交时锁定的工程。切换页面或更换主工程不会更改本次任务的执行目标。"
-                    else "次工程由你逐个选择，可读写。每个执行步骤都显示目标工程；写入等操作遵循当前审批模式。此处的变更只用于之后提交的任务。",
+                    else "次工程可读写，操作遵循当前审批模式。新增工程只用于之后提交的任务，移除授权后旧任务也无法再访问该工程。",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -79,7 +129,7 @@ internal fun StudioProjectRosterDialog(
                         supporting = if (frozen) "提交时已授权 · 依本任务审批模式" else "可写 · 按当前审批模式")
                     if (onRemove != null) StudioToolAction(
                         StudioSymbol.Unlink, "移除次工程 ${root.studioTaskLabel()}", editable,
-                    ) { removingRequest = root.id to primaryOwner }
+                    ) { removingRequest = root to primaryOwner }
                 }
             }
             if (onAdd != null) item {
@@ -90,16 +140,19 @@ internal fun StudioProjectRosterDialog(
         }
     }
     val request = removingRequest
-    val removing = secondary.firstOrNull { it.id == request?.first }
+    val removing = request?.first?.let { expected -> secondary.firstOrNull { it.sameGrant(expected) } }
     if (request != null && removing != null && onRemove != null) {
         AlertDialog(
             onDismissRequest = { removingRequest = null },
             title = { Text("移除次工程？") },
-            text = { Text("「${removing.studioTaskLabel()}」将从这个主工程的授权清单中移除。不会删除文件。") },
+            text = {
+                Text("仅解除「$primaryName」与「${removing.studioTaskLabel()}」的关联。其他工程组和独立目录授权不变，不会删除文件。",
+                    Modifier.verticalScroll(rememberScrollState()))
+            },
             confirmButton = {
                 StudioButton(enabled = editable, destructive = true, onClick = {
                     removingRequest = null
-                    onRemove(removing.id, request.second)
+                    onRemove(removing, request.second)
                 }) { Text("确认移除") }
             },
             dismissButton = { TextButton(onClick = { removingRequest = null }) { Text("取消") } },
@@ -113,30 +166,48 @@ private fun StudioRosterSection(label: String) {
         style = MaterialTheme.typography.titleSmall)
 }
 
+internal data class StudioProjectSummaryRow(val title: String, val detail: String, val failed: Boolean)
+
+internal fun StudioTaskRecord.projectSummaryRows(): List<StudioProjectSummaryRow> {
+    val roster = projects ?: return emptyList()
+    // Requeueing preserves the last attempt number until the service claims the task.
+    val current = run?.takeIf { phase != RunPhase.QUEUED && it.attempt > 0 }
+    val touched = run?.touchedProjectIds.orEmpty()
+    return (listOf(roster.primary) + roster.secondary).mapIndexed { index, root ->
+        val role = if (index == 0) "主工程" else "次工程"
+        val receipt = current?.currentCrossProjectTests(root.id)?.let(::projectTestReceipt)
+        val detail = receipt?.headline ?: if (root.id in touched) "已操作 · 测试结果未确认" else "未参与"
+        StudioProjectSummaryRow("$role · ${root.studioTaskLabel()}", detail,
+            failed = receipt?.status == "failed" && receipt.failures > 0)
+    }
+}
+
 @Composable
 internal fun StudioTaskProjectSummary(record: StudioTaskRecord?) {
     val task = record ?: return
     val projects = task.projects ?: return
     val active = LocalStudioActive.current
-    val involvedIds = task.run?.touchedProjectIds.orEmpty()
-    val involved = (listOf(projects.primary) + projects.secondary)
-        .filter { it.id in involvedIds }.joinToString("、") { it.studioTaskLabel() }
+    val rows = remember(projects, task.run?.attempt, task.phase, task.run?.evidence, task.run?.touchedProjectIds) {
+        task.projectSummaryRows()
+    }
     var showing by remember(task.changeId, active) { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().testTag("studio-task-project-summary"),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        StudioMark(StudioSymbol.Folder, Modifier.size(17.dp), MaterialTheme.colorScheme.primary)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text("主工程 · ${projects.primary.studioTaskLabel()}", style = MaterialTheme.typography.labelLarge,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (projects.secondary.isNotEmpty()) Text(
-                "次工程 · " + projects.secondary.joinToString("、") { it.studioTaskLabel() },
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2, overflow = TextOverflow.Ellipsis,
-            )
-            if (involved.isNotEmpty()) Text("步骤涉及 · $involved", style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (row in rows) {
+                FlowRow(
+                    Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(row.title, style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                    Text(row.detail, style = MaterialTheme.typography.bodyMedium,
+                        color = if (row.failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
         StudioIconButton(StudioSymbol.Eye, "查看本次任务的工程", enabled = active, onClick = { showing = true })
     }

@@ -16,6 +16,33 @@ import org.junit.Test
 class StudioApprovalDialogTest {
     private fun step(build: JsonObjectBuilder.() -> Unit): JsonObject = buildJsonObject(build)
 
+    @Test fun gitReviewOnlyPreselectsEligibleStagedVersionsAndRedactsWithoutTruncatingPaths() {
+        val args = buildJsonObject {
+            put("message", "Review sk-private")
+            put("author_name", "Test")
+            put("author_email", "test@example.com")
+        }
+        val longPath = "dir/".repeat(50) + "last.kt"
+        val plan = GitCommitPlan(GitCommitSnapshot("repo", "refs/heads/main", null, "metadata",
+            GitCommitRequest.from(args).digest, listOf(
+                GitCommitFile("source.kt", GitCommitChange.ADD, GitCommitChange.ADD, "hash", false, true, false),
+                GitCommitFile(longPath, null, GitCommitChange.ADD, "hash", true, true, false),
+                GitCommitFile(".env", GitCommitChange.DELETE, null, null, false, false, true),
+                GitCommitFile("sk-private/\u202efile.kt", null, GitCommitChange.ADD, "hash", true, true, false),
+            )))
+        val prompt = plan.approval("Example", args) { redactTaskText(it) }
+        val review = requireNotNull(prompt.gitCommit)
+        assertEquals(mapOf("source.kt" to GitCommitSource.STAGED), review.staged)
+        assertEquals(3, review.available)
+        assertEquals(longPath, review.paths[1])
+        assertEquals("[credential]/\\u202efile.kt", review.paths.last())
+        assertTrue(prompt.details.any { it.contains("main") })
+        assertTrue(prompt.details.any { it.contains("首次提交") })
+        assertFalse(prompt.details.any { it.contains("sk-private") })
+        val altered = JsonObject(args + ("message" to kotlinx.serialization.json.JsonPrimitive("Another")))
+        assertThrows(ToolApprovalDenied::class.java) { plan.approval("Example", altered) { it } }
+    }
+
     @Test fun namesTheActionKindAndDirectionOfEveryStep() {
         assertEquals("点击 Count: 0 → Count: 1", uiStepApprovalText(step {
             put("tap_label", "Count: 0"); put("expected_text", "Count: 1")

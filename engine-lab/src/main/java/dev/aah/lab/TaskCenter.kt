@@ -2,6 +2,7 @@ package dev.aah.lab
 
 import android.app.NotificationManager
 import android.content.Context
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
@@ -224,8 +225,10 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
     var clipped by remember(item.task) { mutableStateOf(false) }
     val app = LocalContext.current
     val missingAttachments = item.status == StudioTaskStatus.RUNNING && item.phase.group == 1 && queue.needsAttachments(item)
+    val needsReview = item.requiresManualReview && active?.record?.changeId != id && item.phase.group != 0
     val note = item.displayTaskNote(run?.reason.orEmpty())
     val reason = when {
+        needsReview && !item.phase.ended -> "操作缺少完成回执。请先核对结果，再取消原任务并提交剩余工作。"
         missingAttachments -> "此任务未保留附件。请回到对话，重新选择附件并提交新任务。"
         item.phase == RunPhase.DONE && note in listOf("已构建 APK", "编译测试已结束", "任务完成") -> ""
         else -> note
@@ -265,7 +268,7 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
                     readPage = reader, knownSavedWork = saved)
         }
         if (reason.isNotBlank() && !item.phase.ended) Text(reason)
-        val resume = !missingAttachments && item.phase.group == 1 &&
+        val resume = !missingAttachments && !needsReview && item.phase.group == 1 &&
             item.status == StudioTaskStatus.RUNNING && active?.record?.changeId != id
         if (resume && run?.kind == RunKind.MODEL && run.approval != ApprovalMode.REQUEST) {
             Row(Modifier.studioToggleRow(strict, enabled = true, role = Role.Checkbox) { strict = it }
@@ -280,6 +283,7 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
         if (resume && extra) Text("继续将增加 24 次请求、12 分钟和 1 次修复。", style = MaterialTheme.typography.bodyMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (run != null) {
+                if (needsReview) StudioButton(onClick = { viewer = "核对更改" }) { Text("核对更改") }
                 if (item.phase == RunPhase.ACTIVE || item.phase == RunPhase.QUEUED)
                     StudioButton(onClick = { queue.pause(id) }) { Text("暂停") }
                 if (resume) StudioButton(onClick = { queue.resume(id, strict, extra) }) {
@@ -349,7 +353,9 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
         ToolDialogFrame(viewer, if (log) StudioSymbol.Terminal else StudioSymbol.Files, { viewer = "" }) {
             SelectionContainer(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 14.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (log && run != null) {
+                    if (viewer == "核对更改") {
+                        PendingChangeReview(queue, item)
+                    } else if (log && run != null) {
                         run.fact("preflight")?.let { Text(it, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
                         run.executed.values.distinct().forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
                         if (run.log.isNotBlank()) Text(item.displayTaskLog(), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
@@ -367,6 +373,51 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PendingChangeReview(queue: StudioQueue, item: StudioTaskRecord) {
+    val pending = item.run?.pending?.values.orEmpty()
+    val projects = item.projects
+    if (projects == null) {
+        if ("git_commit" in pending) Text("请在原工程核对最近一次 Git 提交和暂存区，确认哪些改动已提交。")
+        if ("git_push" in pending) Text("请在远端核对当前分支的最新提交，确认推送是否生效。")
+        return
+    }
+    val journal = remember(queue) { ProjectChangeJournal(queue.app.filesDir.resolve("project-changes")) }
+    val roots = listOf(projects.primary) + projects.secondary
+    val affected = roots.filter { root -> pending.any { it.startsWith(root.id) } }
+    for (root in affected.ifEmpty { roots }) key(root.id) {
+        val role = if (root.id == projects.primary.id) "主工程" else "次工程"
+        Text("$role · ${root.studioTaskLabel()}", style = MaterialTheme.typography.titleMedium)
+        pending.filter { it.startsWith(root.id) }.forEach {
+            val name = it.substringAfter(" · ")
+            Text("待核对 · " + if (name in crossProjectMutations) studioToolTimelineLabel(name) else name)
+        }
+        val report by produceState<String?>(null, item.changeId, root) {
+            value = try {
+                withContext(Dispatchers.IO) {
+                    queue.project.validateTaskProject(projects, root.id)
+                    val tree = AndroidProjectTree(queue.app, Uri.parse(root.uri))
+                    journal.review(tree.journalKey, item.changeId).joinToString("\n") { change ->
+                        val status = when {
+                            change.directory -> "目录，请手动核对"
+                            else -> try {
+                                when (tree.readFile(change.path)) {
+                                    change.after -> "与预期内容一致"
+                                    change.before -> "与原内容一致"
+                                    else -> "内容已变化"
+                                }
+                            } catch (e: ProjectAccessException) { "文件不可读，请手动核对" }
+                        }
+                        "${change.path} · $status"
+                    }.ifEmpty { "没有文件记录，请核对工程或构建作业的实际结果。" }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { "无法读取原工程，请检查目录授权并手动核对。" }
+        }
+        Text(report ?: "正在核对…", style = MaterialTheme.typography.bodyMedium)
     }
 }
 

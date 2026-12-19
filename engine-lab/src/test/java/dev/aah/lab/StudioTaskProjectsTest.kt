@@ -59,6 +59,71 @@ class StudioTaskProjectsTest {
     }
 
     @Test
+    fun forgettingAProjectRevokesBothIncomingLinksAndItsOwnGroupButKeepsUnrelatedRoots() {
+        val a = root("a/app")
+        val b = root("b/app")
+        val secondGrant = root("b/app")
+        val c = root("c/app")
+        val d = root("d/app")
+        val ab = StudioTaskProjects(a, listOf(b, d))
+        val cb = StudioTaskProjects(c, listOf(secondGrant))
+        val bd = StudioTaskProjects(b, listOf(d))
+        val change = StudioProjectRegistry(listOf(ab, cb, bd)).withoutProject(b.id)
+        assertEquals(listOf(ab.copy(secondary = listOf(b)), cb, bd), change.affected)
+        val retained = StudioProjectRegistry.fromJson(change.remaining.toJson())
+        assertNull(retained.group(b.uri))
+        assertEquals(listOf(d), retained.group(a.uri)!!.secondary)
+        assertTrue(retained.group(c.uri)!!.secondary.isEmpty())
+        assertEquals(d, retained.expected(ab, d.id))
+        assertEquals(c, retained.expected(cb, c.id))
+        assertThrows(ProjectAccessException::class.java) { retained.expected(ab, b.id) }
+        assertThrows(ProjectAccessException::class.java) { retained.expected(cb, b.id) }
+        assertThrows(ProjectAccessException::class.java) { retained.expected(bd, d.id) }
+
+        // A new picker grant can have the same timestamp, but never the old registration epoch.
+        val renewed = root("b/app")
+        val fresh = ab.copy(secondary = listOf(renewed, d))
+        val reauthorized = retained.updated(fresh)
+        assertSame(renewed, reauthorized.expected(fresh, b.id))
+        assertThrows(ProjectAccessException::class.java) { reauthorized.expected(ab, b.id) }
+        assertThrows(ProjectAccessException::class.java) { reauthorized.expected(cb, b.id) }
+    }
+
+    @Test
+    fun unlinkingOneSecondaryKeepsTheSameDirectoryUsableByAnotherGroupAndAsPrimary() {
+        val b = root("b")
+        val ab = StudioTaskProjects(root("a"), listOf(b))
+        val cb = StudioTaskProjects(root("c"), listOf(root("b")))
+        val bd = StudioTaskProjects(b, listOf(root("d")))
+        val retained = StudioProjectRegistry(listOf(ab, cb, bd), mapOf(b.uri to 3))
+            .withoutSecondary(ab.primary.uri, b.id)
+        assertThrows(ProjectAccessException::class.java) { retained.expected(ab, b.id) }
+        assertEquals(cb.secondary.single(), retained.expected(cb, b.id))
+        assertSame(b, retained.expected(bd, b.id))
+        assertSame(retained, retained.withoutSecondary(ab.primary.uri, b.id))
+        assertTrue(retained.unusedPermissions(setOf(b.uri)).isEmpty())
+    }
+
+    @Test
+    fun workspaceRevocationOnlyInvalidatesRegistrationsBoundToThatTree() {
+        val workspace = root("work").uri
+        val direct = root("work/b")
+        val child = direct.copy(uri = "$workspace/document/primary%3Awork%2Fb")
+        val sibling = root("work/s").copy(uri = "$workspace/document/primary%3Awork%2Fs")
+        val linked = StudioTaskProjects(root("a"), listOf(direct))
+        val throughParent = StudioTaskProjects(child, listOf(root("c")))
+        val otherChild = StudioTaskProjects(sibling, listOf(root("d")))
+        val original = StudioProjectRegistry(listOf(linked, throughParent, otherChild))
+        val removal = original.withoutWorkspace(workspace) { it.substringBefore("/document/") }
+        assertEquals(listOf(throughParent, otherChild), removal.affected)
+        assertSame(direct, removal.remaining.expected(linked, direct.id))
+        assertThrows(ProjectAccessException::class.java) { removal.remaining.expected(throughParent, child.id) }
+        val onlyChild = original.withoutProject(child.id)
+        assertEquals(listOf(linked, throughParent), onlyChild.affected)
+        assertSame(sibling, onlyChild.remaining.expected(otherChild, sibling.id))
+    }
+
+    @Test
     fun replacingThePrimaryEpochInvalidatesEveryFrozenRouteEvenWithSameSecondary() {
         val a = root("team-a/app")
         val b = root("team-a/site")

@@ -795,20 +795,31 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
 
     fun gitLog(limit: Int, offset: Int): ProjectGitLogPage = readGit { git, root -> git.log(root, limit, offset) }
 
-    fun gitCommit(message: String, authorName: String, authorEmail: String): ProjectGitCommitResult =
+    fun gitCommitPlan(request: GitCommitRequest): GitCommitPlan =
+        withGitWrite { git, root -> git.plan(root, request) }
+
+    fun gitCommit(request: GitCommitRequest, approved: GitCommitApproval): ProjectGitCommitResult =
+        withGitWrite { git, root -> git.commit(root, request, approved) }
+
+    private fun <T> withGitWrite(action: (ProjectGitWrite, GitStatusEntry) -> T): T =
         access(write = true, refreshModules = false) {
             fun Entry.gitEntry() = GitStatusEntry(id, name, directory, size)
+            val directory = requireGitDirectory()
             val git = ProjectGitWrite(
                 cacheDirectory = appContext.cacheDir,
+                repositoryKey = journalKey,
                 list = { directory -> children(directory.id).map { it.gitEntry() } },
                 open = { file ->
                     resolver.openInputStream(documentUri(file.id))
                         ?: throw ProjectAccessException("无法读取 Git 工作区文件 ${file.name}")
                 },
-                write = { path, bytes -> writeGitMetadata(requireGitDirectory(), path, bytes) },
+                write = { path, bytes ->
+                    if (requireGitDirectory().id != directory.id) throw ProjectAccessException("Git 仓库已变更")
+                    writeGitMetadata(directory, path, bytes)
+                },
                 checkCancelled = ::checkInterrupted,
             )
-            git.commit(requireRootDirectory().gitEntry(), message, authorName, authorEmail)
+            action(git, requireRootDirectory().gitEntry())
         }
 
     private fun requireGitDirectory(): Entry = child(rootId, ".git")?.takeIf { it.directory }

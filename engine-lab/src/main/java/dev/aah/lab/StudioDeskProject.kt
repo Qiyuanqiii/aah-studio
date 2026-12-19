@@ -25,7 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 
 @Composable
-internal fun DeskFiles(project: ProjectSession, enabled: Boolean, select: () -> Unit,
+internal fun DeskFiles(project: ProjectSession, enabled: Boolean, reserved: Boolean, select: () -> Unit,
                       open: (String?) -> Unit, forget: () -> Unit,
                       createProject: () -> Unit, onReview: () -> Unit, importSkill: () -> Unit, refreshKey: Int = 0,
                       onTaskProjects: (() -> Unit)? = null) {
@@ -35,7 +35,7 @@ internal fun DeskFiles(project: ProjectSession, enabled: Boolean, select: () -> 
         return
     }
     key(uri) {
-        DeskProjectDirectory(uri, enabled, select, open, forget, createProject, onReview, importSkill, refreshKey,
+        DeskProjectDirectory(uri, enabled, reserved, select, open, forget, createProject, onReview, importSkill, refreshKey,
             onTaskProjects)
     }
 }
@@ -44,6 +44,7 @@ internal fun DeskFiles(project: ProjectSession, enabled: Boolean, select: () -> 
 private fun DeskProjectDirectory(
     uri: Uri,
     enabled: Boolean,
+    reserved: Boolean,
     select: () -> Unit,
     open: (String?) -> Unit,
     forget: () -> Unit,
@@ -156,7 +157,8 @@ private fun DeskProjectDirectory(
                 if (directory.isEmpty()) item {
                     if (onTaskProjects != null) ToolRow(STUDIO_PROJECT_ROSTER, StudioSymbol.Layers, onTaskProjects,
                         "管理主工程和可写的次工程", enabled)
-                    ToolRow("导入技能", StudioSymbol.Download, importSkill, "SKILL.md 或 ZIP 压缩包", enabled)
+                    ToolRow("导入技能", StudioSymbol.Download, importSkill,
+                        if (reserved) "任务占用工程，暂时只读" else "SKILL.md 或 ZIP 压缩包", enabled && !reserved)
                 }
                 if (!loading && error.isBlank() && files.files.isEmpty() && files.after == null) {
                     item {

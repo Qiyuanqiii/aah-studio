@@ -162,6 +162,92 @@ class StudioAgentInteractionTest {
         assertNull(other.delivery)
     }
 
+    private fun multiProjectTask(): StudioTaskExecution {
+        val a = StudioProjectRoot.newGrant("a", "Same", requireNotNull(scope.target), 1L)
+        val b = StudioProjectRoot.newGrant("b", "Same", "content://test/tree/second", 1L)
+        return StudioTaskExecution(store(), StudioTaskRecord(scope, "Fix both",
+            run = StudioRun(RunKind.MODEL, "Same", ApprovalMode.AUTO), projects = StudioTaskProjects(a, listOf(b)))).apply {
+            start()
+            assertTrue(claim())
+        }
+    }
+
+    private fun reopen(task: StudioTaskExecution): StudioTaskExecution {
+        task.checkpoint { it.copy(phase = RunPhase.QUEUED) }
+        return StudioTaskExecution(store(), requireNotNull(store().load())).apply { assertTrue(claim()) }
+    }
+
+    @Test fun restoresTimedOutMultiProjectQuestionWithFreshIdBeforeContinuing(): Unit = runBlocking {
+        val task = multiProjectTask()
+        val expiring = StudioAgentInteractionController(promptTimeoutMillis = 0)
+        val ask = expiring.tools(task).single { it.name == STUDIO_ASK_USER_QUESTION }
+        val timeout = runCatching { ask.execute(args("""{"question":"Which project?","choices":[]}""")) }.exceptionOrNull()
+        assertEquals(RunPhase.WAITING, (timeout as TaskHold).phase)
+        val old = requireNotNull(task.record.agentProgress.question)
+        assertNull(expiring.pending.value)
+        val resumed = reopen(task)
+        val next = async(start = CoroutineStart.UNDISPATCHED) { controller.restore(resumed) }
+        try {
+            val fresh = controller.pending.value as StudioAgentQuestion
+            assertNotEquals(old.id, fresh.id)
+            assertFalse(next.isCompleted)
+            assertFalse(controller.answerQuestion(old.id, null, "stale"))
+            assertTrue(controller.answerQuestion(fresh.id, null, "secondary"))
+            next.await()
+            assertEquals("secondary", store().load()?.agentProgress?.question?.answer?.text)
+            assertEquals(RunPhase.ACTIVE, resumed.record.phase)
+            assertEquals(0, resumed.record.run?.requests)
+        } finally { next.cancelAndJoin() }
+    }
+
+    @Test fun detachedMultiProjectPlanMustBeReviewedAgainAndRejectionSurvivesRestart(): Unit = runBlocking {
+        val task = multiProjectTask()
+        val call = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { tool(task, STUDIO_REQUEST_PLAN_REVIEW).execute(args("""{"summary":"Both","steps":["Edit"]}""")) }
+        }
+        val old = controller.pending.value as StudioAgentPlan
+        controller.detach()
+        assertEquals(RunPhase.WAITING, (call.await().exceptionOrNull() as TaskHold).phase)
+        val resumed = reopen(task)
+        val review = async(start = CoroutineStart.UNDISPATCHED) { runCatching { controller.restore(resumed) } }
+        try {
+            val plan = controller.pending.value as StudioAgentPlan
+            assertNotEquals(old.id, plan.id)
+            assertFalse(controller.reviewPlan(old.id, approved = true))
+            assertTrue(controller.reviewPlan(plan.id, approved = false))
+            assertTrue(review.await().exceptionOrNull() is ToolApprovalDenied)
+            assertEquals(StudioAgentPlanReview.REJECTED, store().load()?.agentProgress?.plan?.review)
+            val afterCrash = reopen(resumed)
+            assertTrue(runCatching { controller.restore(afterCrash) }.exceptionOrNull() is ToolApprovalDenied)
+            assertThrows(ToolApprovalDenied::class.java) { afterCrash.beforeTool("write_file") }
+            assertEquals(0, afterCrash.record.run?.requests)
+        } finally { review.cancelAndJoin() }
+    }
+
+    @Test fun narrowingDuringRestoredPlanDropsBothStalePrompts(): Unit = runBlocking {
+        val task = multiProjectTask()
+        val id = task.record.changeId
+        task.updateAgentProgress { it.copy(
+            plan = StudioAgentPlan("old-plan", id, "Edit", listOf("Write")),
+            question = StudioAgentQuestion("old-question", id, "Which file?", emptyList())) }
+        val resumed = reopen(task)
+        val review = async(start = CoroutineStart.UNDISPATCHED) { controller.restore(resumed) }
+        try {
+            val old = requireNotNull(controller.pending.value).id
+            assertEquals(StudioTestScopeResult.APPLIED, resumed.requestTestsOnly(id, resumed.record.run!!.attempt))
+            controller.invalidateForTestScope(id)
+            review.await()
+            assertFalse(controller.reviewPlan(old, approved = true))
+            val again = reopen(resumed)
+            controller.restore(again)
+            assertNull(controller.pending.value)
+            assertNull(again.record.agentProgress.plan)
+            assertNull(again.record.agentProgress.question)
+            assertThrows(StudioTaskScopeChanged::class.java) { again.enforceLiveToolScope("write_file", args("{}")) }
+            again.enforceLiveToolScope("test_project", args("{}"))
+        } finally { review.cancelAndJoin() }
+    }
+
     private fun args(value: String): JsonObject = Json.parseToJsonElement(value).jsonObject
 
     private fun tool(execution: StudioTaskExecution, name: String) = controller.tools(execution).single { it.name == name }

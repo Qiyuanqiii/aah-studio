@@ -31,6 +31,19 @@ internal data class ProjectGrants(val project: String?, val workspace: String?) 
         setOfNotNull(project, workspace) - setOfNotNull(next.project, next.workspace)
 }
 
+internal data class ProjectGrantRemoval(
+    val workspace: Boolean,
+    val target: Uri,
+    val name: String,
+    val selection: Long,
+    val links: StudioProjectUnlink,
+    val clearedProject: String?,
+    val retained: List<String>,
+)
+
+/** A shared tree survives until its final user leaves. Only release bits acquired for links. */
+internal fun StudioProjectRegistry.unusedPermissions(used: Set<String>) = ownedPermissions.filterKeys { it !in used }
+
 private fun Uri.treeGrant(): String? {
     val provider = authority ?: return null
     if (scheme != ContentResolver.SCHEME_CONTENT || !DocumentsContract.isTreeUri(this)) return null
@@ -141,7 +154,7 @@ internal class ProjectSession(
                     }
                     val primaryRecord = prior?.primary?.takeIf { it.matchesPersistedTime(primaryTime) }
                         ?: StudioProjectRoot.newGrant(primary.key, name, primaryUri.toString(), primaryTime)
-                    val secondary = existing?.takeIf { it.matchesPersistedTime(selectedTime) }
+                    val secondary = existing?.takeIf { acquired == 0 && it.matchesPersistedTime(selectedTime) }
                         ?: StudioProjectRoot.newGrant(selected.key, label, value.toString(), selectedTime)
                     val roots = if (existing == null) previous + secondary
                         else previous.map { if (it.id == existing.id) secondary else it }
@@ -164,11 +177,10 @@ internal class ProjectSession(
         if (expectedPrimary == null || expectedPrimary != uri) {
             throw ProjectAccessException("主工程已切换，请重新选择要移除的副工程")
         }
-        val group = crossRegistry.group(expectedPrimary.toString()) ?: return
-        if (group.secondary.none { it.id == id }) return
+        val next = crossRegistry.withoutSecondary(expectedPrimary.toString(), id)
+        if (next === crossRegistry) return
         selection++
-        val next = group.copy(secondary = Collections.unmodifiableList(group.secondary.filterNot { it.id == id }))
-        saveCrossRegistry(crossRegistry.updated(next))
+        saveCrossRegistry(next)
     }
 
     /** No provider traversal in the UI submission path; the worker repeats and deepens these checks. */
@@ -276,7 +288,7 @@ internal class ProjectSession(
 
     private fun saveCrossRegistry(next: StudioProjectRegistry, active: Directories = directories) {
         val used = next.registeredGrants() + setOfNotNull(active.grants().project, active.grants().workspace)
-        val unused = next.ownedPermissions.filterKeys { it !in used }
+        val unused = next.unusedPermissions(used)
         val retained = next.copy(ownedPermissions = next.ownedPermissions - unused.keys)
         if (retained != crossRegistry) {
             if (!prefs.edit().putString(CROSS_REGISTRY, retained.toJson()).commit()) {
@@ -356,30 +368,91 @@ internal class ProjectSession(
         }
     }
 
-    @MainThread fun forget() {
-        selection++
-        val next = directories.copy(project = null, projectName = "")
-        if (pinned == null) {
-            val remaining = crossRegistry.groups.filterNot { it.primary.uri == uri?.toString() }
-            saveCrossRegistry(crossRegistry.copy(groups = remaining), next)
-        }
-        updateDirectories(next, discardApk = true, discardGrant = true)
+    private fun afterRemoval(workspace: Boolean): Directories {
+        if (!workspace) return directories.copy(project = null, projectName = "")
+        val next = directories.copy(workspace = null, workspaceName = "")
+        return if (directories.grants().projectUsesWorkspace) next.copy(project = null, projectName = "") else next
     }
 
-    @MainThread fun forgetWorkspace() {
-        selection++
-        val grant = workspaceUri?.treeGrant()
-        val withoutWorkspace = directories.copy(workspace = null, workspaceName = "")
-        val childUsesWorkspace = directories.grants().projectUsesWorkspace
-        val next = if (childUsesWorkspace) withoutWorkspace.copy(project = null, projectName = "") else withoutWorkspace
-        if (pinned == null && grant != null) {
-            val remaining = crossRegistry.groups.filterNot { Uri.parse(it.primary.uri).treeGrant() == grant }.map { group ->
-                val secondary = group.secondary.filterNot { Uri.parse(it.uri).treeGrant() == grant }
-                group.copy(secondary = Collections.unmodifiableList(secondary))
-            }
-            saveCrossRegistry(crossRegistry.copy(groups = remaining), next)
+    @MainThread fun previewRemoval(workspace: Boolean): ProjectGrantRemoval {
+        val target = requireNotNull(if (workspace) workspaceUri else uri) { "目录已切换，请重新选择" }
+        val label = if (workspace) workspaceName else name
+        val links = if (workspace) {
+            crossRegistry.withoutWorkspace(requireNotNull(target.treeGrant())) { Uri.parse(it).treeGrant() }
+        } else {
+            // The same document can be opened directly or as a child of a workspace.
+            crossRegistry.withoutProject(studioProjectId(ProjectChangeJournal.projectKey(target)))
         }
-        updateDirectories(next, discardApk = childUsesWorkspace, discardGrant = true)
+        val next = afterRemoval(workspace)
+        val affected = linkedMapOf(target to label)
+        uri?.let { affected[it] = name }
+        for (group in links.affected) {
+            if (links.remaining.group(group.primary.uri) == null) {
+                affected.putIfAbsent(Uri.parse(group.primary.uri), group.primary.studioTaskLabel())
+            }
+            for (root in group.secondary) affected.putIfAbsent(Uri.parse(root.uri), root.studioTaskLabel())
+        }
+        return ProjectGrantRemoval(workspace, target, label, selection, links, name.takeIf { uri != next.project },
+            retainedAccess(links.remaining, next, affected))
+    }
+
+    private fun retainedAccess(
+        registry: StudioProjectRegistry, next: Directories, affected: Map<Uri, String>,
+    ): List<String> {
+        val registered = registry.registeredGrants()
+        val active = next.grants()
+        val dropped = directories.grants().unusedAfter(active) - registered
+        val unused = registry.unusedPermissions(registered + setOfNotNull(active.project, active.workspace))
+        val kept = resolver.persistedUriPermissions.mapNotNull { permission ->
+            val grant = permission.uri.treeGrant() ?: return@mapNotNull null
+            val modes = permission.modes() and (unused[grant] ?: 0).inv()
+            if (grant in dropped || modes == 0) null else Uri.parse(grant) to modes
+        }
+        val documents = mutableSetOf<String>()
+        return buildList {
+            for ((root, label) in affected) {
+                val original = root.treeGrant() ?: continue
+                val key = ProjectChangeJournal.projectKey(root)
+                if (!documents.add(key)) continue
+                for ((grant, modes) in kept) {
+                    if (grant.toString() != original && grant.toString() != key && !grant.containsLocalDocument(root)) continue
+                    val via = when {
+                        grant == next.workspace -> "工作区「${next.workspaceName}」"
+                        grant.toString() in registered -> "共享目录授权"
+                        else -> "独立目录授权"
+                    }
+                    val access = when (modes) {
+                        flags -> "读写"
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION -> "读取"
+                        else -> "写入"
+                    }
+                    add("仍可通过$via$access「$label」")
+                }
+            }
+        }.distinct()
+    }
+
+    private fun Uri.containsLocalDocument(root: Uri): Boolean {
+        if (authority != CROSS_STORAGE || root.authority != CROSS_STORAGE) return false
+        // Only the local storage provider uses volume-relative paths as document IDs.
+        val parent = DocumentsContract.getTreeDocumentId(this).trimEnd('/')
+        val child = root.lastPathSegment ?: return false
+        return child.startsWith(if (parent.endsWith(':')) parent else "$parent/")
+    }
+
+    @MainThread fun forget() { if (uri != null) forget(previewRemoval(workspace = false)) }
+
+    @MainThread fun forgetWorkspace() { if (workspaceUri != null) forget(previewRemoval(workspace = true)) }
+
+    @MainThread fun forget(removal: ProjectGrantRemoval) {
+        requireCurrent(removal.selection)
+        if (previewRemoval(removal.workspace) != removal) {
+            throw ProjectAccessException("目录或授权已变化，请重新核对移除范围")
+        }
+        selection++
+        val next = afterRemoval(removal.workspace)
+        if (pinned == null) saveCrossRegistry(removal.links.remaining, next)
+        updateDirectories(next, discardApk = uri != next.project, discardGrant = true)
     }
 
     suspend fun reopen(target: Uri, label: String) = withContext(Dispatchers.Main.immediate) {

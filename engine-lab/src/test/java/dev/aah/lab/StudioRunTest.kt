@@ -10,6 +10,24 @@ class StudioRunTest {
     private val scope = StudioTaskScope(TaskMode.PROJECT, "content://test/tree/a", "https://example.org", "test")
     private val run = StudioRun(RunKind.MODEL, "example", ApprovalMode.AUTO)
 
+    @Test fun pauseAtRoundLimitDoesNotEnlargeTotalBudgetAndExtraRequiresConsent() {
+        val paused = run.copy(requests = 24, limit = 48, phase = RunPhase.PAUSED, repairs = 1)
+        val next = paused.resumeAfterConfirmation(strict = true, extra = true)
+        assertEquals(RunPhase.QUEUED, next.phase)
+        assertEquals(ApprovalMode.REQUEST, next.approval)
+        assertEquals(24, next.limit - next.requests)
+        assertEquals(paused.minutes, next.minutes)
+        assertEquals(paused.rounds, next.rounds)
+        assertEquals(1, next.repairs)
+        val exhausted = paused.copy(phase = RunPhase.BUDGET, limit = 24)
+        assertEquals(exhausted, exhausted.resumeAfterConfirmation(strict = false, extra = false))
+        val extended = exhausted.resumeAfterConfirmation(strict = false, extra = true)
+        assertEquals(48, extended.limit)
+        assertEquals(exhausted.minutes + 12, extended.minutes)
+        assertEquals(exhausted.rounds + 1, extended.rounds)
+        assertEquals(extended, extended.resumeAfterConfirmation(strict = false, extra = true))
+    }
+
     @Test fun legacyRunsUseCodexAndUnknownEnginesCannotBeSilentlyReplaced() {
         val legacy = JsonObject(run.json() - "engine")
         assertEquals(AgentEngineKind.CODEX, StudioRun.read(legacy).engine)

@@ -294,7 +294,10 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
         }
     }
     val active by queue.active.collectAsState()
-    val editable = active?.record?.target != v.project && !busy
+    val records by queue.records.collectAsState()
+    val reserved = studioProjectReserved(v.project, active?.record, records)
+    val editable = !reserved && !busy
+    val workspaceReserved = studioProjectReserved(project.workspaceUri?.toString(), active?.record, records)
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
     LaunchedEffect(v.id, apkFile, lifecycle) {
         if (apkFile == null || lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
@@ -305,8 +308,8 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { installed = null; apkError = e.message ?: "无法核验 APK" }
     }
-    LaunchedEffect(v.id, latest?.id, canRead, revision, lifecycle) {
-        if (!canRead || source.isEmpty() || lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
+    LaunchedEffect(v.id, latest?.id, canRead, revision, lifecycle, reserved) {
+        if (reserved || !canRead || source.isEmpty() || lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
         local = try {
             withContext(Dispatchers.IO) {
                 val input = snapshot.createBuildSnapshot().use { SourceInput.read(it.root, emptyList()) }
@@ -336,18 +339,20 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
         null
     }
     suspend fun restore() = withContext(Dispatchers.IO) {
-        val current = snapshot.createBuildSnapshot().use { SourceInput.read(it.root,
-            listOf(ModelVault(context).loadApiKey()?.key.orEmpty(), StudioExtensionVault(context).load().mcpToken)) }
-        check(current.omitted.isEmpty()) { "部分源码无法核验，请创建副本 · " + current.omitted.take(5).joinToString() }
-        val conflicts = versionConflicts(checkNotNull(latest).source, current.stamps)
-        check(conflicts.isEmpty()) { "工程已变化，请创建副本 · " + conflicts.take(5).joinToString() }
-        val removals = restoreRemovals(current.stamps, v.source)
-        check(removals.isEmpty()) { removalReason(removals) + "，请创建副本" }
-        val files = library.sources(v)
-        val backup = library.save(v.project, v.name, null, current, summary = "恢复前备份")
-        val journal = ProjectChangeJournal(context.filesDir.resolve("project-changes"))
-        val changes = journal.edit(ProjectChangeJournal.projectKey(target), backup.id, "恢复源码 · ${v.name}")
-        AndroidProjectTree(context, target, changes).restoreVersion(files, current.stamps)
+        queue.withProjectWrite(v.project) {
+            val current = snapshot.createBuildSnapshot().use { SourceInput.read(it.root,
+                listOf(ModelVault(context).loadApiKey()?.key.orEmpty(), StudioExtensionVault(context).load().mcpToken)) }
+            check(current.omitted.isEmpty()) { "部分源码无法核验，请创建副本 · " + current.omitted.take(5).joinToString() }
+            val conflicts = versionConflicts(checkNotNull(latest).source, current.stamps)
+            check(conflicts.isEmpty()) { "工程已变化，请创建副本 · " + conflicts.take(5).joinToString() }
+            val removals = restoreRemovals(current.stamps, v.source)
+            check(removals.isEmpty()) { removalReason(removals) + "，请创建副本" }
+            val files = library.sources(v)
+            val backup = library.save(v.project, v.name, null, current, summary = "恢复前备份")
+            val journal = ProjectChangeJournal(context.filesDir.resolve("project-changes"))
+            val changes = journal.edit(ProjectChangeJournal.projectKey(target), backup.id, "恢复源码 · ${v.name}")
+            AndroidProjectTree(context, target, changes).restoreVersion(files, current.stamps)
+        }
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -435,7 +440,7 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
             }
         }
         HorizontalDivider(color = colors.outlineVariant)
-        if (active?.record?.target == v.project) Text("工程任务进行中，暂时无法更改归档。", color = colors.onSurfaceVariant,
+        if (reserved) Text("任务占用工程，暂时无法恢复源码或删除归档。", color = colors.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall)
         ToolRow("删除此归档", StudioSymbol.Unlink, { view = VersionView.DELETE },
             Formatter.formatFileSize(context, v.size), enabled = editable)
@@ -506,7 +511,7 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
                 else -> "删除归档"
             }
             val enabled = when (dialog) {
-                VersionView.COPY -> !busy && project.workspaceUri != null && copyName.isNotBlank() && v.restorable
+                VersionView.COPY -> !busy && !workspaceReserved && project.workspaceUri != null && copyName.isNotBlank() && v.restorable
                 VersionView.RESTORE -> editable && local?.canRestore == true
                 else -> editable
             }
@@ -534,6 +539,7 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
                                 }, enabled = !busy)
                                 if (error.isNotEmpty()) ToolNotice(error, error = true)
                             } else Text("工作区  ${project.workspaceName}")
+                            if (workspaceReserved) ToolNotice("任务占用工作区，暂时无法创建副本")
                             OutlinedTextField(copyName, { copyName = it }, label = { Text("新工程目录") },
                                 modifier = Modifier.fillMaxWidth(), singleLine = true, isError = copyName.isBlank())
                         }
@@ -562,7 +568,10 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
                             VersionView.COPY -> {
                                 val workspace = requireNotNull(project.workspaceUri) { "请先选择工作区" }
                                 val child = withContext(Dispatchers.IO) {
-                                    AndroidProjectTree(context, workspace).copyVersion(copyName, library.sources(v))
+                                    queue.withProjectWrite(workspace.toString()) {
+                                        check(project.workspaceUri == workspace) { "工作区已切换，请重新选择目标目录" }
+                                        AndroidProjectTree(context, workspace).copyVersion(copyName, library.sources(v))
+                                    }
                                 }
                                 project.activateWorkspaceChild(child, copyName)
                                 onProject(null)
@@ -574,7 +583,7 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
                                 "已恢复 $count 个文件"
                             } finally { refresh() }
                             VersionView.DELETE -> {
-                                withContext(Dispatchers.IO) { library.remove(v) }
+                                withContext(Dispatchers.IO) { queue.withProjectWrite(v.project) { library.remove(v) } }
                                 confirmDeletion?.invoke()
                                 select("")
                                 refresh()

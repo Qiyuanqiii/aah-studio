@@ -47,7 +47,10 @@ private class StudioLiveAttempt(val task: StudioTaskExecution, val attempt: Int,
 }
 
 /** The session store owns the durable state. Only the foreground service drains the queue. */
-internal class StudioQueue private constructor(val app: Context) {
+internal class StudioQueue(
+    val app: Context,
+    val newModelClient: () -> okhttp3.OkHttpClient.Builder = { okhttp3.OkHttpClient.Builder() },
+) {
     val error = MutableStateFlow("")
     val store = StudioTaskStore(File(app.filesDir, "studio-task.json")) {
         error.value = "未能完整保存对话显示历史"
@@ -59,6 +62,13 @@ internal class StudioQueue private constructor(val app: Context) {
     private val files = ConcurrentHashMap<String, StudioTurnAttachments>()
     val records = MutableStateFlow<List<StudioTaskRecord>>(emptyList())
     val active = MutableStateFlow<StudioTaskExecution?>(null)
+    private val writers = StudioProjectWriters()
+
+    fun projectReserved(uri: String?) = studioProjectReserved(uri, active.value?.record, records.value)
+
+    fun <T> withProjectWrite(uri: String, block: () -> T): T =
+        writers.write(uri, { projectReserved(uri) }, block)
+
     private val _liveProgress = MutableStateFlow<StudioLiveProgress?>(null)
     val liveProgress = _liveProgress.asStateFlow()
     @Volatile private var liveAttempt: StudioLiveAttempt? = null
@@ -80,18 +90,15 @@ internal class StudioQueue private constructor(val app: Context) {
                     store.tasks()
                 }
                 for (item in saved) {
+                    // A submission made while migration was on IO is already owned by this process.
+                    if (records.value.any { it.changeId == item.changeId }) continue
                     if (item.status != StudioTaskStatus.RUNNING) {
                         publish(item)
                         continue
                     }
                     val run = item.run ?: StudioRun(RunKind.MODEL, item.target?.substringAfterLast("%2F") ?: "本机",
                         ApprovalMode.REQUEST, phase = RunPhase.ACTIVE, attempt = 1)
-                    val resumed = when {
-                        item.projects != null -> run.copy(phase = RunPhase.REVIEW, reason = "多工程执行已中断，请核对各工程回执后手动继续")
-                        item.hasTurnAttachments -> run.copy(phase = RunPhase.REVIEW, reason = "请在对话中重新选择附件并提交")
-                        item.run?.phase == RunPhase.WAITING -> run.copy(reason = "待重新确认 · " + run.step)
-                        else -> run.interrupted(item.canRestart(item.scope))
-                    }
+                    val resumed = item.recoverRun(run)
                     val record = withContext(Dispatchers.IO) { store.save(item.copy(run = resumed)) }
                     register(record)
                 }
@@ -119,7 +126,9 @@ internal class StudioQueue private constructor(val app: Context) {
     }
 
     @Synchronized
-    fun submit(item: StudioTaskRecord, attachments: StudioTurnAttachments = StudioTurnAttachments()): StudioTaskRecord {
+    fun submit(
+        item: StudioTaskRecord, attachments: StudioTurnAttachments = StudioTurnAttachments(), primaryOnly: Boolean = false,
+    ): StudioTaskRecord {
         attachments.projectAttachment?.let { file ->
             require(item.run?.kind == RunKind.MODEL) { "工程附件仅用于当前模型任务" }
             file.checkSubmission(item.scope, project.uri?.toString(), files.values.mapNotNull { it.projectAttachment })
@@ -127,8 +136,12 @@ internal class StudioQueue private constructor(val app: Context) {
         val rooted = if (item.scope.mode == TaskMode.PROJECT && item.run?.kind == RunKind.MODEL &&
             !item.restarted && item.run.fact("retryOf") == null && item.projects == null) {
             val target = Uri.parse(requireNotNull(item.target))
-            item.copy(projects = project.freezeTaskProjects(target))
+            if (primaryOnly) {
+                require(project.uri == target) { "主工程已切换，请重新确认本轮范围" }
+                item
+            } else item.copy(projects = project.freezeTaskProjects(target))
         } else item
+        rooted.checkTurnAttachments(!attachments.isEmpty)
         val saved = store.start(if (attachments.isEmpty) rooted else rooted.copy(hasTurnAttachments = true))
         if (!attachments.isEmpty) files[saved.changeId] = attachments
         register(saved)
@@ -189,13 +202,9 @@ internal class StudioQueue private constructor(val app: Context) {
 
     fun resume(id: String, strict: Boolean, extra: Boolean) {
         val task = jobs[id] ?: return
-        if (task.record.phase.group != 1 || task == active.value) return
-        task.checkpoint { run ->
-            run.copy(phase = RunPhase.QUEUED, queued = System.currentTimeMillis(),
-                approval = if (strict || run.pending.isNotEmpty()) ApprovalMode.REQUEST else run.approval,
-                limit = run.limit + if (extra) 24 else 0, minutes = run.minutes + if (extra) 12 else 0,
-                rounds = run.rounds + if (extra) 1 else 0).note("用户确认继续")
-        }
+        if (task.record.phase.group != 1 || task == active.value || task.record.requiresManualReview ||
+            needsAttachments(task.record)) return
+        task.checkpoint { it.resumeAfterConfirmation(strict, extra) }
         start()
     }
 
@@ -286,6 +295,7 @@ internal class StudioQueue private constructor(val app: Context) {
             val job = scope.launch(start = CoroutineStart.LAZY) {
                 try {
                     withContext(Dispatchers.IO) {
+                        writers.awaitPriorWrites(record)
                         if (run.remaining <= 0L) throw TaskHold(RunPhase.BUDGET, "有效运行时间已用完")
                         val (reply, outcome, testsOnly) = runner.runTask()
                         ensureActive()

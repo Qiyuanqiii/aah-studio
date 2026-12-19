@@ -17,6 +17,11 @@ private val projectRootId = Regex("p_[0-9a-f]{24}")
 
 internal fun String?.studioWorkProjectCode() = this?.takeIf(projectRootId::matches)?.takeLast(8)
 
+internal fun studioTaskProjectLabel(name: String, id: String?): String =
+    if (id.isNullOrBlank()) name else "$name · ${id.takeLast(8)}"
+
+internal fun StudioProjectRoot.studioTaskLabel() = studioTaskProjectLabel(name, id)
+
 /** Host-only authorization record. Model-visible project listings use only id/name. */
 internal data class StudioProjectRoot(val id: String, val name: String, val uri: String, val grantGeneration: String) {
     fun sameGrant(other: StudioProjectRoot) =
@@ -82,6 +87,12 @@ internal data class StudioTaskProjects(val primary: StudioProjectRoot, val secon
     }
 }
 
+/** Only the removed links are listed for confirmation. Other roots keep their original epochs. */
+internal data class StudioProjectUnlink(
+    val remaining: StudioProjectRegistry,
+    val affected: List<StudioTaskProjects>,
+)
+
 /** Local registration, independent of the active screen or any frozen task. */
 internal data class StudioProjectRegistry(
     val groups: List<StudioTaskProjects> = emptyList(),
@@ -89,6 +100,32 @@ internal data class StudioProjectRegistry(
     val ownedPermissions: Map<String, Int> = emptyMap(),
 ) {
     fun group(primaryUri: String?): StudioTaskProjects? = groups.singleOrNull { it.primary.uri == primaryUri }
+
+    fun withoutProject(id: String) = withoutRoots { it.id == id }
+
+    fun withoutWorkspace(grant: String, grantOf: (String) -> String?) = withoutRoots { grantOf(it.uri) == grant }
+
+    fun withoutSecondary(primaryUri: String, id: String): StudioProjectRegistry {
+        val group = group(primaryUri) ?: return this
+        val kept = group.secondary.filterNot { it.id == id }
+        if (kept.size == group.secondary.size) return this
+        return updated(group.copy(secondary = Collections.unmodifiableList(kept)))
+    }
+
+    private fun withoutRoots(remove: (StudioProjectRoot) -> Boolean): StudioProjectUnlink {
+        val affected = mutableListOf<StudioTaskProjects>()
+        val remaining = groups.mapNotNull { group ->
+            if (remove(group.primary)) {
+                affected += group
+                return@mapNotNull null
+            }
+            val (removed, retained) = group.secondary.partition(remove)
+            if (removed.isEmpty()) return@mapNotNull group
+            affected += group.copy(secondary = removed)
+            group.copy(secondary = Collections.unmodifiableList(retained))
+        }
+        return StudioProjectUnlink(copy(groups = remaining), affected)
+    }
 
     fun updated(group: StudioTaskProjects, acquiredUri: String = "", acquired: Int = 0): StudioProjectRegistry {
         val rest = groups.filterNot { it.primary.uri == group.primary.uri }

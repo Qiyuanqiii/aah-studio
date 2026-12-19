@@ -81,6 +81,7 @@ internal data class StudioApprovalPrompt(
     val projectLabel: String? = null,
     val projectId: String? = null,
     val projectRole: String? = null,
+    val gitCommit: GitCommitReview? = null,
 )
 
 @Composable
@@ -94,8 +95,13 @@ internal fun StudioApprovalDialog(
     // A following approval must start at its own title, not at the previous form's scroll position.
     var label by remember { mutableStateOf("") }
     var invalid by remember { mutableStateOf(false) }
+    val review = prompt.gitCommit
+    val selection = remember {
+        mutableStateMapOf<String, GitCommitSource>().apply { review?.let { putAll(it.staged) } }
+    }
     val dangerous = prompt.acceptsClickLabel && label.isNotBlank() && ToolApprovalPolicy.isDangerousUiLabel(label)
     val confirm = when {
+        review != null -> "提交 ${selection.size} 个文件"
         !prompt.acceptsClickLabel -> "允许"
         label.isBlank() -> "仅观察"
         else -> "允许点击"
@@ -105,7 +111,7 @@ internal fun StudioApprovalDialog(
             Modifier.safeDrawingPadding().widthIn(max = 560.dp).fillMaxWidth(),
             shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface,
         ) {
-            StudioPromptBody(maximumHeight = 640.dp, content = {
+            val content: @Composable () -> Unit = {
                 Text(prompt.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                 prompt.projectLabel?.takeIf { it.isNotBlank() }?.let { name ->
                     val role = prompt.projectRole?.takeIf { it == "主工程" || it == "次工程" }
@@ -149,13 +155,17 @@ internal fun StudioApprovalDialog(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     StudioTestsOnlyExplanation(installStarted)
                 }
-            }, actions = {
+            }
+            val actions: @Composable () -> Unit = {
                 if (onTestsOnly != null) StudioTestsOnlyAction(onTestsOnly)
                 TextButton(onClick = onDeny) { Text("拒绝") }
-                StudioButton(enabled = !dangerous && !invalid, onClick = { onAllow(label.takeIf { it.isNotBlank() }) }) {
+                StudioButton(enabled = !dangerous && !invalid && (review == null || selection.isNotEmpty()),
+                    onClick = { onAllow(review?.plan?.choice(selection) ?: label.takeIf { it.isNotBlank() }) }) {
                     Text(confirm)
                 }
-            })
+            }
+            if (review == null) StudioPromptBody(maximumHeight = 640.dp, content = content, actions = actions)
+            else GitCommitPromptBody(review, selection, content, actions)
         }
     }
 }

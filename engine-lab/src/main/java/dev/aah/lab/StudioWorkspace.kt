@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun StudioProjects(
-    project: ProjectSession, enabled: Boolean, openProject: () -> Unit, createProject: () -> Unit,
+    project: ProjectSession, enabled: Boolean, reserved: Boolean, openProject: () -> Unit, createProject: () -> Unit,
     chooseProject: () -> Unit, chooseWorkspace: () -> Unit, forget: (Boolean) -> Unit,
     editor: () -> Unit, build: () -> Unit, onArtifact: () -> Unit,
     privateWorkspace: () -> Unit, onReview: () -> Unit, onGradle: (() -> Unit)?, importSkill: () -> Unit,
@@ -55,7 +55,8 @@ internal fun StudioProjects(
                 if (project.apk != null) StudioArtifactCard(project, onArtifact, enabled = enabled)
                 HorizontalDivider(color = colors.outlineVariant)
                 Column {
-                    ToolRow("导入技能", StudioSymbol.Download, importSkill, "SKILL.md 或 ZIP 压缩包", enabled)
+                    ToolRow("导入技能", StudioSymbol.Download, importSkill,
+                        if (reserved) "任务占用工程，暂时只读" else "SKILL.md 或 ZIP 压缩包", enabled && !reserved)
                     if (onTaskProjects != null) ToolRow(STUDIO_PROJECT_ROSTER, StudioSymbol.Layers, onTaskProjects,
                         "管理主工程和可写的次工程", enabled)
                     ToolRow("更换工程", StudioSymbol.FolderOpen, chooseProject, enabled = enabled)

@@ -3,8 +3,13 @@ package dev.aah
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import dev.aah.lab.ToolApprovalDenied
+import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -16,9 +21,9 @@ import org.junit.runner.RunWith
 
 /** Requires a disposable workspace granted with the system folder picker. No network or provider keys. */
 @RunWith(AndroidJUnit4::class)
-class StudioGitSafDeviceTest {
+class StudioGitSafDeviceTest : StudioUiFixture() {
     @Test fun commitsTwiceThroughTheGrantedTreeAndRefusesAnUnapprovedPush() {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("studioGitSaf") == "true")
+        assumeTrue(args.getString("studioGitSaf") == "true")
         ProjectRecoveryFixture.open().use { fixture ->
             val resolver = fixture.app.contentResolver
             fun folder(parent: Uri, name: String) = requireNotNull(DocumentsContract.createDocument(
@@ -34,21 +39,60 @@ class StudioGitSafDeviceTest {
             file(git, "config", "[core]\n\trepositoryformatversion = 0\n\tbare = false\n")
             file(fixture.uri, "local.properties", "fixture.value=private\n")
 
-            val tools = fixture.tools
-            val first = JSONObject(tools.gitCommit("Seed", "Fixture", "test@example.invalid"))
+            val tools = ProjectRecoveryTools.open(fixture.app, fixture.uri, {}, {})
+            fun commit(message: String) = JSONObject(tools.gitCommit(message, "Fixture", "test@example.invalid"))
+            fun review(message: String) = StudioGitApprovalTools(tools, buildJsonObject {
+                put("message", message)
+                put("author_name", "Fixture")
+                put("author_email", "test@example.invalid")
+            })
+            assertThrows(ToolApprovalDenied::class.java) { commit("Seed") }
+            review("Seed").selectPaths(setOf(RECOVERY_COUNTER_PATH))
+            val first = commit("Seed")
             fun paths(key: String) = first.getJSONArray(key).let { items -> List(items.length(), items::getString) }
             val committed = paths("committed")
-            assertTrue("Actual committed paths: $committed", RECOVERY_COUNTER_PATH in committed)
+            assertEquals(listOf(RECOVERY_COUNTER_PATH), committed)
+            assertTrue(RECOVERY_TEST_PATH in paths("unselected"))
             assertFalse("local.properties" in committed)
             assertTrue("local.properties" in paths("excluded"))
+            assertThrows(ToolApprovalDenied::class.java) { commit("Seed") }
+            review("Stale").selectPaths(setOf(RECOVERY_TEST_PATH))
             tools.replaceInFile(RECOVERY_COUNTER_PATH, RECOVERY_BEFORE, RECOVERY_AFTER)
-            val second = JSONObject(tools.gitCommit("Increment", "Fixture", "test@example.invalid"))
+            val stale = assertThrows(IOException::class.java) { commit("Stale") }
+            assertTrue(stale.message.orEmpty().contains("重新确认"))
+            assertThrows(ToolApprovalDenied::class.java) { commit("Stale") }
+            if (args.getString("studioUi") == "true") withStudio {
+                runBlocking {
+                    fun ask() = review("Increment").let { dialog ->
+                        async(Dispatchers.Main) {
+                            runCatching {
+                                dialog.confirm(dialog.request(app))
+                            }
+                        }
+                    }
+                    val refused = ask()
+                    find("选择 Git 提交内容")
+                    click("拒绝")
+                    assertTrue(refused.await().exceptionOrNull() is ToolApprovalDenied)
+                    assertThrows(ToolApprovalDenied::class.java) { commit("Increment") }
+                    val accepted = ask()
+                    find("选择 Git 提交内容")
+                    scrollTo(RECOVERY_COUNTER_PATH)
+                    click(RECOVERY_COUNTER_PATH)
+                    scrollTo("提交 1 个文件")
+                    capture("git-commit-selection")
+                    click("提交 1 个文件")
+                    accepted.await().getOrThrow()
+                }
+            } else review("Increment").selectPaths(setOf(RECOVERY_COUNTER_PATH))
+            val second = commit("Increment")
             assertEquals(1, second.getInt("committed_count"))
             assertEquals(RECOVERY_COUNTER_PATH, second.getJSONArray("committed").getString(0))
             val log = JSONObject(tools.gitLog(2, 0)).getJSONArray("commits")
             assertEquals(second.getString("commit"), log.getJSONObject(0).getString("id"))
             assertEquals(first.getString("commit"), log.getJSONObject(1).getString("id"))
             assertFalse(tools.gitStatus().contains(RECOVERY_COUNTER_PATH))
+            assertTrue(tools.gitStatus().contains("?? $RECOVERY_TEST_PATH"))
             assertThrows(ToolApprovalDenied::class.java) { tools.gitPush() }
         }
     }

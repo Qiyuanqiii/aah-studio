@@ -29,13 +29,14 @@ private object PickSkill : ActivityResultContracts.OpenDocument() {
 
 @Composable
 internal fun rememberStudioSkillPicker(
-    project: ProjectSession,
+    queue: StudioQueue,
     journal: ProjectChangeJournal,
     writable: Boolean,
     onChanged: () -> Unit,
     onReview: (String) -> Unit,
     report: (String) -> Unit,
 ): () -> Unit {
+    val project = queue.project
     val target = project.uri
     var pickingFor by rememberSaveable { mutableStateOf<Uri?>(null) }
     // Do not persist the document grant, the untrusted preview, or an import confirmation.
@@ -51,7 +52,9 @@ internal fun rememberStudioSkillPicker(
         }
     }
     val choose: () -> Unit = {
-        if (target != null && target == project.uri && pickingFor == null) {
+        if (!writable || queue.projectReserved(target?.toString())) {
+            report("任务占用工程，暂时无法导入技能")
+        } else if (target != null && target == project.uri && pickingFor == null) {
             pickingFor = target
             try {
                 // Providers do not agree on a MIME type for .md and .skill files.
@@ -64,7 +67,7 @@ internal fun rememberStudioSkillPicker(
     }
     val source = selected
     if (target != null && source != null) key(target, source) {
-        StudioSkillImportDialog(target, project.name, source, journal, writable, onChanged,
+        StudioSkillImportDialog(target, project.name, source, journal, queue, writable, onChanged,
             onReview = { selected = null; onReview(it) },
             onRetry = { selected = null; choose() },
             onClose = { selected = null })
@@ -74,7 +77,7 @@ internal fun rememberStudioSkillPicker(
 
 @Composable
 private fun StudioSkillImportDialog(
-    target: Uri, projectName: String, source: Uri, journal: ProjectChangeJournal, writable: Boolean,
+    target: Uri, projectName: String, source: Uri, journal: ProjectChangeJournal, queue: StudioQueue, writable: Boolean,
     onChanged: () -> Unit, onReview: (String) -> Unit, onRetry: () -> Unit, onClose: () -> Unit,
 ) {
     val context = LocalContext.current.applicationContext
@@ -109,10 +112,12 @@ private fun StudioSkillImportDialog(
         scope.launch {
             try {
                 receipt = runInterruptible(Dispatchers.IO) {
-                    val changeId = "skill-" + UUID.randomUUID()
-                    val edit = journal.edit(ProjectChangeJournal.projectKey(target), changeId, "导入技能 · " + skill.name)
-                    AndroidProjectTree(context, target, edit).importStudioSkill(skill)
-                    changeId
+                    queue.withSelectedProjectWrite(target) {
+                        val changeId = "skill-" + UUID.randomUUID()
+                        val edit = journal.edit(ProjectChangeJournal.projectKey(target), changeId, "导入技能 · " + skill.name)
+                        AndroidProjectTree(context, target, edit).importStudioSkill(skill)
+                        changeId
+                    }
                 }
                 onChanged()
             } catch (cancelled: CancellationException) { throw cancelled }

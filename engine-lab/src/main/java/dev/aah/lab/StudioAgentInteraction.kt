@@ -22,7 +22,7 @@ internal const val STUDIO_REQUEST_PLAN_REVIEW = "request_plan_review"
 internal const val STUDIO_READ_TASK_PROGRESS = "read_task_progress"
 internal const val STUDIO_AGENT_ANSWER_LIMIT = 800
 
-internal class StudioAgentInteractionController {
+internal class StudioAgentInteractionController(private val promptTimeoutMillis: Long = 90_000L) {
     private class Waiting(val prompt: StudioAgentPendingPrompt) {
         val reply = CompletableDeferred<StudioAgentPendingPrompt>()
     }
@@ -117,10 +117,19 @@ internal class StudioAgentInteractionController {
     suspend fun restore(execution: StudioTaskExecution) {
         val record = execution.record
         if (record.run?.testsOnly == true) return
-        record.agentProgress.plan?.takeIf { it.changeId == record.changeId && it.review == StudioAgentPlanReview.PENDING }
-            ?.let { awaitDecision(execution, it.copy(id = UUID.randomUUID().toString())) }
-        record.agentProgress.question?.takeIf { it.changeId == record.changeId && it.answer == null }
-            ?.let { awaitDecision(execution, it.copy(id = UUID.randomUUID().toString())) }
+        try {
+            val plan = record.agentProgress.plan?.takeIf { it.changeId == record.changeId }
+            when (plan?.review) {
+                StudioAgentPlanReview.REJECTED -> throw ToolApprovalDenied("用户拒绝了本次计划")
+                StudioAgentPlanReview.PENDING -> awaitDecision(execution, plan.copy(id = UUID.randomUUID().toString()))
+                else -> Unit
+            }
+            execution.record.agentProgress.question?.takeIf { it.changeId == record.changeId && it.answer == null }
+                ?.let { awaitDecision(execution, it.copy(id = UUID.randomUUID().toString())) }
+        } catch (changed: StudioTaskScopeChanged) {
+            // The queue invalidated this wait and discarded the decision with the old scope.
+            if (execution.record.run?.testsOnly != true) throw changed
+        }
     }
 
     var foreground: () -> Boolean = { true }
@@ -140,7 +149,7 @@ internal class StudioAgentInteractionController {
             }
             if (!foreground()) throw TaskHold(RunPhase.WAITING, "请返回会话处理提问或计划")
             prompt.value = item
-            val decision = kotlinx.coroutines.withTimeoutOrNull(90000) { request.reply.await() }
+            val decision = kotlinx.coroutines.withTimeoutOrNull(promptTimeoutMillis) { request.reply.await() }
                 ?: throw TaskHold(RunPhase.WAITING, "请重新确认提问或计划")
             if (execution.record.run != null) execution.checkpoint { it.copy(phase = RunPhase.ACTIVE) }
             currentCoroutineContext().ensureActive()

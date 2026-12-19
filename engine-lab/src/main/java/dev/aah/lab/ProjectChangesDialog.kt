@@ -29,8 +29,8 @@ import java.util.Date
 
 @Composable
 internal fun ProjectChangesDialog(
-    tree: AndroidProjectTree, journal: ProjectChangeJournal, onChanged: () -> Unit, onClose: () -> Unit,
-    initialId: String? = null, writable: Boolean = true,
+    tree: AndroidProjectTree, journal: ProjectChangeJournal, queue: StudioQueue,
+    onChanged: () -> Unit, onClose: () -> Unit, initialId: String? = null, writable: Boolean,
 ) = key(tree.uri) {
     val scope = rememberCoroutineScope()
     val project = tree.journalKey
@@ -226,7 +226,9 @@ internal fun ProjectChangesDialog(
                         undoError = ""
                         scope.launch {
                             try {
-                                val result = runInterruptible(Dispatchers.IO) { tree.undoChanges(journal, task.id) }
+                                val result = runInterruptible(Dispatchers.IO) {
+                                    queue.withSelectedProjectWrite(tree.uri) { tree.undoChanges(journal, task.id) }
+                                }
                                 if (result.restored > 0) onChanged()
                                 if (result.conflicts.isNotEmpty()) {
                                     undoError = listOfNotNull(

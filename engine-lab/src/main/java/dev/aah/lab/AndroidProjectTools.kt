@@ -118,6 +118,14 @@ internal class AndroidProjectTools(
 ) : SampleTools {
     private var currentTree = tree
     private val approvedPush = java.util.concurrent.atomic.AtomicReference<GitPushPlan?>()
+    private val approvedCommit = java.util.concurrent.atomic.AtomicReference<GitCommitApproval?>()
+
+    fun gitCommitPlan(args: JsonObject): GitCommitPlan {
+        approvedCommit.set(null)
+        return tree.gitCommitPlan(GitCommitRequest.from(args))
+    }
+
+    fun approveGitCommit(approval: GitCommitApproval) = approvedCommit.set(approval)
 
     fun gitPushPlan(): GitPushPlan {
         approvedPush.set(null)
@@ -127,6 +135,7 @@ internal class AndroidProjectTools(
     fun approveGitPush(plan: GitPushPlan) = approvedPush.set(plan)
 
     var captureInput: (File) -> Unit = {}
+    var captureTestInput: ((File) -> Unit)? = null
     var gradleBuild: (suspend (AndroidProjectTree) -> GradleApkResult)? = null
     private val tree: AndroidProjectTree get() = checkNotNull(currentTree) { "请先调用 create_project 创建工程" }
     val hasCreatedProject get() = createChild != null && currentTree != null
@@ -253,12 +262,15 @@ internal class AndroidProjectTools(
 
 
     override fun gitCommit(message: String, authorName: String, authorEmail: String): String {
-        val result = tree.gitCommit(message, authorName, authorEmail)
+        val approved = approvedCommit.getAndSet(null) ?: throw ToolApprovalDenied("请先确认本次 Git 提交范围")
+        val result = tree.gitCommit(GitCommitRequest(message, authorName, authorEmail), approved)
         report("已创建 Git 提交 · ${result.id.take(12)} · ${result.committed.size} 个文件")
         return buildJsonObject {
             put("commit", result.id)
             put("committed", JsonArray(result.committed.take(MAX_GIT_RECEIPT_PATHS).map(::JsonPrimitive)))
             put("committed_count", result.committed.size)
+            put("unselected_count", result.unselected.size)
+            put("unselected", JsonArray(result.unselected.take(MAX_GIT_RECEIPT_PATHS).map(::JsonPrimitive)))
             put("excluded", JsonArray(result.excluded.take(MAX_GIT_RECEIPT_PATHS).map(::JsonPrimitive)))
             put("excluded_count", result.excluded.size)
         }.toString()
@@ -340,7 +352,7 @@ internal class AndroidProjectTools(
             "内置测试仅适用于无 Gradle Wrapper 的工程，不会自行启动 Gradle"
         }
         val tests = try {
-            compileOffline(project, "android-test-") { it.compilation.tests }
+            compileOffline(project, "android-test-", capture = captureTestInput) { it.compilation.tests }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (interrupted: InterruptedException) {

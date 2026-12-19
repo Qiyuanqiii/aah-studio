@@ -1122,8 +1122,9 @@ class EngineSession @JvmOverloads constructor(
                 integers = setOf("offset"), optional = setOf("staged", "path", "offset"), booleans = setOf("staged")),
             toolSpec("git_log", "Read a page of commits reachable from HEAD in the selected repository. Pass next_offset to continue.",
                 listOf("limit", "offset"), integers = setOf("limit", "offset"), optional = setOf("limit", "offset")),
-            toolSpec("git_commit", "Create one commit in the selected repository from every change in the working tree and in the index, including " +
-                "untracked files that are not ignored. Provide the message and the author's name and email; never invent an identity. " +
+            toolSpec("git_commit", "Propose a commit in the selected repository. The user selects which eligible paths to commit and " +
+                "whether to include staged or working tree content. Unselected changes stay in place. " +
+                "Provide the message and the author's name and email; never invent an identity. " +
                 "Credentials, key material, protected directories and binary files are never committed and are reported as excluded. " +
                 "Returns the new commit id, the committed paths and the excluded paths. Nothing is pushed and nothing is retried.",
                 listOf("message", "author_name", "author_email")),

@@ -1,0 +1,75 @@
+package dev.aah.lab
+
+import java.net.URLDecoder
+import kotlinx.coroutines.CompletableDeferred
+
+// Mirror ProjectChangeJournal.projectKey: the document, not the tree used to reach it, owns the write.
+private fun writeKey(uri: String): String {
+    val authority = uri.substringBefore("/tree/")
+    if (authority == uri) return uri
+    val path = uri.substringAfter("/tree/").substringBefore('?').substringBefore('#')
+    val id = path.substringAfter("/document/").substringBefore('/')
+    return try {
+        authority + "/tree/" + URLDecoder.decode(id.replace("+", "%2B"), "UTF-8")
+    } catch (_: IllegalArgumentException) {
+        uri
+    }
+}
+
+private fun StudioTaskRecord.writeKeys(): List<String> = buildList {
+    target?.let { add(writeKey(it)) }
+    projects?.secondary?.forEach { add(writeKey(it.uri)) }
+}
+
+internal fun studioProjectReserved(
+    uri: String?, active: StudioTaskRecord?, records: List<StudioTaskRecord>,
+): Boolean {
+    val key = writeKey(uri ?: return false)
+    // The owner retains the lease until drain's finally block, even while awaiting approval or cancelling.
+    return active?.writeKeys()?.contains(key) == true ||
+        records.any { it.phase.group == 0 && key in it.writeKeys() }
+}
+
+/** Never hold a monitor across SAF access. An already admitted manual save finishes before the runner starts. */
+internal class StudioProjectWriters {
+    private val writes = mutableMapOf<String, CompletableDeferred<Unit>>()
+
+    fun <T> write(uri: String, reserved: () -> Boolean, block: () -> T): T {
+        val key = writeKey(uri)
+        val done = CompletableDeferred<Unit>()
+        synchronized(writes) {
+            if (key in writes || reserved()) throw ProjectAccessException("工程正在使用，请稍后再试")
+            writes[key] = done
+        }
+        return try {
+            block()
+        } finally {
+            synchronized(writes) { writes.remove(key) }
+            done.complete(Unit)
+        }
+    }
+
+    suspend fun awaitPriorWrites(record: StudioTaskRecord) {
+        // The queue publishes active before taking this snapshot, so later writers see the reservation.
+        val prior = synchronized(writes) { record.writeKeys().mapNotNull(writes::get) }
+        prior.forEach { it.await() }
+    }
+}
+
+internal fun StudioTaskRecord.checkTurnAttachments(hasFiles: Boolean) {
+    require(projects == null || (!hasFiles && !hasTurnAttachments)) {
+        "多工程任务暂不支持附件。请选择本轮仅主工程，或移除附件后发送。"
+    }
+}
+
+internal val StudioTaskRecord.requiresManualReview: Boolean
+    get() = run?.pending?.values?.any { projects != null || it == "git_commit" || it == "git_push" } == true
+
+internal fun StudioTaskRecord.recoverRun(saved: StudioRun): StudioRun = when {
+    hasTurnAttachments -> saved.copy(phase = RunPhase.REVIEW, reason = "请在对话中重新选择附件并提交")
+    requiresManualReview -> saved.copy(phase = RunPhase.REVIEW, reason = "有操作缺少完成回执，请核对实际结果")
+    saved.phase == RunPhase.WAITING -> saved.copy(reason = "待重新确认 · " + saved.step)
+    projects != null && saved.phase.group == 0 ->
+        saved.copy(phase = RunPhase.REVIEW, reason = "多工程执行已中断，请核对各工程回执后手动继续")
+    else -> saved.interrupted(canRestart(scope))
+}

@@ -12,6 +12,7 @@ import org.eclipse.jgit.lib.CoreConfig
 import org.eclipse.jgit.lib.FileMode
 import org.eclipse.jgit.lib.IndexDiff
 import org.eclipse.jgit.lib.ObjectId
+import org.eclipse.jgit.lib.ObjectInserter
 import org.eclipse.jgit.lib.ObjectReader
 import org.eclipse.jgit.lib.PersonIdent
 import org.eclipse.jgit.lib.Repository
@@ -31,7 +32,12 @@ import java.io.UncheckedIOException
 import java.nio.file.Files
 import java.time.Instant
 
-internal data class ProjectGitCommitResult(val id: String, val committed: List<String>, val excluded: List<String>)
+internal data class ProjectGitCommitResult(
+    val id: String,
+    val committed: List<String>,
+    val excluded: List<String>,
+    val unselected: List<String>,
+)
 
 /** .git was only partly updated. A human reconciles the repository; nothing retries or cleans up. */
 internal class ProjectGitRepositoryUncertain(message: String, cause: Throwable?) : ProjectAccessException(message, cause)
@@ -43,23 +49,60 @@ internal class ProjectGitWrite(
     private val open: (GitStatusEntry) -> InputStream,
     private val write: (String, ByteArray) -> Unit,
     private val checkCancelled: () -> Unit,
+    private val repositoryKey: String = "",
 ) {
     private var remainingBytes = 512L * 1024 * 1024
     private var remainingEntries = 100_000
     private val copied = mutableSetOf<String>()
     private val originals = mutableMapOf<String, ByteArray>()
     private val referenceOriginals = mutableMapOf<String, ByteArray>()
+    private val referencePaths = mutableSetOf<String>()
     private val worktreeFiles = mutableMapOf<String, GitStatusEntry>()
     private val worktreeDirectories = mutableSetOf<String>()
 
-    fun commit(root: GitStatusEntry, message: String, authorName: String, authorEmail: String): ProjectGitCommitResult {
-        val identity = requireIdentity(authorName, authorEmail)
+    fun plan(root: GitStatusEntry, request: GitCommitRequest): GitCommitPlan =
+        withSnapshot(root, request) { _, git, review, _ ->
+            val files = review.snapshot.files
+            if (files.none { !it.excluded }) throw ProjectAccessException(
+                if (files.isEmpty()) "所选工程没有可提交的改动"
+                else "所有改动都受保护，未提交：${files.take(20).joinToString { it.path }}",
+            )
+            verifyControls(root, git)
+            GitCommitPlan(review.snapshot)
+        }
+
+    fun commit(root: GitStatusEntry, request: GitCommitRequest, approved: GitCommitApproval): ProjectGitCommitResult {
+        approved.consume()
+        if (approved.snapshot.request != request.digest) throw ToolApprovalDenied("Git 提交参数已变化，请重新确认")
+        return withSnapshot(root, request) { repository, git, review, identity ->
+            if (review.snapshot != approved.snapshot) changed()
+            val result = createCommit(repository, review, approved.selected, request.message, identity)
+            writeBack(root, git, repository.directory, result, approved)
+            result
+        }
+    }
+
+    private fun changed(): Nothing = throw ProjectAccessException(
+        "Git 仓库、HEAD、索引或文件内容在审批后发生变化，本次未提交，请重新确认",
+    )
+
+    // Only digests and file choices survive the dialog. Reopen SAF and rebuild the snapshot after approval.
+    private fun <T> withSnapshot(
+        root: GitStatusEntry,
+        request: GitCommitRequest,
+        action: (Repository, GitStatusEntry, Review, PersonIdent) -> T,
+    ): T {
+        val identity = requireIdentity(request.authorName, request.authorEmail)
+        val message = request.message
         require(message.isNotBlank() && message.length <= MAX_MESSAGE_CHARS && message.none { it.isISOControl() && it !in "\t\r\n" }) {
             "Git 提交说明须为 1 至 $MAX_MESSAGE_CHARS 个字符的非空文本"
         }
+        remainingBytes = 512L * 1024 * 1024
+        remainingEntries = 100_000
         copied.clear()
         originals.clear()
         referenceOriginals.clear()
+        referencePaths.clear()
         worktreeFiles.clear()
         worktreeDirectories.clear()
         val rootChildren = children(root)
@@ -69,13 +112,16 @@ internal class ProjectGitWrite(
         val snapshot = ProjectBuildSnapshot(Files.createTempDirectory(cacheDirectory.toPath(), "git-write-").toFile())
         return snapshot.use {
             val gitDir = snapshot.root.resolve(Constants.DOT_GIT).apply { mkdir() }
-            val staged = try {
+            try {
                 prepareGitDirectory(git, gitDir)
                 recordSnapshot(gitDir)
                 // JGit's default system config discovery could launch a host git executable.
                 FS.DETECTED.setGitSystemConfig(null)
                 FileRepositoryBuilder().setGitDir(gitDir).setWorkTree(snapshot.root).setMustExist(true).build()
-                    .use { repository -> createCommit(repository, root, rootChildren, message, identity) }
+                    .use { repository ->
+                        val review = review(repository, root, rootChildren, git, request)
+                        action(repository, git, review, identity)
+                    }
             } catch (error: UncheckedIOException) {
                 throw error.cause ?: error
             } catch (error: ProjectAccessException) {
@@ -85,18 +131,22 @@ internal class ProjectGitWrite(
             } catch (error: IOException) {
                 throw ProjectAccessException("无法读取或写入完整的 Git 提交：${error.message.orEmpty()}", error)
             }
-            writeBack(git, gitDir, staged)
-            ProjectGitCommitResult(staged.id, staged.committed, staged.excluded)
         }
     }
 
-    private fun createCommit(
+    private class Review(
+        val snapshot: GitCommitSnapshot,
+        val index: Map<String, DirCacheEntry>,
+        val staged: Map<String, DirCacheEntry?>,
+    )
+
+    private fun review(
         repository: Repository,
         root: GitStatusEntry,
         rootChildren: Map<String, GitStatusEntry>,
-        message: String,
-        identity: PersonIdent,
-    ): StagedCommit {
+        git: GitStatusEntry,
+        request: GitCommitRequest,
+    ): Review {
         val entries = LinkedHashMap<String, DirCacheEntry>()
         val intentToAdd = mutableSetOf<String>()
         val index = repository.readDirCache()
@@ -114,83 +164,118 @@ internal class ProjectGitWrite(
         val diff = IndexDiff(repository, Constants.HEAD, ProviderTreeIterator(repository, treeEntries(rootChildren, "", setOf(root.id))))
         diff.diff()
         requireMatchingWorkingTreePathTypes(repository)
-        // The rebuilt index becomes the commit tree, so what is already staged is a candidate as well; otherwise it
-        // would enter the commit without ever passing allowsFile.
         val staged = stagedDifferences(repository, index, entries)
-        val changed = staged.keys + diff.modified + diff.missing + (diff.untracked - diff.ignoredNotInIndex) + intentToAdd
-        val excluded = changed.filterNot(ProjectRepositoryContext::allowsFile).sorted()
-        val included = changed - excluded.toSet()
-        if (included.isEmpty()) {
-            throw ProjectAccessException(
-                if (excluded.isEmpty()) "所选工程没有可提交的改动" else "所有改动都受保护，未提交：${excluded.take(20).joinToString()}",
-            )
-        }
-        // A protected path keeps what HEAD holds, so a staged change to it must not reach the commit.
-        for (path in excluded) {
-            if (path !in staged) continue
-            val head = staged.getValue(path)
-            when {
-                head == null -> entries.remove(path)
-                head.fileMode == FileMode.TREE -> throw ProjectAccessException("受保护路径 $path 在 HEAD 中是目录，无法在提交中保持原样")
-                else -> entries[path] = head
-            }
-        }
-        val committed = mutableListOf<String>()
-        repository.newObjectInserter().use { inserter ->
-            for (path in included.sorted()) {
+        val untracked = diff.untracked - diff.ignoredNotInIndex
+        val unstaged = diff.modified + diff.missing + untracked + intentToAdd
+        val files = ObjectInserter.Formatter().use { formatter ->
+            (staged.keys + unstaged).sorted().mapNotNull { path ->
                 checkCancelled()
                 val entry = entries[path]
+                val head = if (path in staged) staged[path] else entry
+                val excluded = !ProjectRepositoryContext.allowsFile(path)
+                val stagedChange = if (path !in staged || path in intentToAdd) null else when {
+                    entry == null -> GitCommitChange.DELETE
+                    head == null -> GitCommitChange.ADD
+                    else -> GitCommitChange.MODIFY
+                }
                 val document = worktreeFiles[path]
-                // HEAD holds the path unless the index already agrees with HEAD and lacks it.
-                val inHead = if (path in staged) staged.getValue(path) != null else entry != null
-                when {
-                    // JGit never inspects these entries, so their staged content is all that can be committed.
-                    entry != null && (entry.isAssumeValid || entry.isSkipWorkTree) -> if (path in staged) committed += path
-                    document != null -> {
-                        val bytes = readAll(document, path, MAX_BLOB_BYTES)
-                        entries[path] = DirCacheEntry(path).apply {
-                            // The provider cannot report an executable bit, so an existing entry keeps its recorded mode.
-                            fileMode = entry?.fileMode ?: FileMode.REGULAR_FILE
-                            setObjectId(inserter.insert(Constants.OBJ_BLOB, bytes))
-                            setLength(bytes.size.toLong())
-                            // The provider exposes no usable timestamp, so the entry is never racily clean.
-                            setLastModified(Instant.EPOCH)
+                val bytes = if (document != null && !excluded) readAll(document, path, MAX_BLOB_BYTES) else null
+                val workingChange = when {
+                    path !in unstaged || entry?.isAssumeValid == true || entry?.isSkipWorkTree == true -> null
+                    document == null -> if (head == null) null else GitCommitChange.DELETE
+                    head == null -> GitCommitChange.ADD
+                    bytes != null && (entry?.fileMode ?: head.fileMode) == head.fileMode &&
+                        formatter.idFor(Constants.OBJ_BLOB, bytes) == head.objectId -> null
+                    else -> GitCommitChange.MODIFY
+                }
+                if (stagedChange == null && workingChange == null) return@mapNotNull null
+                GitCommitFile(path, stagedChange, workingChange, bytes?.studioDigest(), path in untracked,
+                    path in unstaged, excluded)
+            }
+        }
+        val head = repository.resolve(Constants.HEAD)?.name
+        val controls = studioDigest(buildString {
+            append(head)
+            for ((path, bytes) in (originals + referenceOriginals).toSortedMap()) {
+                append('\u0000').append(path).append('\u0000').append(bytes.studioDigest())
+            }
+        })
+        val repositoryId = studioDigest(listOf(repositoryKey, root.id, git.id).joinToString("\u0000"))
+        val snapshot = GitCommitSnapshot(repositoryId, repository.fullBranch.orEmpty(), head, controls, request.digest, files)
+        return Review(snapshot, entries, staged)
+    }
+
+    private fun createCommit(
+        repository: Repository,
+        review: Review,
+        selected: Map<String, GitCommitSource>,
+        message: String,
+        identity: PersonIdent,
+    ): ProjectGitCommitResult {
+        // The private commit tree starts at HEAD. The provider index starts at the user's original index.
+        val tree = review.index.toMutableMap()
+        val finalIndex = review.index.toMutableMap()
+        for ((path, head) in review.staged) {
+            if (selected[path] == GitCommitSource.STAGED) continue
+            if (head == null) tree.remove(path) else tree[path] = head
+        }
+        repository.newObjectInserter().use { inserter ->
+            for (file in review.snapshot.files) {
+                checkCancelled()
+                val path = file.path
+                when (selected[path]) {
+                    null -> continue
+                    GitCommitSource.STAGED -> {
+                        if (file.excluded || file.staged == null) changed()
+                        review.index[path]?.let { repository.open(it.objectId, Constants.OBJ_BLOB) }
+                    }
+                    GitCommitSource.WORKTREE -> {
+                        if (file.excluded || file.working == null) changed()
+                        if (file.working == GitCommitChange.DELETE) {
+                            tree.remove(path)
+                            finalIndex.remove(path)
+                        } else {
+                            val document = worktreeFiles[path] ?: changed()
+                            val bytes = readAll(document, path, MAX_BLOB_BYTES)
+                            if (bytes.studioDigest() != file.worktreeHash) changed()
+                            val entry = DirCacheEntry(path).apply {
+                                fileMode = review.index[path]?.fileMode ?: tree[path]?.fileMode ?: FileMode.REGULAR_FILE
+                                setObjectId(inserter.insert(Constants.OBJ_BLOB, bytes))
+                                setLength(bytes.size.toLong())
+                                setLastModified(Instant.EPOCH)
+                            }
+                            tree[path] = entry
+                            finalIndex[path] = entry
                         }
-                        committed += path
                     }
-                    // The working tree decides: a path it no longer holds is committed as deleted.
-                    entry != null -> {
-                        entries.remove(path)
-                        if (inHead) committed += path
-                    }
-                    inHead -> committed += path
                 }
             }
             inserter.flush()
         }
-        if (committed.isEmpty()) throw ProjectAccessException("所选工程没有可提交的改动")
+        writeIndex(repository, tree)
+        val commit = Git.wrap(repository).commit().setMessage(message).setAuthor(identity).setCommitter(identity).call()
+        if (GitCommitSource.WORKTREE in selected.values) {
+            writeIndex(repository, finalIndex)
+        }
+        val files = review.snapshot.files
+        return ProjectGitCommitResult(commit.name, selected.keys.sorted(), files.filter { it.excluded }.map { it.path },
+            files.filter { !it.excluded && it.path !in selected }.map { it.path })
+    }
+
+    private fun writeIndex(repository: Repository, entries: Map<String, DirCacheEntry>) {
         val dirCache = repository.lockDirCache()
         try {
             val builder = dirCache.builder()
             for (entry in entries.values) builder.add(entry)
             if (!builder.commit()) throw ProjectAccessException("无法写入 Git 索引")
         } catch (error: DirCacheNameConflictException) {
-            dirCache.unlock()
-            // JGit reports this as a bare IllegalStateException, which would reach the caller as an unclassified failure.
             throw ProjectAccessException(
                 "Git 索引中存在同名冲突的路径 ${error.path1} 与 ${error.path2}，无法安全提交；请先在外部 Git 客户端中解决该冲突",
                 error,
             )
-        } catch (error: Exception) {
+        } finally {
             dirCache.unlock()
-            throw error
         }
-        val commit = Git.wrap(repository).commit()
-            .setMessage(message)
-            .setAuthor(identity)
-            .setCommitter(identity)
-            .call()
-        return StagedCommit(commit.name, committed, excluded)
     }
 
     /**
@@ -296,26 +381,48 @@ internal class ProjectGitWrite(
     }
 
     /** Writes the new objects before the index and the reference, so an interrupted run never points at a missing tree. */
-    private fun writeBack(git: GitStatusEntry, gitDir: File, staged: StagedCommit) {
+    private fun writeBack(
+        root: GitStatusEntry,
+        git: GitStatusEntry,
+        gitDir: File,
+        staged: ProjectGitCommitResult,
+        approved: GitCommitApproval,
+    ) {
+        // A staged-only commit leaves even index extensions and stat cache bytes untouched.
+        val updateIndex = GitCommitSource.WORKTREE in approved.selected.values
         val writes = gitDir.walkTopDown()
             .filter { it.isFile }
             .map { it.relativeTo(gitDir).path.replace('\\', '/') }
             // Only metadata the reader recognizes goes back; JGit also drops COMMIT_EDITMSG into the snapshot.
+            .filter { it != "index" || updateIndex }
             .filter { path -> COMMIT_METADATA.matches(path) && (path !in copied || originals[path]?.contentEquals(gitDir.resolve(path).readBytes()) == false) }
             .sortedWith(compareBy({ writeOrder(it) }, { it }))
             .toList()
-        // Loose objects are content addressed, so only the control files can lose a concurrent change.
-        for (path in writes) if (!path.startsWith("objects/")) verifyUnchanged(git, path)
+        val files = approved.snapshot.files
+        verifyFiles(root, files)
+        verifyControls(root, git)
         var written = 0
         try {
             for (path in writes) {
-                write(path, gitDir.resolve(path).readBytes())
+                checkCancelled()
+                val bytes = gitDir.resolve(path).readBytes()
+                val control = !path.startsWith("objects/")
+                // Object writes may be slow. Check again before replacing the index or moving a ref.
+                if (control) {
+                    if (path != "index") verifyFiles(root, files.filter { it.path in approved.selected })
+                    verifyControls(root, git, path)
+                }
+                write(path, bytes)
                 written++
+                if (control) {
+                    originals[path] = bytes
+                    referenceOriginals.remove(path)
+                }
             }
         } catch (error: Exception) {
             throw ProjectGitRepositoryUncertain(
                 "Git 仓库需要人工核对：提交 ${staged.id} 的元数据只写入了 $written/${writes.size} 个文件" +
-                    "（中断于 .git/${writes.getOrNull(written).orEmpty()}：${error.message.orEmpty()}）。" +
+                    "（中断于 .git/${writes.getOrNull(written).orEmpty()}）。" +
                     "不要重试 git_commit，也不要清理已写入的文件；请在外部 Git 客户端中运行 git fsck 与 git status，" +
                     "核对 .git/objects、.git/index 与引用一致后再决定是否重新提交。",
                 error,
@@ -323,16 +430,42 @@ internal class ProjectGitWrite(
         }
     }
 
-    private fun verifyUnchanged(git: GitStatusEntry, path: String) {
-        var document: GitStatusEntry? = git
-        for (segment in path.split('/')) document = document?.let { children(it)[segment] }
-        val original = referenceOriginals[path] ?: originals[path]
-        val unchanged = when {
-            document == null -> original == null
-            original == null -> false
-            else -> readAll(document, ".git/$path", Long.MAX_VALUE).contentEquals(original)
+    private fun verifyFiles(root: GitStatusEntry, files: List<GitCommitFile>) {
+        val directories = mutableMapOf<String, Map<String, GitStatusEntry>>()
+        for (file in files) {
+            if (file.excluded) continue
+            var document: GitStatusEntry? = root
+            for (segment in file.path.split('/')) document = document?.let {
+                directories.getOrPut(it.id) { children(it) }[segment]
+            }
+            if (document?.directory == true || document?.let { stream(it, file.path).studioHash() } != file.worktreeHash)
+                changed()
         }
-        if (!unchanged) throw ProjectAccessException("Git 仓库在提交期间被外部修改：.git/$path，本次提交未写入")
+    }
+
+    private fun verifyControls(root: GitStatusEntry, git: GitStatusEntry, next: String? = null) {
+        if (children(root)[Constants.DOT_GIT]?.id != git.id) changed()
+        val directories = mutableMapOf<String, Map<String, GitStatusEntry>>()
+        val paths = (CONTROL_PATHS + referencePaths).toMutableSet()
+        if (next != null) {
+            paths.remove(next)
+            paths.add(next)
+        }
+        for (path in paths) {
+            var document: GitStatusEntry? = git
+            for (segment in path.split('/')) document = document?.let {
+                val entries = directories.getOrPut(it.id) { children(it) }
+                if ("$segment.lock" in entries) throw ProjectAccessException("Git 正在更新 .git/$path，请稍后重新确认")
+                entries[segment]
+            }
+            val original = referenceOriginals[path] ?: originals[path]
+            val unchanged = when {
+                document == null -> original == null
+                original == null -> false
+                else -> stream(document, ".git/$path").studioHash() == original.studioDigest()
+            }
+            if (!unchanged) throw ProjectAccessException("Git 仓库在提交期间被外部修改：.git/$path，请重新确认")
+        }
     }
 
     private fun requireIdentity(name: String, email: String): PersonIdent {
@@ -351,7 +484,11 @@ internal class ProjectGitWrite(
             throw ProjectAccessException("此 Git 工作区使用当前文件提供程序无法核实的引用或共享元数据格式")
         }
         val config = Config()
-        metadata["config"]?.let { config.fromText(readControlFile(it, ".git/config")) }
+        metadata["config"]?.let {
+            val raw = readControlBytes(it, ".git/config")
+            originals["config"] = raw
+            config.fromText(raw.toString(Charsets.UTF_8).removePrefix("\uFEFF"))
+        }
         val objectFormat = config.getString("extensions", null, "objectFormat")
         if (config.getInt("core", "repositoryFormatVersion", 0) > 1 ||
             (objectFormat != null && objectFormat != "sha1") || config.getString("extensions", null, "refStorage") != null
@@ -417,7 +554,7 @@ internal class ProjectGitWrite(
         for (file in gitDir.walkTopDown().filter { it.isFile }) {
             val path = file.relativeTo(gitDir).path.replace('\\', '/')
             copied += path
-            if (path == "index" || path == "HEAD" || path.startsWith("refs/")) originals[path] = file.readBytes()
+            if ((path in CONTROL_PATHS && path != "config") || path.startsWith("refs/")) originals[path] = file.readBytes()
         }
     }
 
@@ -429,7 +566,7 @@ internal class ProjectGitWrite(
         visited: MutableSet<String>,
     ) {
         if (visited.size == 5 || !visited.add(path)) throw ProjectAccessException("Git HEAD 包含循环或过深的符号引用")
-        // verifyUnchanged compares provider bytes, so they are kept before the snapshot copy is normalized.
+        // The control check compares provider bytes retained before normalizing the snapshot copy.
         val raw = readControlBytes(document, ".git/$path")
         referenceOriginals[path] = raw
         val value = raw.toString(Charsets.UTF_8).removePrefix("\uFEFF").trim()
@@ -439,6 +576,7 @@ internal class ProjectGitWrite(
                 !Repository.isValidRefName(reference) || reference.split('/').any { !safeName(it) }
             ) throw ProjectAccessException(".git/$path 包含无效的 SHA-1 对象 ID 或引用")
             var referenced: GitStatusEntry? = git
+            referencePaths += reference
             for (segment in reference.split('/')) referenced = referenced?.let { children(it)[segment] }
             referenced?.let { copyReference(git, it, reference, target, visited) }
         }
@@ -446,9 +584,6 @@ internal class ProjectGitWrite(
         local.parentFile?.mkdirs()
         local.writeText("$value\n")
     }
-
-    private fun readControlFile(document: GitStatusEntry, path: String): String =
-        readControlBytes(document, path).toString(Charsets.UTF_8).removePrefix("\uFEFF")
 
     private fun readControlBytes(document: GitStatusEntry, path: String): ByteArray = stream(document, path).use {
         val output = ByteArrayOutputStream()
@@ -611,9 +746,8 @@ internal class ProjectGitWrite(
         }
     }
 
-    private data class StagedCommit(val id: String, val committed: List<String>, val excluded: List<String>)
-
     private companion object {
+        val CONTROL_PATHS = setOf("HEAD", "index", "config", "packed-refs", "shallow", "info/exclude", "info/attributes")
         const val MAX_MESSAGE_CHARS = 4096
         const val MAX_IDENTITY_CHARS = 100
         const val MAX_BLOB_BYTES = 16L * 1024 * 1024

@@ -12,7 +12,10 @@
 - Editing, built-in JUnit, and APK build are project-specific. Wrapper projects require the compatible worker/toolchain. The multi-project task can list Gradle tasks or run an explicitly selected test job; arbitrary Gradle task operations are unavailable. Gradle executes the selected project's own build scripts. Submission is not a passed test.
 - APKs are archived under the project that produced them. Multi-project mode does not install or launch apps, automate UI, upload or push code, or perform a cross-project atomic rollback. Project attachments and delegated cross-project scripts are not included.
 - **只跑测试，不安装** stops further writes, new Gradle submissions, and APK delivery across the frozen list. It does not automatically test every project. It can run a targeted built-in test or inspect a previously submitted Wrapper test. Work completed before the change is retained.
-- After an interruption, review per-project changes and job receipts before continuing or opening a new task. Unconfirmed mutations are not replayed automatically.
+- For an attachment or in-chat app acceptance, choose **本轮仅主工程** to keep the secondary list for the next turn. Cancelling the choice keeps the draft. A frozen multi-project turn cannot accept an attachment.
+- Queued and active turns reserve all their projects. A manual save already in progress finishes before execution starts. Other projects remain available for editing. Removing one secondary from a group leaves other groups intact. Forgetting a project removes its links in every group. The confirmation shows any remaining access through a separate grant.
+- A rejected patch with a verified zero-write receipt can be corrected after reading the file again. For uncertain writes, use **核对更改** to compare journal entries with the actual files, check outstanding jobs, cancel the original turn and submit only the remaining work.
+- A resumed question or plan needs a fresh decision before the next model call. Each project keeps its own test results and failure evidence. All projects share the task's repair budget. Repeating the same failure on the same input stops automatic repair.
 
 ## Acceptance
 

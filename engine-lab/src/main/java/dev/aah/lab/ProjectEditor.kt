@@ -52,8 +52,9 @@ internal fun ProjectEditor(project: CodingWorkspace, writable: Boolean = true, o
             ProjectFilePage(project.listFiles().lineSequence().filter(String::isNotEmpty).map { ProjectFile(it, null) }.toList())
         },
         openDocument = { path, _ -> ProjectEditorDocument(ProjectTextPage(project.readFile(path)), editable = true) },
-        saveFile = { path, content, creating ->
-            check(!creating || path !in project.listFiles().lineSequence()) { "此文件已存在 $path" }
+        saveFile = { path, content, original ->
+            if (original == null) check(path !in project.listFiles().lineSequence()) { "此文件已存在 $path" }
+            else checkEditorBaseline(project.readFile(path), original)
             project.writeFile(path, content)
             null
         },
@@ -63,7 +64,10 @@ internal fun ProjectEditor(project: CodingWorkspace, writable: Boolean = true, o
 }
 
 @Composable
-internal fun ProjectEditor(project: AndroidProjectTree, writable: Boolean = true, initialPath: String? = null, onSaved: (ProjectFileChange) -> Unit, onClose: () -> Unit) {
+internal fun ProjectEditor(
+    project: AndroidProjectTree, queue: StudioQueue, writable: Boolean, initialPath: String? = null,
+    onSaved: (ProjectFileChange) -> Unit, onClose: () -> Unit,
+) {
     if (initialPath != null && initialPath.isStudioArchivePreview()) {
         StudioArchivePreviewDialog(project.uri to initialPath, open = { project.openProjectArchive(initialPath) }, close = onClose)
         return
@@ -82,8 +86,13 @@ internal fun ProjectEditor(project: AndroidProjectTree, writable: Boolean = true
         listFiles = { directory, after -> project.browseRepository(directory, after, includeArchives = true, includeMedia = true) },
         openDocument = project::openEditorFile,
         canCreate = project::canCreateAppFiles,
-        saveFile = { path, content, creating ->
-            if (creating) project.createFile(path, content) else project.writeFile(path, content)
+        saveFile = { path, content, original ->
+            queue.withSelectedProjectWrite(project.uri) {
+                if (original == null) project.createFile(path, content) else {
+                    checkEditorBaseline(project.openEditorFile(path, null).page.content, original)
+                    project.writeFile(path, content)
+                }
+            }
         },
         onSaved = onSaved,
         onClose = onClose,
@@ -99,6 +108,10 @@ internal fun ProjectEditor(project: AndroidProjectTree, writable: Boolean = true
     }
 }
 
+private fun checkEditorBaseline(current: String, original: String) {
+    check(current == original) { "文件已在别处修改。请先复制要保留的改动，再重新打开文件。" }
+}
+
 @Composable
 private fun ProjectEditor(
     writable: Boolean,
@@ -108,7 +121,7 @@ private fun ProjectEditor(
     listFiles: (String, String) -> ProjectFilePage,
     openDocument: (String, ProjectTextPosition?) -> ProjectEditorDocument,
     canCreate: () -> Boolean = { true },
-    saveFile: (String, String, Boolean) -> ProjectFileChange?,
+    saveFile: (String, String, String?) -> ProjectFileChange?,
     onSaved: (ProjectFileChange) -> Unit,
     onClose: () -> Unit,
     openArchive: ((String) -> Unit)? = null,
@@ -226,7 +239,7 @@ private fun ProjectEditor(
     fun save() {
         if (loading || saving || !editable) return
         if (!writable) {
-            error = "当前工程任务正在执行，暂停后可保存"
+            error = "任务占用工程，暂时无法保存"
             return
         }
         val targetPath = path
@@ -238,10 +251,7 @@ private fun ProjectEditor(
         scope.launch {
             try {
                 val change = withContext(Dispatchers.IO) {
-                    if (!create) check(openDocument(targetPath, null).page.content == original) {
-                        "文件已在别处修改。请先复制要保留的改动，再重新打开文件。"
-                    }
-                    saveFile(targetPath, content, create)
+                    saveFile(targetPath, content, if (create) null else original)
                 }
                 // Keep the editor and selection alive. New input during the write stays unsaved.
                 savedCode = content

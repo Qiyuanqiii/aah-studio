@@ -21,6 +21,18 @@ import kotlinx.coroutines.withContext
 
 internal data class GradleApkResult(val apk: ProjectApk, val diagnostics: String, val testReport: String?)
 
+/** A reply with an explicit failed exit code, distinct from a lost or cancelled handoff. */
+internal class GradleBuildFailed(val exitCode: Int, message: String) : IllegalStateException(message)
+
+internal fun checkGradleBuildExit(exitCode: Int, diagnostics: String) {
+    check(exitCode != Int.MIN_VALUE) { "构建器没有返回有效退出码" }
+    if (exitCode == 0) return
+    val lines = diagnostics.lines()
+    val error = lines.firstOrNull { it.startsWith("e: ") || " error:" in it }
+        ?: lines.dropWhile { "* What went wrong:" !in it }.drop(1).take(8).joinToString("\n").trim()
+    throw GradleBuildFailed(exitCode, (error.ifBlank { "Gradle 构建失败" } + "\n" + diagnostics.takeLast(5500)).trim())
+}
+
 // A project without a Wrapper never needs a worker or a foreground Activity for this check.
 internal fun AndroidProjectTree.buildPreflight(
     tasks: List<String>? = null,
@@ -266,12 +278,7 @@ internal class GradleWorkerClient(
         val response = checkNotNull(result.data) { "构建器没有返回结果" }
         val diagnostics = response.getStringExtra("diagnostics").orEmpty().takeLast(12_000)
         try {
-            if (response.getIntExtra("exitCode", -1) != 0) {
-                val lines = diagnostics.lines()
-                val error = lines.firstOrNull { it.startsWith("e: ") || " error:" in it }
-                    ?: lines.dropWhile { "* What went wrong:" !in it }.drop(1).take(8).joinToString("\n").trim()
-                throw IllegalStateException((error.ifBlank { "Gradle 构建失败" } + "\n" + diagnostics.takeLast(5500)).trim())
-            }
+            checkGradleBuildExit(response.getIntExtra("exitCode", Int.MIN_VALUE), diagnostics)
             val uri = checkNotNull(response.data) { "Gradle 未返回可安装 APK。\n$diagnostics" }
             check(uri.scheme == "content" && activity.packageManager.resolveContentProvider(uri.authority.orEmpty(), 0)?.packageName == worker) {
                 "Gradle 构建器返回的 APK 地址无效"

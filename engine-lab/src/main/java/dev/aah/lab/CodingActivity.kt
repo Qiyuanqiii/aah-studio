@@ -162,7 +162,7 @@ open class CodingActivity : ComponentActivity() {
                         mode = TaskMode.PROJECT
                     }
                 }
-                var forgetWorkspace by rememberSaveable { mutableStateOf<Boolean?>(null) }
+                var removal by remember { mutableStateOf<ProjectGrantRemoval?>(null) }
                 var submitAfterSettings by rememberSaveable { mutableStateOf(false) }
                 var task by rememberSaveable { mutableStateOf("") }
                 var database by rememberSaveable { mutableStateOf<Uri?>(null) }
@@ -213,7 +213,8 @@ open class CodingActivity : ComponentActivity() {
                 var showConversationHistory by rememberSaveable { mutableStateOf(false) }
                 fun confirmForget(workspace: Boolean) {
                     wallpaperWindow.offer(null)
-                    forgetWorkspace = workspace
+                    try { removal = project.previewRemoval(workspace) }
+                    catch (failure: Exception) { notice = failure.message ?: "无法核对目录授权，请重试" }
                 }
                 fun openChanges(change: String?) {
                     wallpaperWindow.offer(null)
@@ -241,6 +242,14 @@ open class CodingActivity : ComponentActivity() {
                 }
                 val currentProject = project.uri?.toString()
                 val projectMode = mode == TaskMode.PROJECT
+                var primaryOnlyFor by rememberSaveable(currentProject) { mutableStateOf<String?>(null) }
+                var primaryOnlyReason by remember(currentProject) { mutableStateOf<StudioPrimaryOnlyReason?>(null) }
+                val primaryOnlyDraft = projectMode && currentProject != null && currentProject == primaryOnlyFor
+                val projectBusy = studioProjectReserved(currentProject, activeRecord, records)
+                val reserved = if (mode == TaskMode.CODE) {
+                    activeRecord?.scope?.mode == TaskMode.CODE ||
+                        records.any { it.scope.mode == TaskMode.CODE && it.phase == RunPhase.QUEUED }
+                } else projectBusy
                 val sameScope = when {
                     currentRecord?.run?.kind == RunKind.MODEL && modeScope != currentRecord.scope -> false
                     latestMode == null -> projectMode && currentProject != null && latestTitle == "本机构建 APK · " + project.name
@@ -436,18 +445,24 @@ open class CodingActivity : ComponentActivity() {
                     val instruction = task.trim()
                     if (!controlsEnabled || running || instruction.isEmpty()) return false
                     deskTab = DeskTab.SESSION
-                    val issue = draftFile.submissionIssue(attachmentTarget()?.toString(), attachments.projectAttachment)
+                    val target = attachmentTarget()?.toString()
+                    val issue = draftFile.submissionIssue(target, attachments.projectAttachment)
+                    val projects = studioTurnProjects(target, primaryOnlyFor, project.secondaryProjects.isNotEmpty(), !attachments.isEmpty)
                     when {
                         issue != null -> notice = issue
                         mode == TaskMode.PROJECT && project.uri == null -> chooseTree.launch(null)
+                        mode == TaskMode.PROJECT && currentProject != target -> notice = "工程已切换，请核对后再发送"
                         mode == TaskMode.NEW_PROJECT && project.workspaceUri == null -> chooseWorkspace.launch(null)
+                        projects == StudioTurnProjects.ASK_PRIMARY -> primaryOnlyReason = StudioPrimaryOnlyReason.ATTACHMENTS
                         settings == null -> {
                             submitAfterSettings = true
                             wallpaperWindow.offer(null)
                             editSettings = true
                         }
-                        else -> if (enqueue(instruction, mode, RunKind.MODEL, attachments, displayedRecord)) {
+                        else -> if (enqueue(instruction, mode, RunKind.MODEL, attachments, displayedRecord,
+                            primaryOnly = projects == StudioTurnProjects.PRIMARY_ONLY)) {
                             drafting = false
+                            primaryOnlyFor = null
                             task = ""
                             clearDocuments()
                             return true
@@ -458,6 +473,8 @@ open class CodingActivity : ComponentActivity() {
 
                 val snackbar = remember { SnackbarHostState() }
                 fun leaveDraft() {
+                    val previousPrimary = primaryOnlyFor
+                    primaryOnlyFor = null
                     if (task.isEmpty() && !hasAttachments) return
                     val previous = task
                     val other = attachments.copy(projectAttachment = null)
@@ -476,6 +493,7 @@ open class CodingActivity : ComponentActivity() {
                                     return@launch
                                 }
                                 task = previous
+                                primaryOnlyFor = previousPrimary?.takeIf { it == attachmentTarget()?.toString() }
                                 document = other.document
                                 shizukuDocument = other.shizukuDocument
                                 database = other.database
@@ -520,10 +538,18 @@ open class CodingActivity : ComponentActivity() {
                     }
                 }
 
-                fun prepareUiCheck() {
-                    showArtifactActions = false
+                fun prepareAcceptanceDraft() {
                     showMode(TaskMode.PROJECT)
                     if (task.isBlank()) task = "验收本工程已安装的应用，读取并概括可见控件。"
+                }
+
+                fun prepareUiCheck() {
+                    showArtifactActions = false
+                    if (!controlsEnabled || currentProject == null || currentProject != project.uri?.toString()) return
+                    if (studioTurnProjects(currentProject, primaryOnlyFor, project.secondaryProjects.isNotEmpty(),
+                            needsSingleProject = true) == StudioTurnProjects.ASK_PRIMARY) {
+                        primaryOnlyReason = StudioPrimaryOnlyReason.ACCEPTANCE
+                    } else prepareAcceptanceDraft()
                 }
 
                 val resourceActions = buildList {
@@ -561,7 +587,9 @@ open class CodingActivity : ComponentActivity() {
                     }
                 }
                 val attachmentChips: @Composable () -> Unit = {
-                    if (hasAttachments) StudioToolRow {
+                    if (hasAttachments || primaryOnlyDraft) StudioToolRow {
+                        if (primaryOnlyDraft) StudioAttachmentChip("本轮仅主工程", StudioSymbol.Folder, controlsEnabled,
+                            remove = { primaryOnlyFor = null })
                         if (draftFile.visible) StudioSafChip(draftFile.selected, project.name, controlsEnabled,
                             choose = chooseSaf, remove = draftFile::clear)
                         if (attachments.hasDocument) StudioAttachmentChip(documentName, StudioSymbol.File, controlsEnabled, remove = {
@@ -631,9 +659,8 @@ open class CodingActivity : ComponentActivity() {
                 } else null
                 val review: () -> Unit = { openChanges(null) }
                 val preflight = rememberBuildPreflightAction(project, gradleWorker) { notice = it }
-                val importSkill = rememberStudioSkillPicker(project, changeJournal,
-                    writable = controlsEnabled && currentProject != null && activeTask?.record?.target != currentProject &&
-                        records.none { it.target == currentProject && it.phase == RunPhase.QUEUED },
+                val importSkill = rememberStudioSkillPicker(queue, changeJournal,
+                    writable = controlsEnabled && currentProject != null && !projectBusy,
                     onChanged = { fileRevision++ },
                     onReview = ::openChanges,
                     report = { notice = it })
@@ -651,7 +678,7 @@ open class CodingActivity : ComponentActivity() {
                         add(StudioProjectAction(StudioSymbol.Key, "构建签名 APK", run = ::buildManuallySigned))
                         add(StudioProjectAction(StudioSymbol.Check, "构建预检", run = preflight))
                         add(StudioProjectAction(StudioSymbol.Git, "变更审阅", run = review))
-                        add(StudioProjectAction(StudioSymbol.Download, "导入技能", run = importSkill))
+                        add(StudioProjectAction(StudioSymbol.Download, "导入技能", !projectBusy, run = importSkill))
                         if (visibleRecord?.delivery != null) {
                             add(StudioProjectAction(StudioSymbol.Package, deliveryTitle) { showDelivery = true })
                         }
@@ -666,7 +693,7 @@ open class CodingActivity : ComponentActivity() {
                     }
                     if (approvalMode == ApprovalMode.FULL && (mode == TaskMode.CODE ||
                         (mode == TaskMode.PROJECT && project.uri != null))) {
-                        add(StudioProjectAction(StudioSymbol.Terminal, "运行工程脚本", activeTask == null) { editScript = true })
+                        add(StudioProjectAction(StudioSymbol.Terminal, "运行工程脚本", !reserved) { editScript = true })
                     }
                 }
                 val recent = key(modeScope) {
@@ -808,7 +835,7 @@ open class CodingActivity : ComponentActivity() {
                 val privateSurface = editSettings || showExtensionSettings || pendingApproval != null || agentPrompt != null ||
                     selectingDirectory || wallpaperFileRequests.isNotEmpty() || wallpaperPermissionPrompt ||
                     exportingApk != null || editFiles || editScript || previewDatabase || reviewingChanges ||
-                    forgetWorkspace != null || showConversationHistory || showProjectRoster || secondaryPickerOwner != null ||
+                    removal != null || primaryOnlyReason != null || showConversationHistory || showProjectRoster || secondaryPickerOwner != null ||
                     showTestsOnly || showArtifactActions || showShizukuFiles || showGradleJobs || showDelivery
                 val visual = LocalStudioVisuals.current
                 val wallpaperTint = studioWallpaperTint(
@@ -840,7 +867,7 @@ open class CodingActivity : ComponentActivity() {
                         ) { displayedTab ->
                             when (displayedTab) {
                                 DeskTab.SESSION -> session()
-                                DeskTab.FILES -> DeskFiles(project, controlsEnabled, select = { chooseTree.launch(project.uri) },
+                                DeskTab.FILES -> DeskFiles(project, controlsEnabled, projectBusy, select = { chooseTree.launch(project.uri) },
                                     open = ::openProjectFile, forget = { confirmForget(false) },
                                     createProject = ::beginProject, onReview = review, importSkill = importSkill, refreshKey = fileRevision,
                                     onTaskProjects = ::openProjectRoster)
@@ -864,7 +891,8 @@ open class CodingActivity : ComponentActivity() {
                             onSettings = ::openSettings,
                         ) { displayedPage ->
                             if (displayedPage == StudioPage.PROJECTS) {
-                                StudioProjects(project = project, enabled = controlsEnabled, onReview = review, importSkill = importSkill,
+                                StudioProjects(project = project, enabled = controlsEnabled, reserved = projectBusy,
+                                    onReview = review, importSkill = importSkill,
                                     onGradle = gradleJobs, openProject = { showMode(TaskMode.PROJECT) },
                                     createProject = ::beginProject,
                                     chooseProject = { chooseTree.launch(project.uri) },
@@ -883,6 +911,19 @@ open class CodingActivity : ComponentActivity() {
                 if (showArtifactActions) project.apk?.let { artifact ->
                     StudioArtifactSheet(artifact, controlsEnabled, buildScreenshot, ::install, ::export,
                         verify = ::prepareUiCheck, dismiss = { showArtifactActions = false })
+                }
+                primaryOnlyReason?.let { reason ->
+                    StudioPrimaryOnlyDialog(project.name, reason,
+                        enabled = controlsEnabled && (reason != StudioPrimaryOnlyReason.ATTACHMENTS || !running),
+                        onClose = { primaryOnlyReason = null }) {
+                        primaryOnlyReason = null
+                        if (currentProject == null || currentProject != project.uri?.toString()) {
+                            notice = "工程已切换，请重新确认"
+                        } else {
+                            primaryOnlyFor = currentProject
+                            if (reason == StudioPrimaryOnlyReason.ATTACHMENTS) submit() else prepareAcceptanceDraft()
+                        }
+                    }
                 }
                 if (showConversationHistory && modeScope != null) {
                     StudioProjectHistoryDialog(modeScope, taskStore, savedTask?.sessionId,
@@ -915,17 +956,21 @@ open class CodingActivity : ComponentActivity() {
                     shizukuDocument = snapshot
                 }) { showShizukuFiles = false }
                 if (previewDatabase) database?.let { DatabasePreview(it) { previewDatabase = false } }
-                val projectBusy = activeTask?.record?.target?.let { it == project.uri?.toString() } == true
-                val reserved = if (mode == TaskMode.CODE) activeTask?.record?.scope?.mode == TaskMode.CODE else projectBusy
                 if (reviewingChanges) project.uri?.let { uri ->
                     ProjectChangesDialog(remember(uri) { AndroidProjectTree(applicationContext, uri) },
-                        changeJournal, initialId = reviewId, writable = !projectBusy, onChanged = { project.rememberApk(null); fileRevision++ },
+                        changeJournal, queue, initialId = reviewId, writable = !projectBusy,
+                        onChanged = { if (project.uri == uri) project.rememberApk(null); fileRevision++ },
                         onClose = { reviewingChanges = false; reviewId = null })
                 }
                 if (editScript && !reserved && approvalMode == ApprovalMode.FULL) {
                     ProjectScriptDialog(run = { script, path ->
-                        val tool = if (mode == TaskMode.PROJECT) AndroidProjectTools(this@CodingActivity, AndroidProjectTree(applicationContext, project.uri!!), ::line) {}
-                            else CodingWorkspace(this@CodingActivity, directory, report = {})
+                        val tool = if (mode == TaskMode.PROJECT) {
+                            val target = requireNotNull(currentProject)
+                            check(project.uri?.toString() == target && !queue.projectReserved(target)) {
+                                "工程已切换或被任务占用，请稍后重试"
+                            }
+                            AndroidProjectTools(this@CodingActivity, AndroidProjectTree(applicationContext, Uri.parse(target)), ::line) {}
+                        } else CodingWorkspace(this@CodingActivity, directory, report = {})
                         tool.runScript(script, path)
                     }, close = { editScript = false })
                 }
@@ -945,10 +990,11 @@ open class CodingActivity : ComponentActivity() {
                             }
                         },
                         primaryOwner = project.uri,
-                        onRemove = { id, owner ->
+                        onRemove = { root, owner ->
                             if (canEditProjectRoster && owner != null && project.uri == owner) {
                                 try {
-                                    project.removeSecondary(id, expectedPrimary = owner)
+                                    check(project.secondaryProjects.any { it.sameGrant(root) }) { "工程授权已变化，请重新核对" }
+                                    project.removeSecondary(root.id, expectedPrimary = owner)
                                     rosterFeedback = ""
                                 } catch (failure: Exception) {
                                     rosterError = true
@@ -966,25 +1012,18 @@ open class CodingActivity : ComponentActivity() {
                         feedback = rosterFeedback, feedbackIsError = rosterError,
                     )
                 }
-                forgetWorkspace?.let { workspace ->
-                    AlertDialog(onDismissRequest = { forgetWorkspace = null }, title = { Text(if (workspace) "移除工作区授权？" else "移除工程授权？") },
-                        text = {
-                            val name = if (workspace) project.workspaceName else project.name
-                            Text("源码保留在「$name」。重新使用时需再次授权，关联的本地 APK 需重新构建。")
-                        },
-                        confirmButton = { TextButton(onClick = {
-                            if (workspace) {
-                                project.forgetWorkspace()
-                                if (mode == TaskMode.NEW_PROJECT || project.uri == null) {
-                                    mode = if (project.uri == null) TaskMode.CODE else TaskMode.PROJECT
-                                }
-                            } else {
-                                project.forget()
-                                if (mode == TaskMode.PROJECT) mode = TaskMode.CODE
-                            }
-                            forgetWorkspace = null
-                        }) { Text("移除授权") } },
-                        dismissButton = { TextButton(onClick = { forgetWorkspace = null }) { Text("取消") } })
+                removal?.let { request ->
+                    StudioGrantRemovalDialog(request, onClose = { removal = null }) {
+                        removal = null
+                        try {
+                            project.forget(request)
+                            if (request.workspace && mode == TaskMode.NEW_PROJECT) {
+                                mode = if (project.uri == null) TaskMode.CODE else TaskMode.PROJECT
+                            } else if (mode == TaskMode.PROJECT && project.uri == null) mode = TaskMode.CODE
+                        } catch (failure: Exception) {
+                            notice = failure.message ?: "移除授权失败，请重试"
+                        }
+                    }
                 }
                 // Connection and permission settings are shared, even when viewing another conversation.
                 val settingsEditable = !running && activeTask == null
@@ -1029,8 +1068,8 @@ open class CodingActivity : ComponentActivity() {
                 if (editFiles) {
                     if (mode == TaskMode.PROJECT && project.uri != null) {
                         val tree = remember(project.uri) { AndroidProjectTree(this@CodingActivity, requireNotNull(project.uri)) }
-                        ProjectEditor(tree, initialPath = editorPath, writable = !reserved, onSaved = { change ->
-                            externalProject.rememberApk(null)
+                        ProjectEditor(tree, queue, initialPath = editorPath, writable = !projectBusy, onSaved = { change ->
+                            if (externalProject.uri == tree.uri) externalProject.rememberApk(null)
                             fileRevision++
                             line(change.summary)
                         }, onClose = { editFiles = false; editorPath = null })
@@ -1233,7 +1272,7 @@ open class CodingActivity : ComponentActivity() {
     private fun enqueue(
         title: String, mode: TaskMode, kind: RunKind,
         attachments: StudioTurnAttachments = StudioTurnAttachments(), displayed: StudioTaskRecord? = null,
-        releaseBuild: Boolean = false,
+        releaseBuild: Boolean = false, primaryOnly: Boolean = false,
     ): Boolean {
         val submitted = try {
             val model = settings.takeIf { kind == RunKind.MODEL }
@@ -1251,7 +1290,7 @@ open class CodingActivity : ComponentActivity() {
                 limits.getInt("minutes", 30), limits.getInt("repairs", 3),
                 engine = if (kind == RunKind.MODEL) defaultEngine else AgentEngineKind.CODEX, releaseBuild = releaseBuild)
             try {
-                queue.submit(record.copy(run = run, hasTurnAttachments = !attachments.isEmpty), attachments)
+                queue.submit(record.copy(run = run, hasTurnAttachments = !attachments.isEmpty), attachments, primaryOnly = primaryOnly)
             } catch (failure: Exception) {
                 // register() publishes this fresh turn ID before attempting to start the service.
                 // Do not release an accepted snapshot if that subsequent step fails.

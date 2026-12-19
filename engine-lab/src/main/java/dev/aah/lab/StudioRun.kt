@@ -73,6 +73,16 @@ internal data class StudioRun(
     init { require(!releaseBuild || kind == RunKind.BUILD) { "仅手动构建可选择自有签名" } }
 
     val remaining get() = minutes * 60000L - elapsed
+
+    fun resumeAfterConfirmation(strict: Boolean, extra: Boolean): StudioRun {
+        if (phase.group != 1 || (phase == RunPhase.BUDGET && !extra)) return this
+        val extend = phase == RunPhase.BUDGET && extra
+        return copy(phase = RunPhase.QUEUED, queued = System.currentTimeMillis(),
+            approval = if (strict || pending.isNotEmpty()) ApprovalMode.REQUEST else approval,
+            limit = limit + if (extend) 24 else 0, minutes = minutes + if (extend) 12 else 0,
+            rounds = rounds + if (extend) 1 else 0).note("用户确认继续")
+    }
+
     fun note(text: String) = copy(log = (log + redactTaskText(text).take(2200) + "\n").takeLast(24000))
 
     fun interrupted(readOnly: Boolean): StudioRun = when {

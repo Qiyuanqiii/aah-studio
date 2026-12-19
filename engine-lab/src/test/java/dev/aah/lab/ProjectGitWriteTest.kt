@@ -4,6 +4,8 @@ import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.lib.Constants
 import org.eclipse.jgit.treewalk.TreeWalk
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -30,7 +32,7 @@ class ProjectGitWriteTest {
             project.resolve("ignored").apply { mkdir() }.resolve("secret.txt").writeText("ignored\n")
 
             val written = mutableListOf<String>()
-            val result = writer(project, written).commit(project.entry(), "second commit", "Author", "author@example.com")
+            val result = writer(project, written).commitAll(project.entry(), "second commit", "Author", "author@example.com")
 
             assertEquals(listOf(".gitignore", "added.txt", "deleted.txt", "kept.txt"), result.committed)
             assertTrue(result.excluded.isEmpty())
@@ -52,7 +54,7 @@ class ProjectGitWriteTest {
         Git.init().setDirectory(project).call().use {
             project.resolve("first.txt").writeText("content\n")
             val written = mutableListOf<String>()
-            val result = writer(project, written).commit(project.entry(), "first commit", "Author", "author@example.com")
+            val result = writer(project, written).commitAll(project.entry(), "first commit", "Author", "author@example.com")
 
             assertEquals(listOf("first.txt"), result.committed)
             assertTrue("index" in written)
@@ -74,11 +76,11 @@ class ProjectGitWriteTest {
             )
             for ((name, email) in identities) {
                 val error = assertThrows(IllegalArgumentException::class.java) {
-                    git.commit(project.entry(), "message", name, email)
+                    git.commitAll(project.entry(), "message", name, email)
                 }
                 assertTrue(error.message.orEmpty(), "author" in error.message.orEmpty())
             }
-            assertThrows(IllegalArgumentException::class.java) { git.commit(project.entry(), "  ", "Author", "author@example.com") }
+            assertThrows(IllegalArgumentException::class.java) { git.commitAll(project.entry(), "  ", "Author", "author@example.com") }
 
             assertTrue(written.isEmpty())
             assertEquals(listOf("file.txt"), Git.open(project).use { it.status().call().untracked.toList() })
@@ -94,7 +96,7 @@ class ProjectGitWriteTest {
 
             val written = mutableListOf<String>()
             val error = assertThrows(ProjectAccessException::class.java) {
-                writer(project, written).commit(project.entry(), "message", "Author", "author@example.com")
+                writer(project, written).commitAll(project.entry(), "message", "Author", "author@example.com")
             }
             assertTrue(error.message.orEmpty(), "没有可提交的改动" in error.message.orEmpty())
             assertTrue(written.isEmpty())
@@ -117,7 +119,7 @@ class ProjectGitWriteTest {
             project.resolve("local.properties").writeText("sdk.dir=/opt\n")
             project.resolve("node_modules").apply { mkdir() }.resolve("package.js").writeText("module\n")
 
-            val result = writer(project).commit(project.entry(), "message", "Author", "author@example.com")
+            val result = writer(project).commitAll(project.entry(), "message", "Author", "author@example.com")
 
             assertEquals(listOf("source.txt"), result.committed)
             assertEquals(listOf(".env", "library.so", "local.properties", "node_modules/package.js"), result.excluded)
@@ -138,7 +140,7 @@ class ProjectGitWriteTest {
             project.resolve("added.txt").writeText("staged new file\n")
             git.add().addFilepattern(".").call()
 
-            val result = writer(project).commit(project.entry(), "staged only", "Author", "author@example.com")
+            val result = writer(project).commitAll(project.entry(), "staged only", "Author", "author@example.com")
 
             assertEquals(listOf("added.txt", "tracked.txt"), result.committed)
             assertTrue(result.excluded.isEmpty())
@@ -164,7 +166,7 @@ class ProjectGitWriteTest {
             project.resolve("local.properties").writeText("sdk.dir=/opt\n")
             git.add().addFilepattern(".").call()
 
-            val result = writer(project).commit(project.entry(), "message", "Author", "author@example.com")
+            val result = writer(project).commitAll(project.entry(), "message", "Author", "author@example.com")
 
             assertEquals(listOf("source.txt"), result.committed)
             assertEquals(listOf(".env", "library.so", "local.properties"), result.excluded)
@@ -172,9 +174,9 @@ class ProjectGitWriteTest {
             assertEquals("TOKEN=old\n", committedContent(project, ".env"))
             assertEquals("binary\n", committedContent(project, "library.so"))
             val status = Git.open(project).use { it.status().call() }
-            assertEquals(listOf(".env", "library.so"), status.modified.sorted())
-            assertEquals(listOf("local.properties"), status.untracked.sorted())
-            assertTrue(status.added.isEmpty() && status.changed.isEmpty())
+            assertEquals(listOf(".env", "library.so"), status.changed.sorted())
+            assertEquals(listOf("local.properties"), status.added.sorted())
+            assertTrue(status.modified.isEmpty() && status.untracked.isEmpty())
         }
     }
 
@@ -189,18 +191,18 @@ class ProjectGitWriteTest {
             git.rm().addFilepattern(".env").call()
             project.resolve("source.txt").writeText("edited\n")
 
-            val result = writer(project).commit(project.entry(), "message", "Author", "author@example.com")
+            val result = writer(project).commitAll(project.entry(), "message", "Author", "author@example.com")
 
             assertEquals(listOf("source.txt"), result.committed)
             assertEquals(listOf(".env"), result.excluded)
             assertEquals("TOKEN=old\n", committedContent(project, ".env"))
             val status = Git.open(project).use { it.status().call() }
-            assertTrue(status.removed.isEmpty())
-            assertEquals(listOf(".env"), status.missing.sorted())
+            assertTrue(status.missing.isEmpty())
+            assertEquals(listOf(".env"), status.removed.sorted())
         }
     }
 
-    @Test fun commitsTheWorkingTreeWhenItDiffersFromTheStagedContent() {
+    @Test fun choosingTheWorkingTreeLeavesAnUnselectedStagedDeletionIntact() {
         val project = temporary.newFolder()
         Git.init().setDirectory(project).call().use { git ->
             project.resolve("file.txt").writeText("original\n")
@@ -213,12 +215,16 @@ class ProjectGitWriteTest {
             project.resolve("file.txt").writeText("working tree\n")
             git.rm().setCached(true).addFilepattern("kept.txt").call()
 
-            val result = writer(project).commit(project.entry(), "message", "Author", "author@example.com")
+            val writer = writer(project)
+            val plan = writer.plan(project.entry(), request)
+            val choice = plan.choice(mapOf("file.txt" to GitCommitSource.WORKTREE))
+            val result = writer.commit(project.entry(), request, plan.select(choice))
 
-            assertEquals(listOf("file.txt", "kept.txt"), result.committed)
+            assertEquals(listOf("file.txt"), result.committed)
+            assertEquals(listOf("kept.txt"), result.unselected)
             assertEquals("working tree\n", committedContent(project, "file.txt"))
             assertEquals("original\n", committedContent(project, "kept.txt"))
-            assertTrue(Git.open(project).use { it.status().call().isClean })
+            assertTrue("kept.txt" in Git.open(project).use { it.status().call().removed })
         }
     }
 
@@ -239,7 +245,7 @@ class ProjectGitWriteTest {
 
             val written = mutableListOf<String>()
             val error = assertThrows(ProjectAccessException::class.java) {
-                writer(project, written).commit(project.entry(), "message", "Author", "author@example.com")
+                writer(project, written).commitAll(project.entry(), "message", "Author", "author@example.com")
             }
 
             assertTrue(error.message.orEmpty(), "conf 在 Git 索引中是文件、在 HEAD 中是目录" in error.message.orEmpty())
@@ -264,7 +270,7 @@ class ProjectGitWriteTest {
 
             val written = mutableListOf<String>()
             val error = assertThrows(ProjectAccessException::class.java) {
-                writer(project, written).commit(project.entry(), "message", "Author", "author@example.com")
+                writer(project, written).commitAll(project.entry(), "message", "Author", "author@example.com")
             }
 
             assertTrue(error.message.orEmpty(), "module 在 Git 索引中是目录、在 HEAD 中是文件" in error.message.orEmpty())
@@ -290,7 +296,7 @@ class ProjectGitWriteTest {
             val head = Git.open(project).use { it.repository.resolve(Constants.HEAD) }
             val written = mutableListOf<String>()
             val error = assertThrows(ProjectAccessException::class.java) {
-                writer(project, written).commit(project.entry(), "message", "Author", "author@example.com")
+                writer(project, written).commitAll(project.entry(), "message", "Author", "author@example.com")
             }
 
             assertTrue(error.message.orEmpty(), "conf 在工作区中是文件、在 HEAD 中是目录" in error.message.orEmpty())
@@ -315,7 +321,7 @@ class ProjectGitWriteTest {
             val head = Git.open(project).use { it.repository.resolve(Constants.HEAD) }
             val written = mutableListOf<String>()
             val error = assertThrows(ProjectAccessException::class.java) {
-                writer(project, written).commit(project.entry(), "message", "Author", "author@example.com")
+                writer(project, written).commitAll(project.entry(), "message", "Author", "author@example.com")
             }
 
             assertTrue(error.message.orEmpty(), "module.so 在工作区中是目录、在 HEAD 中是文件" in error.message.orEmpty())
@@ -334,7 +340,7 @@ class ProjectGitWriteTest {
 
             val written = mutableListOf<String>()
             val error = assertThrows(ProjectGitRepositoryUncertain::class.java) {
-                writer(project, written, failOn = "index").commit(project.entry(), "message", "Author", "author@example.com")
+                writer(project, written, failOn = "index").commitAll(project.entry(), "message", "Author", "author@example.com")
             }
 
             assertTrue(error.message.orEmpty(), "人工核对" in error.message.orEmpty())
@@ -357,7 +363,7 @@ class ProjectGitWriteTest {
             val written = mutableListOf<String>()
             val error = assertThrows(ProjectAccessException::class.java) {
                 writer(project, written, touchIndexWhileReading = "file.txt")
-                    .commit(project.entry(), "message", "Author", "author@example.com")
+                    .commitAll(project.entry(), "message", "Author", "author@example.com")
             }
 
             assertTrue(error.message.orEmpty(), "外部修改" in error.message.orEmpty())
@@ -365,11 +371,165 @@ class ProjectGitWriteTest {
         }
     }
 
+    @Test fun stagedOnlySelectionCommitsReviewedBlobAndKeepsRawIndexAndLaterEdits() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            val source = project.resolve("source.txt")
+            source.writeText("base\n")
+            git.add().addFilepattern(".").call()
+            git.commit().setMessage("base").setAuthor("Test", "test@example.com").setCommitter("Test", "test@example.com").call()
+            source.writeText("staged\n")
+            project.resolve("other.txt").writeText("pending\n")
+            project.resolve(".env").writeText("private\n")
+            git.add().addFilepattern(".").call()
+            source.writeText("later\n")
+            project.resolve("new.txt").writeText("untracked\n")
+            val index = project.resolve(".git/index").readBytes()
+            val writes = mutableListOf<String>()
+            val writer = writer(project, writes)
+            val plan = writer.plan(project.entry(), request)
+            assertTrue(writes.isEmpty())
+            val sourceRow = plan.files.single { it.path == "source.txt" }
+            assertEquals(GitCommitChange.MODIFY, sourceRow.staged)
+            assertEquals(GitCommitChange.MODIFY, sourceRow.working)
+            assertEquals(GitCommitSource.STAGED, sourceRow.preferred)
+            assertTrue(plan.files.single { it.path == "new.txt" }.untracked)
+            assertTrue(plan.files.single { it.path == ".env" }.excluded)
+            val selected = plan.select(plan.choice(mapOf("source.txt" to GitCommitSource.STAGED)))
+            val result = writer.commit(project.entry(), request, selected)
+            assertEquals(listOf("source.txt"), result.committed)
+            assertEquals(listOf("new.txt", "other.txt"), result.unselected)
+            assertEquals(listOf(".env"), result.excluded)
+            assertFalse("index" in writes)
+            assertArrayEquals(index, project.resolve(".git/index").readBytes())
+            assertEquals("staged\n", committedContent(project, "source.txt"))
+            assertEquals("later\n", source.readText())
+            val status = Git.open(project).use { it.status().call() }
+            assertEquals(setOf(".env", "other.txt"), status.added)
+            assertEquals(setOf("source.txt"), status.modified)
+            assertEquals(setOf("new.txt"), status.untracked)
+            assertThrows(ToolApprovalDenied::class.java) { writer.commit(project.entry(), request, selected) }
+        }
+    }
+
+    @Test fun selectedWorkingChangePreservesUnselectedAndProtectedStagedBlobs() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            val files = listOf("source.txt", "other.txt", ".env")
+            files.forEach { project.resolve(it).writeText("base\n") }
+            git.add().addFilepattern(".").call()
+            git.commit().setMessage("base").setAuthor("Test", "test@example.com").setCommitter("Test", "test@example.com").call()
+            files.forEach { project.resolve(it).writeText("staged\n") }
+            git.add().addFilepattern(".").call()
+            files.forEach { project.resolve(it).writeText("later\n") }
+            val writer = writer(project)
+            val plan = writer.plan(project.entry(), request)
+            val selected = plan.select(plan.choice(mapOf("source.txt" to GitCommitSource.WORKTREE)))
+            writer.commit(project.entry(), request, selected)
+            assertEquals("later\n", committedContent(project, "source.txt"))
+            Git.open(project).use { fresh ->
+                val index = fresh.repository.readDirCache()
+                for (path in listOf("other.txt", ".env")) {
+                    assertEquals("base\n", committedContent(project, path))
+                    assertEquals("staged\n", fresh.repository.open(index.getEntry(path).objectId).bytes.toString(Charsets.UTF_8))
+                    assertEquals("later\n", project.resolve(path).readText())
+                }
+            }
+        }
+    }
+
+    @Test fun changingRepoBranchIndexOrContentsRequiresANewReviewWithoutWriting() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            val source = project.resolve("source.txt")
+            source.writeText("base\n")
+            git.add().addFilepattern(".").call()
+            val head = git.commit().setMessage("base").setAuthor("Test", "test@example.com")
+                .setCommitter("Test", "test@example.com").call()
+            source.writeText("next\n")
+            val extra = project.resolve("other.txt").apply { writeText("other\n") }
+            val writes = mutableListOf<String>()
+            val writer = writer(project, writes)
+            fun approve(): GitCommitApproval {
+                val plan = writer.plan(project.entry(), request)
+                return plan.select(plan.choice(mapOf("source.txt" to GitCommitSource.WORKTREE)))
+            }
+            fun reject(operation: ProjectGitWrite = writer, change: () -> Unit) {
+                val approved = approve()
+                change()
+                val error = assertThrows(ProjectAccessException::class.java) {
+                    operation.commit(project.entry(), request, approved)
+                }
+                assertTrue(error.message.orEmpty(), "重新确认" in error.message.orEmpty())
+                assertTrue(writes.isEmpty())
+            }
+            reject(writer(project, writes, repositoryKey = "another-provider")) {}
+            reject { source.writeText("also\n") }
+            reject { extra.writeText("again\n") }
+            reject { git.add().addFilepattern("other.txt").call() }
+            reject { project.resolve(".git/HEAD").writeText("${head.name}\n") }
+            reject { project.resolve(".git/config").appendText("\n[remote \"origin\"]\n\turl = https://example.invalid/other\n") }
+            val approved = approve()
+            assertThrows(ToolApprovalDenied::class.java) {
+                writer.commit(project.entry(), GitCommitRequest("different", "Author", "author@example.com"), approved)
+            }
+            assertTrue(writes.isEmpty())
+            writer.commit(project.entry(), request, approve())
+            assertEquals("also\n", committedContent(project, "source.txt"))
+        }
+    }
+
+    @Test fun changeDuringObjectWritesCannotOverwriteAnExternalHead() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use {
+            project.resolve("first.txt").writeText("contents")
+            val written = mutableListOf<String>()
+            val writer = writer(project, written, afterWrite = { path ->
+                if (path.startsWith("objects/")) project.resolve(".git/HEAD").writeText("ref: refs/heads/external\n")
+            })
+            assertThrows(ProjectGitRepositoryUncertain::class.java) {
+                writer.commitAll(project.entry(), "message", "Author", "author@example.com")
+            }
+            assertTrue(written.isNotEmpty() && written.all { it.startsWith("objects/") })
+            assertEquals("ref: refs/heads/external\n", project.resolve(".git/HEAD").readText())
+        }
+    }
+
+    @Test fun changedSelectedBytesDuringWriteBackNeverAdvanceTheBranch() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use {
+            val source = project.resolve("first.txt").apply { writeText("reviewed") }
+            val written = mutableListOf<String>()
+            val writer = writer(project, written, afterWrite = { path ->
+                if (path.startsWith("objects/")) source.writeText("external")
+            })
+            assertThrows(ProjectGitRepositoryUncertain::class.java) {
+                writer.commitAll(project.entry(), "message", "Author", "author@example.com")
+            }
+            assertTrue(written.any { it.startsWith("objects/") })
+            assertFalse(written.any { it == "HEAD" || it.startsWith("refs/") })
+            assertEquals("external", source.readText())
+        }
+    }
+
+    private val request = GitCommitRequest("message", "Author", "author@example.com")
+
+    private fun ProjectGitWrite.commitAll(
+        root: GitStatusEntry, message: String, authorName: String, authorEmail: String,
+    ): ProjectGitCommitResult {
+        val args = GitCommitRequest(message, authorName, authorEmail)
+        val plan = plan(root, args)
+        val selection = plan.files.filterNot { it.excluded }.associate { it.path to it.preferred }
+        return commit(root, args, plan.select(plan.choice(selection)))
+    }
+
     private fun writer(
         project: File,
         written: MutableList<String> = mutableListOf(),
         failOn: String? = null,
         touchIndexWhileReading: String? = null,
+        repositoryKey: String = "",
+        afterWrite: (String) -> Unit = {},
     ): ProjectGitWrite = ProjectGitWrite(
         cacheDirectory = temporary.newFolder(),
         list = { directory -> File(directory.id).listFiles()!!.map { it.entry() } },
@@ -381,7 +541,9 @@ class ProjectGitWriteTest {
             written += path
             if (path == failOn) throw IOException("provider failure")
             File(project, ".git/$path").apply { parentFile?.mkdirs() }.writeBytes(bytes)
+            afterWrite(path)
         },
+        repositoryKey = repositoryKey,
         checkCancelled = {},
     )
 
