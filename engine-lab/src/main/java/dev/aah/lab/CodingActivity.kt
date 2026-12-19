@@ -4,6 +4,7 @@ import android.Manifest
 import android.os.Bundle
 import android.net.Uri
 import android.util.Log
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.provider.Settings as AndroidSettings
@@ -338,14 +339,15 @@ open class CodingActivity : ComponentActivity() {
                         catch (e: Exception) { notice = e.message ?: "安装失败" }
                     }
                 }
-                val allowInstall = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-                    if (packageManager.canRequestPackageInstalls() && project.apk != null) installArtifact()
-                    else notice = "系统尚未允许此应用安装 APK"
-                }
+                var exportingApk by remember { mutableStateOf<ProjectApk?>(null) }
                 val saveApk = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")) { target ->
-                    val built = project.apk
-                    if (target != null && built != null) scope.launch {
-                        try { withContext(Dispatchers.IO) { project.export(target, built) }; notice = "已导出 APK" }
+                    val built = exportingApk
+                    exportingApk = null
+                    if (target != null && (built == null || built != project.apk)) {
+                        notice = "构建产物已更改，请重新选择导出"
+                    } else if (target != null && built != null) scope.launch {
+                        try { withContext(Dispatchers.IO) { project.export(target, built) }; notice = "已导出 · ${built.displayName}" }
+                        catch (cancel: CancellationException) { throw cancel }
                         catch (failure: Exception) { notice = "导出失败 · ${failure.message}" }
                     }
                 }
@@ -514,12 +516,24 @@ open class CodingActivity : ComponentActivity() {
                     enqueue("本机构建 APK · " + project.name, TaskMode.PROJECT, RunKind.BUILD)
                 }
 
-                fun install() {
-                    if (packageManager.canRequestPackageInstalls()) installArtifact()
-                    else allowInstall.launch(Intent(AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:" + packageName)))
+                fun buildManuallySigned() {
+                    if (!controlsEnabled || project.uri == null) return
+                    showMode(TaskMode.PROJECT)
+                    drafting = false
+                    enqueue("本机自有签名构建 · " + project.name, TaskMode.PROJECT, RunKind.BUILD, releaseBuild = true)
                 }
-                fun export() { project.apk?.let { saveApk.launch(it.applicationId + "-debug.apk") } }
+
+                fun install() = installArtifact()
+                fun export() {
+                    if (exportingApk != null) return
+                    val artifact = project.apk ?: return
+                    exportingApk = artifact
+                    try { saveApk.launch(artifact.displayName) }
+                    catch (_: ActivityNotFoundException) {
+                        exportingApk = null
+                        notice = "未找到系统保存位置"
+                    }
+                }
                 fun openSettings() { submitAfterSettings = false; editSettings = true }
                 fun closeSettings() {
                     showExtensionSettings = false
@@ -554,12 +568,17 @@ open class CodingActivity : ComponentActivity() {
                     onChanged = { fileRevision++ },
                     onReview = { reviewId = it; reviewingChanges = true },
                     report = { notice = it })
+                val openLocalZip = rememberStudioLocalArchivePicker(report = { notice = it })
+                val openLocalMedia = rememberStudioLocalMediaPicker(report = { notice = it })
                 val tools = buildList {
+                    add(StudioProjectAction(StudioSymbol.Package, "本地预览 ZIP（不发送）", run = openLocalZip))
+                    add(StudioProjectAction(StudioSymbol.Play, "本地播放音视频（不发送）", run = openLocalMedia))
                     if (mode == TaskMode.PROJECT && project.uri != null) {
                         if (!wide) {
                             add(StudioProjectAction(StudioSymbol.Files, "工程文件") { openProjectFile(null) })
                             add(StudioProjectAction(StudioSymbol.Build, "构建 APK", run = ::localBuild))
                         }
+                        add(StudioProjectAction(StudioSymbol.Key, "构建签名 APK", run = ::buildManuallySigned))
                         add(StudioProjectAction(StudioSymbol.Check, "构建预检", run = preflight))
                         add(StudioProjectAction(StudioSymbol.Git, "变更审阅", run = review))
                         add(StudioProjectAction(StudioSymbol.Download, "导入技能", run = importSkill))
@@ -612,9 +631,18 @@ open class CodingActivity : ComponentActivity() {
                         keyboard?.show()
                         focusComposer = false
                     }
+                    val progress by queue.liveProgress.collectAsState()
+                    val live = progress?.takeIf {
+                        displayedRecord?.changeId == it.changeId && displayedAttempt == it.attempt
+                    }?.snapshot
+                    // The persisted reply is already present in the terminal record, before
+                    // the saved-session refresh effect. Replace the draft on that same frame.
+                    val reply = if (displayedRecord?.run?.kind == RunKind.MODEL &&
+                        displayedRecord.status == StudioTaskStatus.COMPLETED
+                    ) displayText(displayedRecord.reply().orEmpty()) else latestReply
                     StudioSession(
                         mode, project, if (showRecord) title else "",
-                        if (showRecord) output else "", if (showRecord) latestReply else "",
+                        if (showRecord) output else "", if (showRecord) reply else "",
                         running, task, { task = it }, controlsEnabled,
                         settings?.let { if (it.chatGpt == null) it.model else "ChatGPT 方案 · ${it.model}" },
                         displayedRecord?.run?.takeIf { running && it.kind == RunKind.MODEL }?.engine ?: defaultEngine,
@@ -628,7 +656,7 @@ open class CodingActivity : ComponentActivity() {
                         } else null,
                         onArtifact = { if (wide) deskTab = DeskTab.BUILD else openArtifactActions() },
                         onSource = ::openProjectFile, record = displayedRecord, journal = changeJournal,
-                        revision = fileRevision, wide = wide, inputFocus = inputFocus, onReview = {
+                        revision = fileRevision, wide = wide, inputFocus = inputFocus, live = live, onReview = {
                             reviewId = displayedRecord?.changeId
                             reviewingChanges = true
                         },
@@ -726,7 +754,7 @@ open class CodingActivity : ComponentActivity() {
                                     createProject = ::beginProject, onReview = review, importSkill = importSkill, refreshKey = fileRevision)
                                 DeskTab.BUILD -> DeskBuild(project, controlsEnabled, buildScreenshot,
                                     select = { chooseTree.launch(project.uri) }, build = ::localBuild,
-                                    install = ::install, export = ::export, verify = ::prepareUiCheck,
+                                    buildSigned = ::buildManuallySigned, install = ::install, export = ::export, verify = ::prepareUiCheck,
                                     createProject = ::beginProject, onGradle = gradleJobs,
                                     builds = remember(records, currentProject) {
                                         records.filter { item ->
@@ -750,7 +778,7 @@ open class CodingActivity : ComponentActivity() {
                                     chooseProject = { chooseTree.launch(project.uri) },
                                     chooseWorkspace = { chooseWorkspace.launch(project.workspaceUri) },
                                     forget = { forgetWorkspace = it }, editor = { openProjectFile(null) },
-                                    build = ::localBuild, onArtifact = ::openArtifactActions,
+                                    build = ::localBuild, buildSigned = ::buildManuallySigned, onArtifact = ::openArtifactActions,
                                     privateWorkspace = { showMode(TaskMode.CODE) })
                             } else session()
                         }
@@ -994,6 +1022,7 @@ open class CodingActivity : ComponentActivity() {
     private fun enqueue(
         title: String, mode: TaskMode, kind: RunKind,
         attachments: StudioTurnAttachments = StudioTurnAttachments(), displayed: StudioTaskRecord? = null,
+        releaseBuild: Boolean = false,
     ): Boolean {
         val submitted = try {
             val model = settings.takeIf { kind == RunKind.MODEL }
@@ -1009,7 +1038,7 @@ open class CodingActivity : ComponentActivity() {
             val limits = getSharedPreferences("studio-budget", MODE_PRIVATE)
             val run = StudioRun(kind, name, approvalMode, limits.getInt("requests", 48),
                 limits.getInt("minutes", 30), limits.getInt("repairs", 3),
-                engine = if (kind == RunKind.MODEL) defaultEngine else AgentEngineKind.CODEX)
+                engine = if (kind == RunKind.MODEL) defaultEngine else AgentEngineKind.CODEX, releaseBuild = releaseBuild)
             try {
                 queue.submit(record.copy(run = run, hasTurnAttachments = !attachments.isEmpty), attachments)
             } catch (failure: Exception) {

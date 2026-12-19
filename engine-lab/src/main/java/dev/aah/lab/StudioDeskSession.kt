@@ -73,12 +73,15 @@ internal fun StudioSession(
     wide: Boolean,
     onReview: () -> Unit,
     inputFocus: FocusRequester,
+    live: StudioLiveSnapshot? = null,
     progress: @Composable () -> Unit,
 ) {
     val projectUri = project.uri?.takeIf { mode == TaskMode.PROJECT }
     val blank = title.isBlank() && output.isBlank() && !running
     val files = rememberStudioFiles(projectUri?.takeUnless { blank }, record, journal, running, revision)
     val scroll = key(mode, record?.changeId, title) { rememberScrollState() }
+    val liveSnapshot = if (LocalStudioActive.current) live else null
+    StudioFollowConversation(scroll, running && liveSnapshot != null)
     var selected by rememberSaveable(projectUri, record?.changeId, title) { mutableStateOf<String?>(null) }
     var closed by rememberSaveable(projectUri, record?.changeId, title) { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -110,7 +113,9 @@ internal fun StudioSession(
                     }
                     if (title.isNotBlank()) key(title, record?.changeId) { StudioPrompt(title) }
                     StudioTestsOnlyStatus(record?.run)
-                    StudioTaskResult(title, output, reply, running, record)
+                    key(record?.changeId, record?.run?.attempt, title) {
+                        StudioTaskResult(title, output, reply, running, record, liveSnapshot)
+                    }
                     progress()
                     if (!blank && projectUri != null && !running) {
                         val apk = project.apk
@@ -121,7 +126,7 @@ internal fun StudioSession(
                             StudioArtifactCard(project, onArtifact, current = currentBuild, enabled = wide || controlsEnabled)
                         }
                         StudioProjectFileLinks(files, controlsEnabled, preview, onReview) { path ->
-                            if (split && path.isSvg()) {
+                            if (split && path.hasOfflinePreview) {
                                 selected = path
                                 closed = false
                             } else onSource(path)
@@ -146,7 +151,10 @@ internal fun StudioSession(
 }
 
 @Composable
-private fun StudioTaskResult(title: String, output: String, reply: String, running: Boolean, record: StudioTaskRecord?) {
+private fun StudioTaskResult(
+    title: String, output: String, reply: String, running: Boolean, record: StudioTaskRecord?,
+    live: StudioLiveSnapshot?,
+) {
     val trace = remember(output, title, reply) {
         val withoutPrompt = if (title.isBlank()) output else output.removePrefix("$title\n")
         if (reply.isBlank()) withoutPrompt.trim()
@@ -155,13 +163,22 @@ private fun StudioTaskResult(title: String, output: String, reply: String, runni
     val response = remember(record?.run?.kind, record?.phase, title, reply, running, trace) {
         when {
             record?.run?.kind == RunKind.BUILD && record.phase == RunPhase.DONE ->
-                localBuildReply(trace, generated = true)
+                localBuildReply(trace, generated = true, customSigning = record.run?.releaseBuild == true)
             record == null && reply.isBlank() && !running && title.startsWith("本机构建 APK · ") ->
                 localBuildReply(trace, generated = generatedApkOutput(trace))
             else -> reply
         }
     }
-    if (response.isNotBlank()) {
+    val rows = live?.rows.orEmpty()
+    if (rows.isNotEmpty()) StudioTaskTimeline(rows)
+    val incoming = live?.text?.takeIf { running && it.isNotBlank() }
+    val isLiveReply = incoming != null
+    // Compose can coalesce a request ending and its replacement into a single nonempty update.
+    // Key the draft independently so the progress dialog and its rows do not reset with a request.
+    val visibleReply = if (incoming != null) {
+        key(record?.changeId, record?.run?.attempt, live?.requestId) { studioBatchedReply(incoming) }
+    } else response
+    if (visibleReply.isNotBlank()) {
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,
@@ -170,7 +187,9 @@ private fun StudioTaskResult(title: String, output: String, reply: String, runni
             DeskBrandMark(24.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("AAH", style = MaterialTheme.typography.titleSmall)
-                StudioReply(response)
+                if (isLiveReply) {
+                    key(record?.changeId, record?.run?.attempt, live?.requestId) { StudioLiveReply(visibleReply) }
+                } else StudioReply(visibleReply)
             }
         }
     }
@@ -182,8 +201,8 @@ private fun StudioTaskResult(title: String, output: String, reply: String, runni
         }, Modifier.background(LocalStudioVisuals.current.readingPanel, MaterialTheme.shapes.small),
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
     }
-    if (trace.isNotBlank() || running) {
-        key(title, record?.changeId) { StudioExecutionRecord(trace, running, record) }
+    if (trace.isNotBlank() || (running && rows.isEmpty())) {
+        StudioExecutionRecord(trace, running, record)
     }
 }
 
@@ -235,13 +254,13 @@ internal fun StudioTaskRecord.displayTaskLog(): String {
     return if (appendNote) body + note else body
 }
 
-internal fun localBuildReply(trace: String, generated: Boolean): String {
+internal fun localBuildReply(trace: String, generated: Boolean, customSigning: Boolean? = null): String {
     val tests = trace.lineSequence().map { it.trim() }
         .lastOrNull { LocalBuildJUnit.matches(it) || LocalBuildAttempt.matches(it) }
         ?.let(LocalBuildJUnit::matchEntire)
     val count = tests?.groupValues?.get(1)?.toIntOrNull() ?: 0
     val failed = tests?.groupValues?.get(2)?.toIntOrNull() ?: 0
-    val apk = if (signedApkTrace(trace)) "签名 APK" else "调试 APK"
+    val apk = if (customSigning ?: signedApkTrace(trace)) "签名 APK" else "调试 APK"
     return when {
         failed > 0 && count == failed -> "$failed 项测试失败。"
         failed > 0 -> "$count 项测试中有 $failed 项失败。"
@@ -535,7 +554,7 @@ internal fun StudioApkLabel(artifact: ProjectApk, modifier: Modifier, detail: St
     val size = remember(artifact, context) { Formatter.formatShortFileSize(context, artifact.file.length()) }
     Column(modifier) {
         Text(
-            artifact.applicationId + "-debug.apk",
+            artifact.displayName,
             style = MaterialTheme.typography.titleSmall,
             maxLines = 1,
             overflow = TextOverflow.MiddleEllipsis,

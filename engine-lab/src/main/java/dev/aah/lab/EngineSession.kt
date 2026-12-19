@@ -158,20 +158,18 @@ class EngineSession @JvmOverloads constructor(
         projectPreflight: String? = null,
         currentUserAdjustment: (() -> String?)? = null,
         admitTool: ((String, JsonObject) -> Unit)? = null,
+        toolStarted: ((String) -> (JsonObject?) -> Unit)? = null,
         authorizeTool: suspend (String, JsonObject) -> Unit,
     ): RunResult {
         require(provider == null || (endpoint == null && token == null)) { "只能指定一种模型连接" }
         require(MODEL_ID.matches(model)) { "模型 ID 格式无效" }
         require(task.isNotBlank() && task.length <= MAX_TASK_TEXT) { "任务须包含 1 至 $MAX_TASK_TEXT 个字符" }
-        val targetLogs = if (allowsTargetLogs(mode)) targetLogsTool(::readTargetLogs) else null
-        val registered = specs(mode, approvedGuiLabel, enableProjectScripts, enableGradleJobs) +
-            extensionTools.map(AgentExtensionTool::spec)
+        val registered = specs(mode, approvedGuiLabel, enableProjectScripts, enableGradleJobs) + extensionTools.map(AgentExtensionTool::spec)
         require(registered.map { it.requiredString("name") }.distinct().size == registered.size) { "工具名称重复" }
         val toolsSpec = registered.filter { restrictedTools == null || it.requiredString("name") in restrictedTools }
         val allowedTools = toolsSpec.associate { it.requiredString("name") to it.requiredObject("inputSchema") }
         val aahProject = kind == AgentEngineKind.KOTLIN && mode.androidProject && toolsSpec.isNotEmpty()
-        val extensions = (extensionTools.filter { !aahProject || it.name in allowedTools } + listOfNotNull(targetLogs))
-            .associateBy(AgentExtensionTool::name)
+        val extensions = extensionTools.filter { !aahProject || it.name in allowedTools }.associateBy(AgentExtensionTool::name)
         val aahCoding = kind == AgentEngineKind.KOTLIN && (mode.androidProject || mode == TaskMode.CODE)
         val baseContext = if (aahCoding) aahCodingInstructions(mode, allowedTools.keys) else when (mode) {
             TaskMode.CODE -> COMPILE_CONTEXT + " If the user needs an external Android project, ask them to open or create it with Add resources."
@@ -238,7 +236,7 @@ class EngineSession @JvmOverloads constructor(
                 "${JsonPrimitive(projectInstructions)}\n\nUser request:\n$task"
         } else task
 
-        val executor = ToolExecutor(log)
+        val executor = ToolExecutor(log, toolStarted)
         val input = AgentTurn(
             model, mode,
             if (kind == AgentEngineKind.KOTLIN && toolsSpec.isNotEmpty() && !aahProject) "$AAH_GUIDANCE\n$instructions" else instructions,
@@ -289,46 +287,6 @@ class EngineSession @JvmOverloads constructor(
                 throw IOException("${kind.title} 回合超时")
             }
         }
-    }
-
-    /** Runtime logs of the target application, read only through the authorized privileged process. */
-    private suspend fun readTargetLogs(arguments: JsonObject): String {
-        val packageName = arguments.requiredString("package_name")
-        val maxLines = arguments.int("max_lines", SHIZUKU_LOG_MAX_LINES)
-        val client = withContext(Dispatchers.Main.immediate) { ShizukuFilesClient(app) }
-        try {
-            val status = withContext(Dispatchers.Main.immediate) { client.refresh(); client.status.value }
-            if (status != ShizukuFilesStatus.READY) throw IOException(shizukuLogGuidance(status))
-            return client.logs(packageName, pid = 0, maxLines = maxLines, maxBytes = SHIZUKU_LOG_MAX_BYTES).asToolText(packageName)
-        } finally {
-            withContext(Dispatchers.Main.immediate) { client.close() }
-        }
-    }
-
-    private fun ShizukuLogPage.asToolText(packageName: String): String {
-        val items = mutableListOf<JsonObject>()
-        var truncated = this.truncated
-        var size = 256
-        for (entry in entries) {
-            val item = buildJsonObject {
-                put("time", entry.time)
-                put("level", entry.level)
-                put("tag", entry.tag)
-                put("message", entry.message)
-            }
-            size += item.toString().length + 1
-            if (size > MAX_TOOL_TEXT) {
-                truncated = true
-                break
-            }
-            items += item
-        }
-        return buildJsonObject {
-            put("package", packageName)
-            put("pid", pid)
-            put("truncated", truncated)
-            put("entries", JsonArray(items))
-        }.toString()
     }
 
     private suspend fun AgentTurn.runCodex(
@@ -512,7 +470,10 @@ class EngineSession @JvmOverloads constructor(
         }
     }
 
-    private class ToolExecutor(private val log: (String) -> Unit) {
+    private class ToolExecutor(
+        private val log: (String) -> Unit,
+        private val toolStarted: ((String) -> (JsonObject?) -> Unit)? = null,
+    ) {
         private var gitStatusSnapshot: String? = null
 
         suspend fun invoke(
@@ -533,6 +494,15 @@ class EngineSession @JvmOverloads constructor(
             }
             val schema = allowedTools.getValue(requireNotNull(name))
             if (!matchesSchema(arguments, schema)) return toolResult(false, "Arguments do not match the tool schema.")
+            var endProgress: ((JsonObject?) -> Unit)? = null
+            // The observer is presentation-only. Do not let it change approvals or dispatch.
+            fun report(result: JsonObject?) {
+                val end = endProgress
+                endProgress = null
+                try { end?.invoke(result) } catch (_: Exception) { }
+            }
+            fun observedResult(success: Boolean, text: String, scopeChanged: Boolean = false) =
+                toolResult(success, text, scopeChanged).also(::report)
             return try {
                 if (name == "read_project_lines") {
                     checkProjectPageLimits(arguments.int("max_lines", PROJECT_PAGE_LINES), arguments.int("max_chars", PROJECT_PAGE_CHARS))
@@ -542,6 +512,7 @@ class EngineSession @JvmOverloads constructor(
                     // The user's scope can narrow while an approval dialog is on screen.
                     // Admit at actual dispatch, including delegated workflow and extension tools.
                     admitTool?.invoke(name, arguments)
+                    endProgress = try { toolStarted?.invoke(name) } catch (_: Exception) { null }
                     extensions[name]?.execute?.invoke(arguments) ?: when (name) {
                         "run_project_script" -> {
                             val path = arguments.requiredString("path")
@@ -686,29 +657,31 @@ class EngineSession @JvmOverloads constructor(
                     "test_project" -> (Json.parseToJsonElement(result) as JsonObject).string("status") == "passed"
                     else -> true
                 }
-                toolResult(applied, result.take(MAX_TOOL_TEXT))
+                observedResult(applied, result.take(MAX_TOOL_TEXT))
             } catch (cancelled: CancellationException) {
+                report(null)
                 throw cancelled
             } catch (denied: ToolApprovalDenied) {
                 log("审批已拦截 $name")
+                report(null)
                 throw denied
             } catch (changed: StudioTaskScopeChanged) {
                 val message = changed.message ?: "用户已收窄当前任务范围"
                 log("$name · $message")
-                toolResult(false, message, scopeChanged = true)
+                observedResult(false, message, scopeChanged = true)
             } catch (conflict: ProjectFileChanged) {
                 log(conflict.message.orEmpty())
-                toolResult(false, conflict.message.orEmpty())
+                observedResult(false, conflict.message.orEmpty())
             } catch (error: DocumentReadException) {
                 val message = error.message ?: "无法读取所选文件"
                 log(message)
-                toolResult(false, message)
+                observedResult(false, message)
             } catch (error: Exception) {
                 if (name == "compile_test" && error is IllegalStateException) {
-                    return toolResult(false, "Compilation or test failed:\n" + error.message.orEmpty().take(6000))
+                    return observedResult(false, "Compilation or test failed:\n" + error.message.orEmpty().take(6000))
                 }
                 if (name == "patch_source" && error is IllegalArgumentException) {
-                    return toolResult(false, "No change was made. The old_text must occur exactly once, including spaces " +
+                    return observedResult(false, "No change was made. The old_text must occur exactly once, including spaces " +
                         "and line breaks. Do not flatten multiple lines. Retry with a smaller, single-line expression " +
                         "copied literally from read_source and replace only that fragment.")
                 }
@@ -718,10 +691,10 @@ class EngineSession @JvmOverloads constructor(
                 ) {
                     val message = (error.message ?: error.javaClass.simpleName).take(6000)
                     log("$name · $message")
-                    return toolResult(false, message)
+                    return observedResult(false, message)
                 }
                 log("工具 $name 调用失败")
-                toolResult(false, "The tool rejected the arguments or failed to execute.")
+                observedResult(false, "The tool rejected the arguments or failed to execute.")
             }
         }
     }
@@ -1085,17 +1058,6 @@ class EngineSession @JvmOverloads constructor(
             toolSpec("device_status", "Read basic Android device status."),
             toolSpec("open_display_settings", "Open Android display settings subject to the user's approval mode."),
         )
-        private const val TARGET_LOGS_TOOL = "read_target_logs"
-        /** The engine's own read-only runtime log tool, registered next to the host's extension tools. */
-        private val targetLogsSpec = toolSpec(TARGET_LOGS_TOOL,
-            "Read the newest runtime log lines of one running application by package name, without changing it. " +
-                "Use it when UI verification fails or the application stops and the visible text is not enough. " +
-                "Returns time, level, tag and message for each line of that process, its process id and whether the result was truncated.",
-            listOf("package_name", "max_lines"), integers = setOf("max_lines"), optional = setOf("max_lines"))
-        internal fun targetLogsTool(read: suspend (JsonObject) -> String) = AgentExtensionTool(
-            targetLogsSpec.requiredString("name"), targetLogsSpec.requiredString("description"),
-            targetLogsSpec.requiredObject("inputSchema"), read,
-        )
         private val guiToolsSpec = listOf(
             toolSpec("launch_target", "Open the installed APK that the user selected for this task."),
             toolSpec("observe_ui", "Read visible controls in the target window and a fresh snapshot token."),
@@ -1193,23 +1155,18 @@ class EngineSession @JvmOverloads constructor(
             } else guiToolsSpec
             TaskMode.DEVICE -> deviceToolsSpec
             }
-            // The host builds its allow set from toolNames(), so the log reader has to be a regular spec.
-            val withLogs = if (allowsTargetLogs(mode)) base + targetLogsSpec else base
-            return if (enableProjectScripts && (mode == TaskMode.CODE || mode.androidProject)) withLogs +
+            return if (enableProjectScripts && (mode == TaskMode.CODE || mode.androidProject)) base +
                 toolSpec("run_project_script", "Run Bash syntax with in-memory text utilities. Pass a relative project text file " +
                     "as path to supply stdin and /workspace/input, or an empty path for empty input. Writes are temporary. " +
                     "Read exit, stdout and stderr. No device shell, network or access to other applications." +
                     if (mode.androidProject) " With an empty path, standalone git status supports -s, --short, --porcelain and --porcelain=v1. " +
                         "Use git_status to page long output." else "",
-                    listOf("script", "path")) else withLogs
+                    listOf("script", "path")) else base
         }
         @JvmOverloads
         fun toolNames(mode: TaskMode, approvedGuiLabel: String? = null, enableProjectScripts: Boolean = false,
             enableGradleJobs: Boolean = false): Set<String> =
             specs(mode, approvedGuiLabel, enableProjectScripts, enableGradleJobs).map { it.requiredString("name") }.toSet()
-
-        /** Only a turn that can launch a target application gets the privileged log reader. */
-        private fun allowsTargetLogs(mode: TaskMode) = mode.androidProject || mode == TaskMode.GUI
         val codingToolNames: Set<String> = toolNames(TaskMode.CODE)
 
         private val projectReadTools = setOf("list_project_files", "search_project", "git_diff", "git_log",
@@ -1224,14 +1181,14 @@ class EngineSession @JvmOverloads constructor(
             log: (String) -> Unit,
             onToolResult: (String, JsonObject, JsonObject) -> Unit,
             admitTool: ((String, JsonObject) -> Unit)? = null,
+            toolStarted: ((String) -> (JsonObject?) -> Unit)? = null,
             authorize: suspend (String, JsonObject) -> Unit,
         ): suspend (String, JsonObject) -> String {
             val extensions = extensionTools.associateBy(AgentExtensionTool::name)
             val allowed = (specs(mode, null, enableProjectScripts, enableGradleJobs) + extensionTools.map(AgentExtensionTool::spec))
                 .associate { it.requiredString("name") to it.requiredObject("inputSchema") }
-                // Only an engine turn holds the privileged log reader, so a workflow batch cannot run it.
-                .filterKeys { it !in studioOrchestrationTools && it != TARGET_LOGS_TOOL }
-            val executor = ToolExecutor(log)
+                .filterKeys { it !in studioOrchestrationTools }
+            val executor = ToolExecutor(log, toolStarted)
             return { name, args ->
                 val params = buildJsonObject { put("tool", name); put("arguments", args) }
                 val result = executor.invoke(params, tools, allowed, extensions, authorize, gate, admitTool)

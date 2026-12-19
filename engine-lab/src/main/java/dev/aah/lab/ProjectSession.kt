@@ -12,7 +12,6 @@ import androidx.annotation.MainThread
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -53,7 +52,7 @@ internal class ProjectSession(
     private val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
     private val selecting = Mutex()
     // Directory removal supersedes any provider validation still in flight.
-    private var selection = 0L
+    @Volatile private var selection = 0L
     private var directories by mutableStateOf(
         Directories(
             prefs.getString("tree", null)?.let(Uri::parse),
@@ -72,6 +71,7 @@ internal class ProjectSession(
         }
     }
     val uri: Uri? get() = directories.project
+    val directorySelection: Long get() = selection
     val name: String get() = directories.projectName
     val workspaceUri: Uri? get() = directories.workspace
     val workspaceName: String get() = directories.workspaceName
@@ -179,7 +179,7 @@ internal class ProjectSession(
         else resolver.persistedUriPermissions.filter { it.uri.treeGrant() in unused }
         val editor = prefs.edit().putString("tree", next.project?.toString()).putString("name", next.projectName)
             .putString("workspace_tree", next.workspace?.toString()).putString("workspace_name", next.workspaceName)
-        if (discardApk) editor.remove("apk").remove("appId").remove("apkChange")
+        if (discardApk) editor.remove("apk").remove("appId").remove("apkChange").remove("apkCustomSigning")
         editor.apply()
         directories = next
         if (discardApk) {
@@ -207,7 +207,8 @@ internal class ProjectSession(
             } finally { tmp.delete() }
         }
         check(target.inputStream().studioHash() == digest) { "本次 APK 摘要已变更" }
-        apk = ProjectApk(target, version.packageName, task.changeId)
+        apk = ProjectApk(target, version.packageName, task.changeId,
+            customSigning = version.apkPath == projectApkName(version.packageName, true))
     }
 
     fun rememberApk(new: ProjectApk?) {
@@ -218,17 +219,10 @@ internal class ProjectSession(
         }
         val old = apk
         prefs.edit().putString("apk", new?.file?.name).putString("appId", new?.applicationId)
-            .putString("apkChange", new?.changeId).apply()
+            .putString("apkChange", new?.changeId).putBoolean("apkCustomSigning", new?.customSigning == true).apply()
         apk = new
         if (old != null && old.file != new?.file && old.changeId != null &&
             StudioLibrary(File(app.filesDir, "library")).list().any { it.buildFile == old.file.name }) old.file.delete()
-    }
-
-    fun installIntent(artifact: ProjectApk = requireNotNull(apk)): Intent {
-        check(artifact.file.isFile) { "APK 已不可用，请重新构建" }
-        val uri = FileProvider.getUriForFile(app, app.packageName + ".project-apks", artifact.file)
-        return Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
     fun export(target: Uri, artifact: ProjectApk) {
@@ -240,7 +234,7 @@ internal class ProjectSession(
         val name = prefs.getString("apk", null) ?: return null
         if (!name.matches(Regex("[a-fA-F0-9-]{36}\\.apk"))) return null
         val file = File(File(app.filesDir, "project-apks"), name)
-        return if (file.isFile) prefs.getString("appId", null)?.let { ProjectApk(file, it, prefs.getString("apkChange", null)) } else null
+        return if (file.isFile) prefs.getString("appId", null)?.let { ProjectApk(file, it, prefs.getString("apkChange", null), prefs.getBoolean("apkCustomSigning", false)) } else null
     }
 
     private fun UriPermission.modes(): Int =

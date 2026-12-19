@@ -10,7 +10,6 @@ interface IShizukuFilesService {
     Bundle replace(String packageName, String relativePath, long device, long inode, String previous, String content) = 5;
     String sha256(String packageName, String relativePath) = 6;
     oneway void cancel() = 7;
-    Bundle logs(String packageName, int pid, int maxLines, int maxBytes) = 8;
 
     // Transaction ID reserved by Shizuku for UserService teardown.
     oneway void destroy() = 16777114;

@@ -37,7 +37,7 @@ class ToolApprovalPolicyTest {
             "patch_source", "write_file", "replace_in_file", "apply_project_patch", "compile_test", "build_apk", "test_project",
             "git_commit", "git_push",
             "gradle_start_job", "gradle_cancel_job",
-            "open_display_settings", "launch_target", "click_ui", "read_target_logs",
+            "open_display_settings", "launch_target", "click_ui",
         )
         val registered = TaskMode.entries.flatMap { EngineSession.toolNames(it, enableGradleJobs = true) }.toSet()
         val classified = allowInRequest + askOnlyInRequest + askInBothModes

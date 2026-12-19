@@ -339,6 +339,14 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
         if (run.testsOnly && !allowedInTestScope(name)) throw StudioTaskScopeChanged()
     }
 
+    /** Only the short, already staged publication competes with cancel; APK/source copying never holds this lock. */
+    @Synchronized fun publishSignedBuild(publish: () -> Unit) {
+        ensureRunning()
+        if (record.phase != RunPhase.ACTIVE || record.run?.releaseBuild != true)
+            throw CancellationException("签名构建已暂停或结束，未发布 APK")
+        publish()
+    }
+
     /** Called on the main thread synchronously immediately before launching the APK install activity. */
     @Synchronized fun admitProjectInstall() {
         ensureRunning()

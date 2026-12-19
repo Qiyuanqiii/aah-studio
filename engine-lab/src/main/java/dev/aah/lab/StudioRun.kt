@@ -65,7 +65,10 @@ internal data class StudioRun(
     val latestMainTokensPerSecond: Double? = null,
     val testsOnly: Boolean = false,
     val projectInstallStarted: Boolean = false,
+    // A local user can request this kind of build, not authorise a future use of the key.
+    val releaseBuild: Boolean = false,
 ) {
+    init { require(!releaseBuild || kind == RunKind.BUILD) { "仅手动构建可选择自有签名" } }
 
     val remaining get() = minutes * 60000L - elapsed
     fun note(text: String) = copy(log = (log + redactTaskText(text).take(2200) + "\n").takeLast(24000))
@@ -98,6 +101,7 @@ internal data class StudioRun(
         latestMainTokensPerSecond?.let { put("latestMainTokensPerSecond", it) }
         if (testsOnly) put("testsOnly", true)
         if (projectInstallStarted) put("projectInstallStarted", true)
+        if (releaseBuild) put("releaseBuild", true)
         put("repairs", repairs)
         put("reason", reason)
         put("step", step)
@@ -130,6 +134,7 @@ internal data class StudioRun(
                 ?.takeUnless { it.isString }?.doubleOrNull?.takeIf { it.isFinite() && it > 0 },
             testsOnly = (value["testsOnly"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: false,
             projectInstallStarted = (value["projectInstallStarted"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull ?: false,
+            releaseBuild = value["releaseBuild"]?.let { require(!it.jsonPrimitive.isString); it.jsonPrimitive.boolean } ?: false,
             repairs = value.getValue("repairs").jsonPrimitive.int,
             reason = value.getValue("reason").jsonPrimitive.content,
             step = value.getValue("step").jsonPrimitive.content,
@@ -171,7 +176,7 @@ internal fun StudioTaskRecord.retryRecord(): StudioTaskRecord {
     val retry = StudioRun(former.kind, former.project, ApprovalMode.REQUEST,
         former.limit, former.minutes, former.rounds, attempt = former.attempt, child = former.child,
         executed = former.executed, log = former.log.takeLast(1800), engine = former.engine,
-        testsOnly = former.testsOnly, projectInstallStarted = former.projectInstallStarted,
+        testsOnly = former.testsOnly, projectInstallStarted = former.projectInstallStarted, releaseBuild = former.releaseBuild,
         // Carry only duplicate guards, never a previous task's test or delivery evidence.
         evidence = JsonObject(former.evidence.filterKeys { it == "lastJobBeforeConfirmedEdit" || it.startsWith("gradleLaunch:") }),
     ).withFacts("retryOf" to changeId)

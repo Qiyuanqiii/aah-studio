@@ -32,7 +32,7 @@ class ReleaseSigningStoreTest {
     fun importedPkcs12SurvivesSealedStorageWithTheSameIdentity() {
         val vault = SealedVault()
         val imported = ReleaseSigningStore(vault).importKeyStore(
-            SigningFixture.pkcs12("release", "store-pass"), "store-pass".toCharArray(), "release", "store-pass".toCharArray(),
+            SigningFixture.pkcs12("release", "store-pass"), "store-pass".toCharArray(), "release",
         )
         assertEquals(64, imported.sha256.length)
         assertEquals(SigningFixture.sha256(), imported.sha256)
@@ -46,18 +46,19 @@ class ReleaseSigningStoreTest {
     }
 
     @Test
-    fun jksWithItsOwnKeyPasswordImports() {
-        val identity = ReleaseSigningStore(SealedVault()).importKeyStore(
-            SigningFixture.jks("upload", "store-pass", "key-pass"), "store-pass".toCharArray(), "upload", "key-pass".toCharArray(),
-        )
-        assertEquals(SigningFixture.sha256(), identity.sha256)
+    fun rejectsJksEvenUnderDesktopProvidersWithAutomaticFormatFallback() {
+        val vault = SealedVault()
+        val failure = importFailure(vault, SigningFixture.jks("upload", "store-pass", "key-pass"),
+            "store-pass".toCharArray(), "upload")
+        assertEquals(SigningKeyError.UNSUPPORTED_FORMAT, failure.error)
+        assertNull(vault.sealed)
     }
 
     @Test
     fun sealedStorageHoldsNoPlaintextMaterial() {
         val vault = SealedVault()
         ReleaseSigningStore(vault).importKeyStore(
-            SigningFixture.pkcs12("release", "store-pass"), "store-pass".toCharArray(), "release", "store-pass".toCharArray(),
+            SigningFixture.pkcs12("release", "store-pass"), "store-pass".toCharArray(), "release",
         )
         val stored = String(Base64.getDecoder().decode(vault.sealed!!), Charsets.ISO_8859_1)
         assertFalse(stored.contains("store-pass"))
@@ -74,7 +75,7 @@ class ReleaseSigningStoreTest {
     fun garbageBytesReportUnreadableAndStoreNothing() {
         val vault = SealedVault()
         for (bytes in listOf(ByteArray(0), byteArrayOf(1, 2, 3, 4, 5), "not a keystore".toByteArray())) {
-            val failure = importFailure(vault, bytes, "store-pass".toCharArray(), "release", "store-pass".toCharArray())
+            val failure = importFailure(vault, bytes, "store-pass".toCharArray(), "release")
             assertEquals(SigningKeyError.UNREADABLE, failure.error)
         }
         assertNull(vault.sealed)
@@ -82,8 +83,8 @@ class ReleaseSigningStoreTest {
 
     @Test
     fun aKeystoreHeaderWithABrokenBodyReportsUnreadable() {
-        val broken = SigningFixture.jksMagic + ByteArray(16) { 0x41 }
-        val failure = importFailure(SealedVault(), broken, "store-pass".toCharArray(), "release", "store-pass".toCharArray())
+        val broken = byteArrayOf(0x30) + ByteArray(16) { 0x41 }
+        val failure = importFailure(SealedVault(), broken, "store-pass".toCharArray(), "release")
         assertEquals(SigningKeyError.UNREADABLE, failure.error)
     }
 
@@ -91,10 +92,9 @@ class ReleaseSigningStoreTest {
     fun aWrongStorePasswordReportsPasswordError() {
         val bytes = listOf(
             SigningFixture.pkcs12("release", "store-pass"),
-            SigningFixture.jks("release", "store-pass", "store-pass"),
         )
         for (keystore in bytes) {
-            val failure = importFailure(SealedVault(), keystore, "wrong".toCharArray(), "release", "store-pass".toCharArray())
+            val failure = importFailure(SealedVault(), keystore, "wrong".toCharArray(), "release")
             assertEquals(SigningKeyError.STORE_PASSWORD, failure.error)
         }
     }
@@ -103,25 +103,28 @@ class ReleaseSigningStoreTest {
     fun aMissingAliasReportsAliasMissing() {
         val failure = importFailure(
             SealedVault(), SigningFixture.pkcs12("release", "store-pass"),
-            "store-pass".toCharArray(), "absent", "store-pass".toCharArray(),
+            "store-pass".toCharArray(), "absent",
         )
         assertEquals(SigningKeyError.ALIAS_MISSING, failure.error)
     }
 
     @Test
-    fun aWrongKeyPasswordReportsKeyPassword() {
-        val failure = importFailure(
-            SealedVault(), SigningFixture.jks("upload", "store-pass", "key-pass"),
-            "store-pass".toCharArray(), "upload", "wrong".toCharArray(),
-        )
-        assertEquals(SigningKeyError.KEY_PASSWORD, failure.error)
+    fun reimportingEvenTheSameCertificateInvalidatesThePreviousSelection() {
+        val store = ReleaseSigningStore(SealedVault())
+        val bytes = SigningFixture.pkcs12("release", "store-pass")
+        val approval = store.importKeyStore(bytes, "store-pass".toCharArray(), "release").selection()
+        assertEquals(approval, store.identity()!!.requireSelection(approval).selection())
+        val reimported = store.importKeyStore(bytes, "store-pass".toCharArray(), "release")
+        assertEquals(approval.sha256, reimported.sha256)
+        assertEquals("签名密钥已变更，请重新确认签名",
+            runCatching { reimported.requireSelection(approval) }.exceptionOrNull()?.message)
     }
 
     @Test
     fun aCertificateOnlyAliasReportsNoPrivateKey() {
         val failure = importFailure(
             SealedVault(), SigningFixture.certificateOnly("release", "store-pass"),
-            "store-pass".toCharArray(), "release", "store-pass".toCharArray(),
+            "store-pass".toCharArray(), "release",
         )
         assertEquals(SigningKeyError.NOT_PRIVATE_KEY, failure.error)
     }
@@ -141,7 +144,7 @@ class ReleaseSigningStoreTest {
     @Test
     fun identityAndFailuresNeverCarrySecretMaterial() {
         val identity = ReleaseSigningStore(SealedVault()).importKeyStore(
-            SigningFixture.pkcs12("release", "store-pass"), "store-pass".toCharArray(), "release", "store-pass".toCharArray(),
+            SigningFixture.pkcs12("release", "store-pass"), "store-pass".toCharArray(), "release",
         )
         val printed = identity.toString()
         assertTrue(printed.contains(identity.sha256))
@@ -149,7 +152,7 @@ class ReleaseSigningStoreTest {
 
         val failure = importFailure(
             SealedVault(), SigningFixture.pkcs12("release", "store-pass"),
-            "wrong".toCharArray(), "release", "wrong".toCharArray(),
+            "wrong".toCharArray(), "release",
         )
         assertFalse(failure.message.orEmpty().contains("wrong"))
     }
@@ -159,7 +162,7 @@ class ReleaseSigningStoreTest {
         val vault = SealedVault()
         val store = ReleaseSigningStore(vault)
         store.importKeyStore(
-            SigningFixture.pkcs12("release", "store-pass"), "store-pass".toCharArray(), "release", "store-pass".toCharArray(),
+            SigningFixture.pkcs12("release", "store-pass"), "store-pass".toCharArray(), "release",
         )
         assertNotNull(store.identity())
 
@@ -181,7 +184,7 @@ class ReleaseSigningStoreTest {
 
         val imported = ReleaseSigningStore(SealedVault())
         imported.importKeyStore(
-            SigningFixture.pkcs12("release", "store-pass"), "store-pass".toCharArray(), "release", "store-pass".toCharArray(),
+            SigningFixture.pkcs12("release", "store-pass"), "store-pass".toCharArray(), "release",
         )
         imported.clear()
         imported.clear()
@@ -204,7 +207,7 @@ class ReleaseSigningStoreTest {
         val modelSettings = SealedVault()
         modelSettings.write(buildJsonObject { put("key", JsonPrimitive("model-key")) })
         ReleaseSigningStore(signing).importKeyStore(
-            SigningFixture.pkcs12("release", "store-pass"), "store-pass".toCharArray(), "release", "store-pass".toCharArray(),
+            SigningFixture.pkcs12("release", "store-pass"), "store-pass".toCharArray(), "release",
         )
 
         ReleaseSigningStore(signing).clear()
@@ -218,12 +221,12 @@ class ReleaseSigningStoreTest {
         val vault = SealedVault()
         val store = ReleaseSigningStore(vault)
         store.importKeyStore(
-            SigningFixture.pkcs12("release", "store-pass"), "store-pass".toCharArray(), "release", "store-pass".toCharArray(),
+            SigningFixture.pkcs12("release", "store-pass"), "store-pass".toCharArray(), "release",
         )
         store.clear()
 
         val reimported = store.importKeyStore(
-            SigningFixture.jks("upload", "store-pass", "key-pass"), "store-pass".toCharArray(), "upload", "key-pass".toCharArray(),
+            SigningFixture.pkcs12("upload", "store-pass"), "store-pass".toCharArray(), "upload",
         )
         assertEquals(SigningFixture.sha256(), reimported.sha256)
 
@@ -238,10 +241,9 @@ class ReleaseSigningStoreTest {
         bytes: ByteArray,
         storePassword: CharArray,
         alias: String,
-        keyPassword: CharArray,
     ): SigningKeyException {
         try {
-            ReleaseSigningStore(vault).importKeyStore(bytes, storePassword, alias, keyPassword)
+            ReleaseSigningStore(vault).importKeyStore(bytes, storePassword, alias)
         } catch (failure: SigningKeyException) {
             return failure
         }
@@ -277,7 +279,6 @@ private class SealedVault : SigningVault {
 private object SigningFixture {
     val keyPair: KeyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
     val certificate: X509Certificate = selfSigned(keyPair)
-    val jksMagic = byteArrayOf(0xFE.toByte(), 0xED.toByte(), 0xFE.toByte(), 0xED.toByte())
 
     fun pkcs12(alias: String, password: String): ByteArray = keystore("PKCS12", alias, password, password, true)
 

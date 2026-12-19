@@ -1,0 +1,74 @@
+package dev.aah.lab
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/** Presentation labels are fixed by the host; a provider's tool name is not a UI label. */
+internal fun studioToolTimelineLabel(name: String): String = when (name) {
+    "read_source", "read_file", "read_project_lines" -> "读取工程文件"
+    "list_files", "list_project_files" -> "查看工程目录"
+    "search_project" -> "搜索工程"
+    "write_file", "replace_in_file", "patch_source" -> "修改工程文件"
+    "apply_project_patch" -> "应用工程补丁"
+    "create_directory", "create_project", "initialize_project" -> "准备工程目录"
+    "git_status", "git_diff", "git_log" -> "查看 Git"
+    "compile_test" -> "编译并运行测试"
+    "test_project" -> "运行工程 JUnit"
+    "build_apk" -> "构建 APK"
+    "gradle_start_job" -> "提交 Gradle 作业"
+    "gradle_job_status", "gradle_list_jobs" -> "查询 Gradle 状态"
+    "gradle_job_log" -> "读取 Gradle 日志"
+    "gradle_cancel_job" -> "请求取消 Gradle 作业"
+    "install_project_apk" -> "安装工程 APK"
+    "verify_project_ui" -> "核验工程界面"
+    "present" -> "记录交付物"
+    "plan_development", "read_task_progress", "update_task_progress" -> "更新任务进度"
+    "ask_user_question", "request_plan_review" -> "请求用户决定"
+    "project_parallel_research", "project_workflow" -> "执行工程子任务"
+    "run_script", "run_project_script" -> "执行工程脚本"
+    "list_skills", "read_skill" -> "查看技能"
+    "list_attachment_entries", "read_attachment_text", "read_document", "find_document_text" -> "读取选定附件"
+    "list_database_tables", "read_database_rows", "count_database_rows" -> "读取选定数据库"
+    "web_search", "web_fetch" -> "查询网页"
+    "mcp_call_tool", "mcp_list_tools" -> "调用 MCP"
+    else -> "调用工具"
+}
+
+/**
+ * A receipt is interpreted only after the host dispatched its tool. The success envelope of a
+ * query, a handoff, or a Gradle submission never establishes the outcome of the underlying work.
+ */
+internal fun studioToolTimelineOutcome(
+    name: String,
+    result: JsonObject?,
+): Pair<StudioTimelineState, String?> {
+    if (result == null) return StudioTimelineState.CANCELLED to null
+    if (result["scopeChanged"] == JsonPrimitive(true))
+        return StudioTimelineState.CANCELLED to "任务要求已变更"
+    val success = result["success"] == JsonPrimitive(true)
+    if (name == "test_project") {
+        val item = (result["contentItems"] as? JsonArray)?.singleOrNull() as? JsonObject
+        val text = (item?.get("text") as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
+        return studioProjectTestTimelineOutcome(text, success)
+    }
+    if (!success) return StudioTimelineState.FAILED to null
+    val detail = when (name) {
+        "gradle_start_job" -> "已提交，等待构建器结果"
+        "gradle_job_status", "gradle_list_jobs" -> "状态查询已完成"
+        "gradle_cancel_job" -> "停止请求已返回"
+        else -> null
+    }
+    return StudioTimelineState.PASSED to detail
+}
+
+/** Also used when the host directly runs the built-in test tool after the user narrows scope. */
+internal fun studioProjectTestTimelineOutcome(
+    text: String?,
+    toolSucceeded: Boolean = true,
+): Pair<StudioTimelineState, String> {
+    val receipt = text?.takeIf { it.length <= 16 * 1024 }?.let(::projectTestReceipt)
+    if (toolSucceeded && receipt?.passed == true) return StudioTimelineState.PASSED to receipt.headline
+    val detail = receipt?.takeUnless { it.passed }?.headline ?: "未确认有实际执行且通过的 JUnit 测试"
+    return StudioTimelineState.FAILED to detail
+}

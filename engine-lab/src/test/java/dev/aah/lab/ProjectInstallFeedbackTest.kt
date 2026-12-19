@@ -1,6 +1,12 @@
 package dev.aah.lab
 
 import android.content.pm.PackageInstaller
+import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -39,5 +45,44 @@ class ProjectInstallFeedbackTest {
         assertEquals("INSTALL_FAILED_USER_RESTRICTED", refused.detail)
         assertTrue(refused.message.orEmpty().contains("blocked"))
         assertTrue(refused.message.orEmpty().contains("INSTALL_FAILED_USER_RESTRICTED"))
+    }
+
+    @get:Rule val temporary = TemporaryFolder()
+
+    @Test fun setupFailureAfterCreatingOrOpeningAlwaysReleasesOwnedSession() {
+        val operations = mutableListOf<String>()
+        val createdOnly = ProjectInstallSessionLifetime { operations.add("abandon $it") }
+        createdOnly.created(17)
+        createdOnly.dispose()
+        createdOnly.dispose()
+        val opened = ProjectInstallSessionLifetime { operations.add("abandon $it") }
+        opened.created(18)
+        opened.opened { operations.add("close 18"); error("fixture close failure") }
+        opened.dispose()
+        val finished = ProjectInstallSessionLifetime { operations.add("unexpected abandon $it") }
+        finished.created(19); finished.opened { operations.add("close 19") }; finished.terminal(); finished.dispose()
+        assertEquals(listOf("abandon 17", "close 18", "abandon 18", "close 19"), operations)
+    }
+
+    @Test fun sessionAcceptsConfirmationAndTerminalResultsInOrder() = runBlocking {
+        val confirmed = PackageInstaller.STATUS_PENDING_USER_ACTION
+        val complete = PackageInstaller.STATUS_SUCCESS
+        ProjectInstallResults.subscribe(12, "dev.example.fixture").use { status ->
+            ProjectInstallResults.deliver(status.token, 12, "dev.example.fixture") { ProjectInstallEvent(confirmed) }
+            ProjectInstallResults.deliver(status.token, 12, "dev.example.fixture") { ProjectInstallEvent(complete) }
+            assertEquals(confirmed, withTimeout(500) { status.receive() }.status)
+            assertEquals(complete, withTimeout(500) { status.receive() }.status)
+        }
+    }
+
+    @Test fun onlyTheApprovedBytesMayBeHandedOff() {
+        val approved = temporary.newFile("fixture.apk").apply { writeText("approved build") }
+        val identity = ProjectArtifactIdentity("dev.example.fixture", approved.length(), projectApkSha256(approved), "test-only")
+        val copied = ByteArrayOutputStream()
+        copyProjectInstallApk(approved, copied, identity)
+        assertEquals("approved build", copied.toString("UTF-8"))
+        approved.writeText("replaced build")
+        assertEquals(identity.bytes, approved.length())
+        assertThrows(IllegalStateException::class.java) { copyProjectInstallApk(approved, ByteArrayOutputStream(), identity) }
     }
 }
