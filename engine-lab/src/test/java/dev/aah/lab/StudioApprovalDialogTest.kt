@@ -54,6 +54,16 @@ class StudioApprovalDialogTest {
         assertFalse(uiSteps(args).single().describe().contains("secret-value"))
     }
 
+    @Test fun longStepPreviewsKeepEveryFieldAndApplyRedactionIndividually() {
+        val label = "a".repeat(160)
+        val input = "b".repeat(154) + "hidden"
+        val expected = "c".repeat(160)
+        val preview = uiStepApprovalText(step {
+            put("action", "input"); put("tap_label", label); put("input_text", input); put("expected_text", expected)
+        }) { it.take(160).replace("hidden", "***") }
+        assertEquals("输入 $label 「${input.take(154)}***」 → $expected", preview)
+    }
+
     @Test fun unknownActionIsNeverShownAsATap() {
         val unknown = step { put("action", "swipe"); put("tap_label", "Item"); put("expected_text", "Done") }
         val text = uiStepApprovalText(unknown)

@@ -156,7 +156,7 @@ internal class GuiVerifier(
             SystemClock.elapsedRealtime() - before.createdAt <= 30_000) { "观察结果已过期，请重新观察" }
         capture(run) { fresh, handles ->
             check(before.frame == fresh) { "界面已变化，请重新观察" }
-            val index = locate(step, fresh, handles)
+            val index = fresh.target(step)
             val node = handles[index]
             check(node.refresh() && nodeAllowed(run, node, fresh.window) &&
                 readNode(node, fresh.nodes[index].path) == fresh.nodes[index]) { "控件已变化，请重新观察" }
@@ -173,27 +173,6 @@ internal class GuiVerifier(
             run.beforeAction = before.frame
         }
         buildJsonObject { put("status", "ACTION_SUBMITTED") }.toString()
-    }
-
-    private fun locate(step: UiStep, fresh: GuiFrame, handles: List<AccessibilityNodeInfo>): Int = when (step.action) {
-        UiAction.TAP -> fresh.clickTarget(fresh, step.tap)
-        UiAction.LONG_PRESS -> fresh.clickTarget(fresh, step.tap).also { index ->
-            check(handles[index].actionList.any { it.id == AccessibilityNodeInfo.ACTION_LONG_CLICK }) { "控件不支持长按" }
-        }
-        // 输入框的现有内容不进入观察结果，只能按控件自身的标签或提示文字指定目标。
-        UiAction.INPUT -> handles.indices.filter { index ->
-            val node = handles[index]
-            node.isEditable && node.isEnabled &&
-                (node.contentDescription?.toString() == step.tap || node.hintText?.toString() == step.tap)
-        }.singleOrNull() ?: error("找不到唯一匹配的输入框")
-        UiAction.SCROLL -> {
-            val wanted = if (step.scroll == UiScroll.FORWARD) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
-            else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-            handles.indices.filter { index ->
-                handles[index].actionList.any { it.id == wanted } &&
-                    (step.tap.isEmpty() || fresh.nodes[index].text == step.tap || fresh.nodes[index].description == step.tap)
-            }.singleOrNull() ?: error("找不到唯一可滚动容器")
-        }
     }
 
     private fun perform(step: UiStep, node: AccessibilityNodeInfo): Boolean = when (step.action) {
@@ -400,15 +379,27 @@ internal class GuiVerifier(
             !(Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive)
 
     private fun readNode(node: AccessibilityNodeInfo, path: String): GuiNode {
-        val readable = node.isVisibleToUser && !node.isEditable
+        val visible = node.isVisibleToUser
+        val readable = visible && !node.isEditable
+        val actionable = visible && node.isEnabled
+        val actions = node.actionList
+        fun supports(id: Int) = actionable && actions.any { it.id == id }
         return GuiNode(
             path,
             node.className?.toString(),
             Rect().also(node::getBoundsInScreen).toShortString(),
             if (readable) node.text?.toString()?.takeIf { it.length <= 160 } else null,
             if (readable) node.contentDescription?.toString()?.takeIf { it.length <= 160 } else null,
-            readable && node.isEnabled && node.isClickable &&
-                node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK },
+            readable && node.isClickable && supports(AccessibilityNodeInfo.ACTION_CLICK),
+            longClickable = readable && supports(AccessibilityNodeInfo.ACTION_LONG_CLICK),
+            inputLabels = if (node.isEditable && supports(AccessibilityNodeInfo.ACTION_SET_TEXT)) {
+                listOfNotNull(node.contentDescription, node.hintText).map(CharSequence::toString)
+                    .filter { it.isNotBlank() && it.length <= 160 }.toSet()
+            } else emptySet(),
+            scrolls = buildSet {
+                if (supports(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) add(UiScroll.FORWARD)
+                if (supports(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)) add(UiScroll.BACKWARD)
+            },
         )
     }
 }

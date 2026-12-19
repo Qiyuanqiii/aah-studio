@@ -7,6 +7,8 @@ import android.net.Uri
 import android.os.PowerManager
 import android.provider.DocumentsContract
 import java.io.File
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
@@ -1195,8 +1197,11 @@ internal class StudioRunner(
                     addDetail("包名", externalProject.apk?.applicationId)
                     addDetail("初始", args.approvalString("initial_text"))
                     val steps = (args["steps"] as? JsonArray).orEmpty()
-                    if (steps.isEmpty() && ("tap_label" in args || "expected_text" in args)) addDetail("步骤", uiStepApprovalText(args))
-                    steps.forEachIndexed { i, step -> addDetail("${i + 1}", uiStepApprovalText(step.jsonObject)) }
+                    if (steps.isEmpty() && ("tap_label" in args || "expected_text" in args))
+                        add("步骤  " + uiStepApprovalText(args, ::approvalDetail))
+                    steps.forEachIndexed { i, step ->
+                        add("${i + 1}  " + uiStepApprovalText(step.jsonObject, ::approvalDetail))
+                    }
                     if (args["capture_window"] == JsonPrimitive(true)) add("仅保存目标应用窗口截图到本机，外发需另行确认")
                 }
                 "web_search" -> addDetail("搜索", args.approvalString("query"))
@@ -1291,8 +1296,9 @@ private fun JsonObject.approvalString(key: String) = (get(key) as? JsonPrimitive
  * The approver decides on the action itself, so the prompt names the action kind, the scroll direction and the text
  * that will be typed. Typed text stays out of stage descriptions, receipts and evidence, which this line never feeds.
  */
-internal fun uiStepApprovalText(step: JsonObject): String {
-    fun shown(key: String) = step.approvalString(key)?.takeIf { it.isNotBlank() }
+internal fun uiStepApprovalText(step: JsonObject, show: (String) -> String = { it }): String {
+    // Each field is bounded separately. Truncating a whole step could hide the typed value or expected result.
+    fun shown(key: String) = step.approvalString(key)?.takeIf { it.isNotBlank() }?.let(show)
     val action = step.approvalString("action")
     val kind = when (action) {
         null, "tap" -> "点击"
@@ -1304,7 +1310,7 @@ internal fun uiStepApprovalText(step: JsonObject): String {
             else -> "滚动"
         }
         // An unknown action never reaches the device, but the approver must not read it as a tap.
-        else -> "未知动作 $action"
+        else -> "未知动作 ${show(action)}"
     }
     val head = listOfNotNull(kind, shown("tap_label"), shown("input_text")?.let { "「$it」" }).joinToString(" ")
     return head + shown("expected_text")?.let { " → $it" }.orEmpty()
@@ -1337,7 +1343,7 @@ internal fun GitPushPlan.approval(project: String) = StudioApprovalPrompt(
 // Propagate the hold before toolResult can settle the pending entry or return control to the model.
 internal fun gitMutationHold(name: String, failure: Exception): TaskHold? = when {
     name == "git_commit" && failure is ProjectGitRepositoryUncertain ->
-        TaskHold(RunPhase.REVIEW, "Git 元数据可能只写入了一部分，请核对仓库状态和提交记录")
+        TaskHold(RunPhase.REVIEW, "Git 元数据可能只写入了一部分，请先运行 git fsck 和 git status 核对仓库与提交记录")
     name == "git_push" && failure is GitPushException && failure.error == GitPushError.TRANSPORT_FAILED ->
         TaskHold(RunPhase.REVIEW, "推送结果未确认，请核对远端分支和提交记录")
     else -> null
@@ -1352,6 +1358,9 @@ internal class StudioToolLedger(
     private val gradleState: suspend (String) -> String?,
 ) {
     private val state get() = requireNotNull(execution.record.run)
+    // All push argument objects compare equal ({}). A separate workflow can finish approval or fail
+    // preflight before the previous caller reports its result. Match by invocation, not by content.
+    private val pushReceipts = Collections.synchronizedMap(IdentityHashMap<JsonObject, String>())
 
     fun coordinator() = ProjectToolCoordinator(execution::invalidateSourceEvidence,
         onProjectTest = { development.recordProjectTest(safe(it)) }) { name, args ->
@@ -1405,6 +1414,8 @@ internal class StudioToolLedger(
         execution.beforeTool(name)
         if (name in recoveryReadTools || name in localInteractionTools || name in studioOrchestrationTools) return
         val id = if (name == "git_push") requireNotNull(push).operationId else actionId(name, args)
+        if (name in setOf("git_push", "git_commit") && state.pending.values.any { it == "git_push" || it == "git_commit" })
+            throw TaskHold(RunPhase.REVIEW, "上次 Git 操作还没有回执，请核对后再继续")
         if (id in state.pending || name in irreversible && id in state.executed &&
             !(name == "gradle_start_job" && canResubmitGradle(id)))
             throw TaskHold(RunPhase.REVIEW, "已拦截重复操作 · $name，请核对已有回执")
@@ -1419,12 +1430,14 @@ internal class StudioToolLedger(
             }
             next.copy(pending = next.pending + (id to evidence), step = "正在执行 $name")
         }
+        if (name == "git_push") pushReceipts[args] = id
     }
 
     fun after(name: String, args: JsonObject, result: JsonObject) {
-        // Push arguments are empty. Only the host-approved plan distinguishes two commits.
-        val id = if (name == "git_push") state.pending.entries.singleOrNull { it.value == name }?.key
-            ?: return else actionId(name, args)
+        val id = when (name) {
+            "git_push" -> pushReceipts.remove(args) ?: return
+            else -> actionId(name, args)
+        }
         if (result["scopeChanged"] == JsonPrimitive(true)) {
             if (id in state.pending) execution.checkpoint {
                 it.withFacts("before:$id" to null).copy(pending = it.pending - id)

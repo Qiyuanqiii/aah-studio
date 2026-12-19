@@ -360,7 +360,7 @@ internal class ProjectReleaseTools(
             "Use when the user wants installation.") { install() },
         extensionTool("verify_project_ui", "Launch the installed build and verify ordered transitions. " +
             "Use initial_text for the unique start value. Each step needs expected_text, which must be newly visible and unique after the action. " +
-            "action selects the step kind: tap (default) and long_press need tap_label, the unique visible label of a clickable control; " +
+            "action selects the step kind: tap (default) and long_press need tap_label, the unique visible label of a control supporting the action; " +
             "input needs tap_label naming the field's own label or hint text plus input_text to type; " +
             "scroll needs scroll_direction (forward or backward) and may add tap_label to pick the container. " +
             "Typed text stays in the target app and is not reported, so expected_text must be other visible text. " +

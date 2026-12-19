@@ -63,7 +63,7 @@ internal fun uiSteps(args: JsonObject): List<UiStep> {
     fun field(item: JsonObject, key: String): String {
         val value = (item[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
         require(value != null) { "步骤缺少 $key" }
-        require(value.isNotBlank() && value.length <= 160 && value.none(Char::isISOControl)) { "$key 每项最多 160 字" }
+        require(value.isNotBlank() && value.length <= 160 && value.none { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }) { "$key 每项最多 160 字" }
         return value
     }
     fun step(item: JsonObject, strict: Boolean): UiStep {

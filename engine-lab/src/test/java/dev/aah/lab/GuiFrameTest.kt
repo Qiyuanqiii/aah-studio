@@ -70,6 +70,32 @@ class GuiFrameTest {
         assertThrows(IllegalStateException::class.java) { duplicate.hasUniqueText("Count: 2") }
     }
 
+    @Test fun longPressCanUseALongClickOnlyTargetAndWillNotFallBackToTap() {
+        val node = label("0.0", "Item", clickable = false).copy(longClickable = true)
+        val frame = GuiFrame(7, listOf(node))
+        val step = UiStep(UiAction.LONG_PRESS, "Item", "Menu")
+        assertEquals(0, frame.target(step))
+        assertThrows(IllegalStateException::class.java) { frame.target(step.copy(action = UiAction.TAP)) }
+        assertThrows(IllegalStateException::class.java) { GuiFrame(7, listOf(label("0.0", "Item"))).target(step) }
+    }
+
+    @Test fun actionableFieldsAndScrollDirectionsAreSnapshotBoundAndPrivate() {
+        val field = GuiNode("0.0", "EditText", "rect", null, null, false, inputLabels = setOf("Name"))
+        val list = label("0.1", "Recipes", false).copy(scrolls = setOf(UiScroll.FORWARD))
+        val frame = GuiFrame(7, listOf(field, list))
+        val type = UiStep(UiAction.INPUT, "Name", "Ready", "fixture")
+        val scroll = UiStep(UiAction.SCROLL, "Recipes", "More")
+        assertEquals(0, frame.target(type))
+        assertEquals(1, frame.target(scroll))
+        assertFalse("Name" in frame.observation("snapshot"))
+        assertThrows(IllegalStateException::class.java) { frame.target(scroll.copy(scroll = UiScroll.BACKWARD)) }
+        val changed = frame.copy(nodes = listOf(field.copy(inputLabels = emptySet()), list))
+        assertFalse(changed == frame)
+        assertThrows(IllegalStateException::class.java) { changed.target(type) }
+        val ambiguous = frame.copy(nodes = frame.nodes + field.copy(path = "0.2"))
+        assertThrows(IllegalStateException::class.java) { ambiguous.target(type) }
+    }
+
     @Test fun serializesLabelsAsData() {
         val text = "Count: 0 \"\n{}"
         val frame = GuiFrame(7, listOf(label("0.0", text)))
