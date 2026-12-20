@@ -35,43 +35,72 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val codeToken = Regex(
-    """//[^\n]*|"(?:\\.|[^"\\\n])*+"|'[^'\n]*'|</?[\w:-]+|\b(?:class|object|interface|fun|val|var|private|public|internal|protected|static|final|override|import|package|return|if|else|when|for|while|try|catch|new|void|int|true|false|null|suspend|data|typealias|enum|const|is|as|by|in|this|throw|[0-9]+)\b"""
-)
+private const val CODE_WORD = """</?[\w:-]+|\b(?:class|object|interface|fun|val|var|private|public|internal|protected|static|final|override|import|package|return|if|else|when|for|while|try|catch|new|void|int|true|false|null|suspend|data|typealias|enum|const|is|as|by|in|this|throw|[0-9]+)\b"""
+
+private val codeToken = Regex("""//[^\n]*|"(?:\\.|[^"\\\n])*+"|'[^'\n]*'|$CODE_WORD""")
+private val sourceToken = Regex("""//|/\*|["']|$CODE_WORD""")
 
 private val markupToken = Regex("""<!--[\s\S]*?-->|"(?:[^"]*)"|'[^']*'|</?[\w:-]+""")
 
 private const val HIGHLIGHT_LIMIT = 65_536
 
-internal fun highlightedCode(content: String, keyword: Color, string: Color, comment: Color, markup: Boolean = false): AnnotatedString {
+internal fun editorHighlightForExtension(
+    extension: String, keyword: Color, string: Color, comment: Color,
+): VisualTransformation = when (extension) {
+    "kt", "kts" -> sourceTransformation(keyword, string, comment, markup = false, source = EditorSourceLanguage.KOTLIN)
+    "java" -> sourceTransformation(keyword, string, comment, markup = false, source = EditorSourceLanguage.JAVA)
+    "xml", "svg" -> studioCodeTransformation(keyword, string, comment, markup = true)
+    "json", "gradle" -> studioCodeTransformation(keyword, string, comment, markup = false)
+    else -> VisualTransformation.None
+}
+
+internal fun highlightedCode(content: String, keyword: Color, string: Color, comment: Color, markup: Boolean = false) =
+    buildHighlightedCode(content, keyword, string, comment, markup, source = null)
+
+private fun buildHighlightedCode(
+    content: String, keyword: Color, string: Color, comment: Color, markup: Boolean, source: EditorSourceLanguage?,
+): AnnotatedString {
     // Keep large, minified documents editable without creating thousands of spans per keystroke.
     if (content.length > HIGHLIGHT_LIMIT) return AnnotatedString(content)
-    val matcher = (if (markup) markupToken else codeToken).toPattern().matcher(content)
+    val pattern = when { markup -> markupToken; source != null -> sourceToken; else -> codeToken }
+    val matcher = pattern.toPattern().matcher(content)
     if (!matcher.find()) return AnnotatedString(content)
     val keywordStyle = SpanStyle(color = keyword)
     val stringStyle = SpanStyle(color = string)
     val commentStyle = SpanStyle(color = comment)
     val spans = ArrayList<AnnotatedString.Range<SpanStyle>>()
-    do {
+    var more = true
+    while (more) {
         val start = matcher.start()
+        val end = if (source == null || markup) matcher.end() else when (content[start]) {
+            '/' -> if (content[start + 1] == '*') source.blockEnd(content, start) else source.lineEnd(content, start)
+            '"', '\'' -> source.literalEnd(content, start)
+            else -> matcher.end()
+        }
         val style = when (content[start]) {
             '/' -> commentStyle
             '"', '\'' -> stringStyle
             '<' -> if (content.startsWith("<!--", start)) commentStyle else keywordStyle
             else -> keywordStyle
         }
-        spans += AnnotatedString.Range(style, start, matcher.end())
-    } while (matcher.find())
+        spans += AnnotatedString.Range(style, start, end)
+        more = if (end == matcher.end()) matcher.find() else end < content.length && matcher.find(end)
+    }
     return AnnotatedString(content, spanStyles = spans)
 }
 
-internal fun studioCodeTransformation(keyword: Color, string: Color, comment: Color, markup: Boolean): VisualTransformation {
+internal fun studioCodeTransformation(keyword: Color, string: Color, comment: Color, markup: Boolean) =
+    sourceTransformation(keyword, string, comment, markup, source = null)
+
+private fun sourceTransformation(
+    keyword: Color, string: Color, comment: Color, markup: Boolean, source: EditorSourceLanguage?,
+): VisualTransformation {
     // BasicTextField may transform again for a selection change. Reuse only its current text.
     var last: TransformedText? = null
     return VisualTransformation { value ->
         val cached = last
         if (cached != null && cached.text.text === value.text) cached
-        else TransformedText(highlightedCode(value.text, keyword, string, comment, markup), OffsetMapping.Identity)
+        else TransformedText(buildHighlightedCode(value.text, keyword, string, comment, markup, source), OffsetMapping.Identity)
             .also { last = it.takeIf { value.length <= HIGHLIGHT_LIMIT } }
     }
 }
@@ -201,10 +230,8 @@ internal fun StudioCodeField(
     val dark = LocalStudioVisuals.current.isDark
     val transform = remember(colors, path, dark) {
         val extension = path.substringAfterLast('.').lowercase()
-        if (extension in setOf("kt", "kts", "java", "xml", "svg", "json", "gradle")) {
-            studioCodeTransformation(colors.primary, Color(if (dark) 0xFFFFBF9B else 0xFF994220),
-                colors.onSurfaceVariant, markup = extension == "xml" || extension == "svg")
-        } else VisualTransformation.None
+        editorHighlightForExtension(extension, colors.primary,
+            Color(if (dark) 0xFFFFBF9B else 0xFF994220), colors.onSurfaceVariant)
     }
     var value by remember(path, firstLine) { mutableStateOf(TextFieldValue(content)) }
     val field = if (value.text == content) value else TextFieldValue(content)
