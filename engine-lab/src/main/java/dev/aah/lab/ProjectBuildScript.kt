@@ -69,8 +69,9 @@ internal fun readGradleSettings(script: String): GradleSettings {
             require(name.matches(Regex("[A-Za-z][A-Za-z0-9_-]{0,63}")) && name !in setOf("gradle","build","buildSrc") && names.add(name)) {
                 "需要唯一的顶层模块名，读到 $name"
             }
-        } while (input.take(","))
-        input.expect(")")
+            if (input.take(")")) break
+            input.expect(",")
+        } while (!input.take(")"))
     }
     require("app" in names && names.size <= 32) { "工程应包含 :app，最多支持 32 个模块" }
     return GradleSettings(names, mirror)
