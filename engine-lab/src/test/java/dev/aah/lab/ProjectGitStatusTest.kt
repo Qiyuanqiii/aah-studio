@@ -107,6 +107,76 @@ class ProjectGitStatusTest {
         assertThrows(IllegalArgumentException::class.java) { readGitStatusPage(status, 7, 7) }
     }
 
+    @Test fun workingDiffUsesTheSamePathSpecificLineEndingsAsTheIndexComparison() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            git.repository.config.apply {
+                setBoolean("core", null, "autocrlf", true)
+                save()
+            }
+            val src = project.resolve("src").apply { mkdir() }
+            project.resolve(".gitattributes").writeText("*.txt -text\n")
+            src.resolve(".gitattributes").writeText("normalized.txt text eol=crlf\n")
+            val normalized = src.resolve("normalized.txt")
+            val literal = src.resolve("literal.txt")
+            for (file in listOf(normalized, literal)) file.writeText("first\r\nsecond\r\n")
+            git.add().addFilepattern(".").call()
+            git.commit().setMessage("initial").setAuthor("Test", "test@example.com").setCommitter("Test", "test@example.com").call()
+            for (file in listOf(normalized, literal)) file.writeText("first\r\nnew second\r\n")
+            val index = project.resolve(".git/index").readBytes()
+
+            fun patch(file: File) = reader().diff(project.entry(), false, "src/${file.name}", 0).text
+            val textPatch = patch(normalized)
+            assertTrue(textPatch, " first\n-second\n+new second\n" in textPatch)
+            val bytePatch = patch(literal)
+            assertTrue(bytePatch, " first\r\n-second\r\n+new second\r\n" in bytePatch)
+            assertEquals("", reader().diff(project.entry(), true, "src", 0).text)
+            assertArrayEquals(index, project.resolve(".git/index").readBytes())
+            for (file in listOf(normalized, literal)) assertEquals("first\r\nnew second\r\n", file.readText())
+        }
+    }
+
+    @Test fun refusesToShowBytesThatNoLongerMatchTheScannedPatch() {
+        val project = temporary.newFolder()
+        val src = project.resolve("src").apply { mkdir() }
+        val file = src.resolve("file.txt")
+        Git.init().setDirectory(project).call().use { git ->
+            project.resolve(".gitattributes").writeText("*.txt text eol=crlf\n")
+            file.writeText("first\r\nsecond\r\n")
+            git.add().addFilepattern(".").call()
+            // Same normalized length and increased normalized length both need a retry.
+            for (replacement in listOf("first\r\nother\r\n", "first\r\na much longer edit\r\n")) {
+                file.writeText("first\r\nthird\r\n")
+                var visits = 0
+                val changed = ProjectGitStatus(temporary.newFolder(), { directory ->
+                    val path = File(directory.id)
+                    if (path == src && ++visits == 2) file.writeText(replacement)
+                    path.listFiles()!!.map { it.entry() }
+                }, { File(it.id).inputStream() }, {})
+                val error = assertThrows(ProjectAccessException::class.java) {
+                    changed.diff(project.entry(), false, "src/file.txt", 0)
+                }
+                assertTrue(error.message.orEmpty().contains("src/file.txt"))
+            }
+        }
+    }
+
+    @Test fun replacingTextWithALargeBinaryFileStillShowsTheBinaryMarker() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            project.resolve(".gitattributes").writeText("*.dat text eol=lf\n")
+            val file = project.resolve("asset.dat")
+            file.writeText("placeholder\n")
+            git.add().addFilepattern(".").call()
+            // Above JGit's small-content buffer, it hashes binary working input unchanged.
+            val binary = byteArrayOf(0) + ByteArray(70_000) { 65 } + "\r\n".toByteArray()
+            file.writeBytes(binary)
+            val patch = reader().diff(project.entry(), false, "asset.dat", 0).text
+            assertTrue(patch, "Binary files differ" in patch)
+            assertArrayEquals(binary, file.readBytes())
+        }
+    }
+
     @Test fun recognizesOnlyStandaloneGitStatusAliases() {
         for (script in listOf("git status", "git status -s", "git status --short", "git status --porcelain", "git status --porcelain=v1")) {
             assertTrue(script, isGitStatusCommand(script))

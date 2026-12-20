@@ -10,6 +10,7 @@ import org.eclipse.jgit.lib.CoreConfig
 import org.eclipse.jgit.lib.FileMode
 import org.eclipse.jgit.lib.IndexDiff
 import org.eclipse.jgit.lib.ObjectId
+import org.eclipse.jgit.lib.ObjectInserter
 import org.eclipse.jgit.lib.ObjectReader
 import org.eclipse.jgit.lib.Repository
 import org.eclipse.jgit.revwalk.RevWalk
@@ -22,6 +23,7 @@ import org.eclipse.jgit.treewalk.WorkingTreeIterator
 import org.eclipse.jgit.treewalk.WorkingTreeOptions
 import org.eclipse.jgit.treewalk.filter.TreeFilter
 import org.eclipse.jgit.util.FS
+import org.eclipse.jgit.util.io.EolStreamTypeUtil
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FilterInputStream
@@ -83,7 +85,7 @@ internal class ProjectGitStatus(
             }
             if (entry.isIntentToAdd) intentToAdd += entry.pathString
         }
-        val workTree = ProviderTreeIterator(repository, entries(rootChildren, "", setOf(root.id)))
+        val workTree = ProviderTreeIterator(repository, entries(rootChildren, "", setOf(root.id)), patchContents = null)
         val diff = IndexDiff(repository, Constants.HEAD, workTree)
         diff.diff()
         shortStatus(diff, intentToAdd, includeIgnored)
@@ -108,7 +110,7 @@ internal class ProjectGitStatus(
             DiffFormatter(patch).use { formatter ->
                 formatter.setRepository(repository)
                 formatter.setDetectRenames(false)
-                formatter.setBinaryFileThreshold(512 * 1024)
+                formatter.setBinaryFileThreshold(MAX_PATCH_BLOB_BYTES)
                 formatter.setQuotePaths(true)
                 formatter.pathFilter = paths
                 val entries = if (staged) {
@@ -426,13 +428,20 @@ internal class ProjectGitStatus(
         }
     }
 
+    private data class PatchContent(val type: CoreConfig.EolStreamType, val length: Long, val id: ObjectId)
+
     private inner class ProviderTreeIterator : WorkingTreeIterator {
-        constructor(repository: Repository, entries: Array<Entry>) : super(repository.config.get(WorkingTreeOptions.KEY)) {
+        private val patchContents: MutableMap<String, PatchContent>?
+
+        constructor(repository: Repository, entries: Array<Entry>, patchContents: MutableMap<String, PatchContent>? = mutableMapOf()) :
+            super(repository.config.get(WorkingTreeOptions.KEY)) {
+            this.patchContents = patchContents
             init(entries)
             initRootIterator(repository)
         }
 
         constructor(parent: ProviderTreeIterator, entries: Array<Entry>) : super(parent) {
+            patchContents = parent.patchContents
             init(entries)
         }
 
@@ -449,6 +458,49 @@ internal class ProjectGitStatus(
             entry.isAssumeValid -> MetadataDiff.EQUAL
             (entry.rawMode and FileMode.TYPE_MASK) != (entryRawMode and FileMode.TYPE_MASK) -> MetadataDiff.DIFFER_BY_METADATA
             else -> MetadataDiff.DIFFER_BY_TIMESTAMP // SAF metadata cannot be compared to the repository's stat cache.
+        }
+
+        // DiffFormatter compares with an index/attribute-aware walk, then reopens each
+        // changed path with a worktree-only walk. Keep the check-in conversion and byte
+        // length from the comparison, not the checkout bytes or a global newline rule.
+        override fun isModified(entry: DirCacheEntry?, forceContentCheck: Boolean, reader: ObjectReader?): Boolean {
+            val modified = super.isModified(entry, forceContentCheck, reader)
+            if (modified && patchContents != null && entry != null && entryFileMode != FileMode.TREE) {
+                getCleanFilterCommand() // refuse any external clean filter before remembering the built-in conversion
+                val length = super.getEntryContentLength()
+                // Check-in EOL conversion only removes CR bytes. An unchanged length
+                // also covers JGit preserving the original bytes for binary input.
+                val type = if (length == entryLength) CoreConfig.EolStreamType.DIRECT else eolStreamType
+                patchContents[entryPathString] = PatchContent(type, length, entryObjectId)
+            }
+            return modified
+        }
+
+        override fun getEntryContentLength(): Long =
+            patchContents?.get(entryPathString)?.length ?: super.getEntryContentLength()
+
+        override fun openEntryStream(): InputStream {
+            val content = patchContents?.get(entryPathString) ?: return super.openEntryStream()
+            // SAF can hand back different bytes on the second open. Do not let the
+            // formatter truncate a longer stream to the old length, or label new bytes
+            // with an obsolete blob ID. JGit omits blobs over the display threshold.
+            check(content.length in 0L..MAX_PATCH_BLOB_BYTES.toLong())
+            val bytes = ByteArray(content.length.toInt())
+            EolStreamTypeUtil.wrapInputStream(current().openInputStream(), content.type).use { input ->
+                var used = 0
+                while (used < bytes.size) {
+                    val count = input.read(bytes, used, bytes.size - used)
+                    if (count < 1) changedPatch()
+                    used += count
+                }
+                if (input.read() != -1) changedPatch()
+            }
+            if (ObjectInserter.Formatter().use { it.idFor(Constants.OBJ_BLOB, bytes) } != content.id) changedPatch()
+            return bytes.inputStream()
+        }
+
+        private fun changedPatch(): Nothing {
+            throw ProjectAccessException("读取期间 Git 工作区文件发生变化：$entryPathString，请重新读取差异")
         }
 
         override fun getCleanFilterCommand(): String? {
@@ -494,6 +546,7 @@ internal class ProjectGitStatus(
     }.joinToString("\n")
 
     private companion object {
+        const val MAX_PATCH_BLOB_BYTES = 512 * 1024
         const val MAX_DIFF_CHARS = 1_000_000
         const val DIFF_PAGE_CHARS = 6_000
         const val MAX_LOG_COMMITS = 10_000
