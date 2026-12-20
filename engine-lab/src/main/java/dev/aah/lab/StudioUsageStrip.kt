@@ -56,7 +56,8 @@ internal fun StudioUsageStrip(record: StudioTaskRecord?) {
         val ring = InlineTextContent(Placeholder(14.sp, 14.sp, PlaceholderVerticalAlign.TextCenter)) {
             ContextRing(status.contextFraction)
         }
-        Text(label, Modifier.align(Alignment.Center).horizontalScroll(rememberScrollState())
+        Text(label, Modifier.align(Alignment.Center).studioPhotoBacking(10.dp, 2.dp)
+            .horizontalScroll(rememberScrollState())
             .clearAndSetSemantics { contentDescription = status.description },
             inlineContent = mapOf(CONTEXT_RING to ring),
             color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium,

@@ -50,7 +50,7 @@ internal fun StudioStart(
             else StudioIllustration()
             Spacer(Modifier.height(12.dp))
         }
-        Text(title, Modifier.padding(horizontal = 12.dp)
+        Text(title, Modifier.studioPhotoBacking(12.dp, 2.dp, maxPhotoAlpha = .55f).padding(horizontal = 12.dp)
             .then(if (inProject || creating) Modifier else Modifier.studioInkTitle()).semantics { heading() },
             style = if (wide) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.MiddleEllipsis,

@@ -32,6 +32,7 @@ internal fun StudioSettings(
     openExtensions: () -> Unit, dismiss: () -> Unit, submitAfterSettings: Boolean = false,
     openAccessibility: () -> Unit, plans: ChatGptAccounts? = null,
     apiKeySettings: () -> ProviderSettings? = { null }, onAccountChange: () -> Unit = {},
+    photo: StudioPhotoWallpaper,
     save: (ProviderSettings) -> Unit,
 ) {
     var page by rememberSaveable { mutableStateOf(if (submitAfterSettings) SettingsPage.MODEL else SettingsPage.ROOT) }
@@ -109,7 +110,10 @@ internal fun StudioSettings(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             when (page) {
-                                SettingsPage.THEME -> StudioThemePicker()
+                                SettingsPage.THEME -> {
+                                    StudioThemePicker()
+                                    StudioPhotoSettings(photo)
+                                }
                                 SettingsPage.APPROVALS -> StudioApprovalSettings(
                                     approvalMode, editable, onSave = { saveApproval(it); goBack() }, onClose = goBack,
                                 )

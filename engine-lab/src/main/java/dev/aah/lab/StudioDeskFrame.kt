@@ -29,6 +29,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -38,6 +39,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
@@ -69,6 +71,7 @@ internal fun StudioDeskFrame(
     onLibrary: () -> Unit,
     canChangeProject: Boolean,
     drafting: Boolean,
+    onWorkspaceSize: (IntSize) -> Unit,
     onRestore: () -> Unit,
     content: @Composable (DeskTab) -> Unit,
 ) {
@@ -132,7 +135,8 @@ internal fun StudioDeskFrame(
                         sidebar(Modifier.width(sidebarWidth))
                         Spacer(Modifier.width(1.dp).fillMaxHeight().background(colors.outlineVariant))
                     }
-                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                    Box(Modifier.weight(1f).fillMaxHeight().onSizeChanged(onWorkspaceSize)) {
+                        StudioPhotoBackground(LocalStudioPhoto.current)
                         StudioWorkspaceLayer(panel, overlays, active = permanentSidebar || drawer.isClosed) {
                             DeskMainPane(
                                 name, target, targets, canChangeProject, tab, onTab, inset, compact,
@@ -372,7 +376,7 @@ private fun DeskMainPane(
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         if (showHeader) {
             Row(
-                Modifier.widthIn(max = 1340.dp).fillMaxWidth()
+                Modifier.widthIn(max = 1340.dp).fillMaxWidth().studioPhotoBacking()
                     .padding(start = if (onOpenSidebar == null) inset else 4.dp, end = inset),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,

@@ -137,12 +137,12 @@ private fun StudioMistControls(appearance: StudioMistAppearance, highContrast: B
         }
         val controls: @Composable (Modifier) -> Unit = { modifier ->
             Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                StudioMistSlider(opacityLabel, draft.opacity, !highContrast,
+                StudioPercentSlider(opacityLabel, draft.opacity, !highContrast,
                     if (chinese) "值越高，应用底图上的灰色覆盖越强。"
                     else "Higher opacity adds more gray tint over the app backdrop.",
                     onChange = { draft = draft.copy(opacity = it) },
                     onCommit = { if (draft != appearance) save(draft) })
-                StudioMistSlider(depthLabel, draft.depth, !highContrast,
+                StudioPercentSlider(depthLabel, draft.depth, !highContrast,
                     if (chinese) "只改变边框和控件的层次，不改变底图。"
                     else "Changes the contrast of borders and controls, not the backdrop.",
                     onChange = { draft = draft.copy(depth = it) },
@@ -209,11 +209,11 @@ private fun StudioWallpaperToggle(
 
 /** Preview while dragging; commit once when the pointer, keyboard, or accessibility adjustment ends. */
 @Composable
-private fun StudioMistSlider(
+internal fun StudioPercentSlider(
     label: String,
     value: Int,
     enabled: Boolean,
-    hint: String,
+    hint: String? = null,
     onChange: (Int) -> Unit,
     onCommit: () -> Unit,
 ) {
@@ -232,7 +232,7 @@ private fun StudioMistSlider(
         valueRange = 0f..100f,
         onValueChangeFinished = onCommit,
     )
-    Text(hint, style = typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (hint != null) Text(hint, style = typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 // Miniature workspace, drawn locally from the same palette. No extra focus targets or screenshots.
