@@ -3,6 +3,7 @@ package dev.aah.lab
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
@@ -36,15 +37,56 @@ class StudioCodeFieldTest {
     @Test fun sparseIndexPreservesUtf16PositionsAtBlockAndNewlineBoundaries() {
         val testTexts = listOf("", "字🚀\r\n\r\n\n\tmore\r",
             ("x".repeat(511) + "\n").repeat(4), "x".repeat(510) + "🚀\r\n" + "\n".repeat(1024),
-            "x".repeat(1930) + "终")
+            "x".repeat(1930) + "终", "x".repeat(511) + "\r\n" + "y".repeat(510) + "\r🚀\r")
         for (text in testTexts) {
             val index = StudioCodeLines(text)
-            assertEquals(text.count { it == '\n' }, index.lineBreaks)
+            val starts = listOf(0) + Regex("\\r\\n|\\r|\\n").findAll(text).map { it.range.last + 1 }.toList()
+            assertEquals(starts.size - 1, index.lineBreaks)
             for (offset in 0..text.length) {
-                assertEquals(StudioCodePosition(text.take(offset).count { it == '\n' },
-                    offset - text.lastIndexOf('\n', offset - 1)), index.cursorAt(offset))
+                val line = starts.indexOfLast { it <= offset }
+                assertEquals(StudioCodePosition(line, offset - starts[line] + 1), index.cursorAt(offset))
             }
         }
+    }
+
+    @Test fun mixedLineEditsPreserveFileDelimitersAndHalfOpenSelections() {
+        for (a in listOf("\r", "\n", "\r\n")) for (b in listOf("\r", "\n", "\r\n")) {
+            val text = "first${a}    中🚀${b}\tlast\r"
+            val middle = text.indexOf("    ")
+            val last = text.indexOf('\t')
+            for (range in listOf(TextRange(middle, last), TextRange(last, middle))) {
+                val edited = indentCode(TextFieldValue(text, range), true)
+                assertEquals("first${a}中🚀${b}\tlast\r", edited.text)
+                assertEquals(if (range.reversed) TextRange(last - 4, middle) else TextRange(middle, last - 4), edited.selection)
+            }
+            // A collapsed selection at the start of the line after a trailing CR is editable too.
+            val trailing = indentCode(TextFieldValue(text, TextRange(text.length)), false)
+            assertEquals(text + "    ", trailing.text)
+            assertEquals(TextRange(text.length + 4), trailing.selection)
+        }
+    }
+
+    @Test fun loneCrDisplaysAsALineBreakWithoutChangingSourceOffsetsOrWrappedGutterLabels() {
+        val source = "// comment\rval x\r\nnext\rlast"
+        val display = "// comment\nval x\r\nnext\nlast"
+        val index = StudioCodeLines(source)
+        val highlight = studioCodeTransformation(Color.Blue, Color.Red, Color.Gray, false)
+        for (transform in listOf(highlight, VisualTransformation.None)) {
+            val view = index.forDisplay(source, transform).filter(AnnotatedString(source))
+            assertEquals(display, view.text.text)
+            for (offset in 0..source.length) {
+                assertEquals(offset, view.offsetMapping.originalToTransformed(offset))
+                assertEquals(offset, view.offsetMapping.transformedToOriginal(offset))
+            }
+        }
+        val starts = intArrayOf(0, 3, 11, 18, 20, 23)
+        val actual = buildList {
+            forEachStudioGutterLabel(index, starts.size, 100, 0f, 10f, { it.toFloat() }, { starts[it] }) { n, y -> add(n to y) }
+        }
+        assertEquals(listOf(100 to 0f, 101 to 2f, 102 to 3f, 103 to 5f), actual)
+        val standard = "first\r\nnext\n"
+        assertSame(standard, StudioCodeLines(standard).text)
+        assertSame(highlight, StudioCodeLines(standard).forDisplay(standard, highlight))
     }
 
     @Test fun gutterSkipsWrappedRowsButNumbersEmptyAndTrailingLines() {
