@@ -108,11 +108,14 @@ private fun hasProjectUiAssertion(text: String?): Boolean {
     if (receipt["status"] != JsonPrimitive("VERIFIED")) return false
     val steps = receipt["steps"] as? JsonArray ?: return false
     val initial = receipt.uiAssertionText("initial")
-    if (steps.size > 8 || (initial == null && ("initial" in receipt || steps.isEmpty()))) return false
+    if (steps.size > uiStepLimit || (initial == null && ("initial" in receipt || steps.isEmpty()))) return false
     var observed = initial
     for (raw in steps) {
         val step = raw as? JsonObject ?: return false
-        if (step["status"] != JsonPrimitive("VERIFIED") || step.uiAssertionText("clicked") == null) return false
+        if (step["status"] != JsonPrimitive("VERIFIED")) return false
+        // Only a scroll of the unique eligible container can omit a target label.
+        val unlabeledScroll = step["action"] == JsonPrimitive(UiAction.SCROLL.wire) && "clicked" !in step
+        if (!unlabeledScroll && step.uiAssertionText("clicked") == null) return false
         observed = step.uiAssertionText("observed") ?: return false
     }
     return observed != null && receipt.uiAssertionText("observed") == observed
