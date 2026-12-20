@@ -1,6 +1,7 @@
 package dev.aah
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -193,6 +194,19 @@ class StudioSystemWallpaperDeviceTest : StudioUiFixture() {
                 assertEquals(original.softInputMode, active.softInputMode)
                 assertEquals(original.format, active.format)
                 assertFalse("The actual app decor must have an alpha scrim", active.opaqueBackground)
+                // withStudio starts by component. Opening the launcher icon afterwards must
+                // reuse that root Activity, otherwise the second window cannot show wallpaper.
+                instrumentation.runOnMainSync {
+                    host.startActivity(Intent.makeMainActivity(host.componentName)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+                }
+                instrumentation.waitForIdleSync()
+                ui.waitForIdle(500, 5_000)
+                instrumentation.runOnMainSync {
+                    val resumed = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                    assertTrue("Launcher must reuse the Studio root window", host in resumed && host.isTaskRoot)
+                }
+                host.waitForWallpaper(active = true)
                 val visible = workspacePixels()
                 capture("wallpaper-fixture-active")
                 assertTrue("Synthetic wallpaper must change actual workspace pixels: ${visible.map { Integer.toHexString(it) }}",
