@@ -1,9 +1,12 @@
 package dev.aah.lab
 
+import org.eclipse.jgit.dircache.DirCache
 import org.eclipse.jgit.dircache.DirCacheEntry
 import org.eclipse.jgit.dircache.DirCacheIterator
+import org.eclipse.jgit.diff.DiffEntry
 import org.eclipse.jgit.diff.DiffFormatter
 import org.eclipse.jgit.errors.ConfigInvalidException
+import org.eclipse.jgit.lib.AbbreviatedObjectId
 import org.eclipse.jgit.lib.Config
 import org.eclipse.jgit.lib.Constants
 import org.eclipse.jgit.lib.CoreConfig
@@ -20,6 +23,7 @@ import org.eclipse.jgit.treewalk.EmptyTreeIterator
 import org.eclipse.jgit.treewalk.TreeWalk
 import org.eclipse.jgit.treewalk.WorkingTreeIterator
 import org.eclipse.jgit.treewalk.WorkingTreeOptions
+import org.eclipse.jgit.treewalk.filter.PathFilterGroup
 import org.eclipse.jgit.treewalk.filter.TreeFilter
 import org.eclipse.jgit.util.FS
 import java.io.ByteArrayOutputStream
@@ -74,19 +78,35 @@ internal class ProjectGitStatus(
 
     fun read(root: GitStatusEntry, includeIgnored: Boolean): String = withRepository(root, "状态") { repository, rootChildren ->
         val index = repository.readDirCache()
-        val intentToAdd = mutableSetOf<String>()
+        val intentToAdd = mutableMapOf<String, DirCacheEntry>()
         for (position in 0 until index.entryCount) {
             checkCancelled()
             val entry = index.getEntry(position)
             if (entry.fileMode == FileMode.SYMLINK || entry.fileMode == FileMode.GITLINK) {
                 throw ProjectAccessException("Git 状态无法通过所选文件提供程序核实符号链接或子模块 ${entry.pathString}")
             }
-            if (entry.isIntentToAdd) intentToAdd += entry.pathString
+            if (entry.isIntentToAdd) intentToAdd[entry.pathString] = entry
         }
         val workTree = ProviderTreeIterator(repository, entries(rootChildren, "", setOf(root.id)))
         val diff = IndexDiff(repository, Constants.HEAD, workTree)
         diff.diff()
-        shortStatus(diff, intentToAdd, includeIgnored)
+        // IndexDiff suppresses assumed/skip-worktree entries and compares the physical
+        // placeholder, so it cannot tell whether the logical staged side deleted HEAD.
+        val intentInHead = mutableSetOf<String>()
+        if (intentToAdd.isNotEmpty()) {
+            repository.resolve("${Constants.HEAD}^{tree}")?.let { head ->
+                TreeWalk(repository).use { walk ->
+                    walk.addTree(head)
+                    walk.isRecursive = true
+                    walk.filter = PathFilterGroup.createFromStrings(intentToAdd.keys)
+                    while (walk.next()) {
+                        checkCancelled()
+                        if (walk.pathString in intentToAdd) intentInHead += walk.pathString
+                    }
+                }
+            }
+        }
+        shortStatus(diff, intentToAdd, intentInHead, includeIgnored)
     }
 
     fun diff(root: GitStatusEntry, staged: Boolean, path: String, offset: Int): ProjectGitDiffPage {
@@ -94,6 +114,7 @@ internal class ProjectGitStatus(
         return withRepository(root, "差异") { repository, rootChildren ->
             val paths = DiffPaths(path, staged)
             val index = repository.readDirCache()
+            val intents = mutableMapOf<String, ObjectId>()
             for (position in 0 until index.entryCount) {
                 checkCancelled()
                 val entry = index.getEntry(position)
@@ -102,8 +123,29 @@ internal class ProjectGitStatus(
                 if (!staged && (entry.fileMode == FileMode.SYMLINK || entry.fileMode == FileMode.GITLINK)) {
                     throw ProjectAccessException("Git 无法通过所选文件提供程序核实符号链接或子模块 ${displayPath(entry.pathString)}")
                 }
+                if (entry.isIntentToAdd) {
+                    intents[entry.pathString] = entry.objectId
+                    // Distinguish even an empty working file from its empty placeholder during
+                    // the scan. Only this in-memory index changes; never format this sentinel.
+                    if (!staged) {
+                        if (entry.isSkipWorkTree) entry.isAssumeValid = true // IndexDiffFilter honors this flag.
+                        else entry.setObjectId(ObjectId.zeroId())
+                    }
+                }
             }
-            val indexTree = DirCacheIterator(index)
+            val indexTree = DirCacheIterator(if (staged && intents.isNotEmpty()) {
+                // The logical index has no staged content at an intent-to-add path, even if
+                // HEAD still has a blob there (git rm --cached, followed by git add -N).
+                DirCache.newInCore().apply {
+                    val builder = builder()
+                    for (position in 0 until index.entryCount) {
+                        checkCancelled()
+                        val entry = index.getEntry(position)
+                        if (!entry.isIntentToAdd) builder.add(entry)
+                    }
+                    builder.finish()
+                }
+            } else index)
             val patch = ByteArrayOutputStream()
             DiffFormatter(patch).use { formatter ->
                 formatter.setRepository(repository)
@@ -127,7 +169,8 @@ internal class ProjectGitStatus(
                 for (entry in entries) {
                     checkCancelled()
                     patch.reset()
-                    formatter.format(entry)
+                    val intentId = if (staged) null else intents[entry.oldPath]
+                    formatter.format(if (intentId != null) WorkingIntentDiff(entry, intentId) else entry)
                     val pathForDisplay = if (entry.newPath == "/dev/null") entry.oldPath else entry.newPath
                     val content = decodeDiff(patch) ?: "[Non-UTF-8 diff omitted for ${displayPath(pathForDisplay)}]\n"
                     val left = readLimit - text.length
@@ -142,6 +185,21 @@ internal class ProjectGitStatus(
                 val page = readGitStatusPage(text.toString(), offset, DIFF_PAGE_CHARS)
                 ProjectGitDiffPage(page.text, page.nextOffset, truncated && page.nextOffset == null)
             }
+        }
+    }
+
+    /** Native Git shows a present intent as a new file and a missing intent as a deleted empty file. */
+    private class WorkingIntentDiff(entry: DiffEntry, placeholderId: ObjectId) : DiffEntry() {
+        init {
+            val missing = entry.newMode == FileMode.MISSING
+            changeType = if (missing) ChangeType.DELETE else ChangeType.ADD
+            oldPath = if (missing) entry.oldPath else DEV_NULL
+            oldMode = if (missing) entry.oldMode else FileMode.MISSING
+            oldId = AbbreviatedObjectId.fromObjectId(if (missing) placeholderId else ObjectId.zeroId())
+            newPath = entry.newPath
+            newMode = entry.newMode
+            newId = entry.newId
+            diffAttribute = entry.diffAttribute
         }
     }
 
@@ -459,8 +517,13 @@ internal class ProjectGitStatus(
         }
     }
 
-    private fun shortStatus(diff: IndexDiff, intentToAdd: Set<String>, includeIgnored: Boolean): String = buildList {
-        val tracked = diff.added + diff.changed + diff.removed + diff.modified + diff.missing + diff.conflicting
+    private fun shortStatus(
+        diff: IndexDiff,
+        intentToAdd: Map<String, DirCacheEntry>,
+        intentInHead: Set<String>,
+        includeIgnored: Boolean,
+    ): String = buildList {
+        val tracked = diff.added + diff.changed + diff.removed + diff.modified + diff.missing + diff.conflicting + intentToAdd.keys
         for (path in tracked.sorted()) {
             val conflict = when (diff.conflictingStageStates[path]) {
                 IndexDiff.StageState.BOTH_DELETED -> "DD"
@@ -473,19 +536,21 @@ internal class ProjectGitStatus(
                 null -> null
             }
             val staged = when {
-                path in intentToAdd -> ' '
+                path in intentToAdd -> if (path in intentInHead) 'D' else ' '
                 path in diff.added -> 'A'
                 path in diff.changed -> 'M'
                 path in diff.removed -> 'D'
                 else -> ' '
             }
+            val intent = intentToAdd[path]
             val unstaged = when {
+                intent != null && (intent.isAssumeValid || intent.isSkipWorkTree) -> ' '
                 path in diff.missing -> 'D'
                 path in intentToAdd -> 'A'
                 path in diff.modified -> 'M'
                 else -> ' '
             }
-            add("${conflict ?: "$staged$unstaged"} ${displayPath(path)}")
+            if (conflict != null || staged != ' ' || unstaged != ' ') add("${conflict ?: "$staged$unstaged"} ${displayPath(path)}")
         }
         for (path in (diff.untracked - diff.ignoredNotInIndex).sorted()) add("?? ${displayPath(path)}")
         if (includeIgnored) for (path in diff.ignoredNotInIndex.sorted()) {
