@@ -41,7 +41,7 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
     val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
     val records by queue.records.collectAsState()
-    var versions by remember { mutableStateOf<List<StudioVersion>?>(null) }
+    var listing by remember { mutableStateOf<LibraryBrowseResult?>(null) }
     var loadError by remember { mutableStateOf("") }
     var revision by remember { mutableIntStateOf(0) }
     var search by rememberSaveable { mutableStateOf("") }
@@ -63,11 +63,12 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
     }
     LaunchedEffect(revision, records.firstOrNull()?.phase, records.firstOrNull()?.run?.evidence) {
         loadError = ""
-        try { versions = withContext(Dispatchers.IO) { library.list() } }
+        try { listing = withContext(Dispatchers.IO) { library.browse() } }
         catch (e: CancellationException) { throw e }
-        catch (e: Exception) { loadError = "无法加载作品库，${e.message ?: "请重试"}" }
+        catch (e: Exception) { listing = null; loadError = "无法加载作品库，${e.message ?: "请重试"}" }
     }
-    val entries = versions.orEmpty()
+    val entries = listing?.versions.orEmpty()
+    val partial = listing?.complete == false
     val works = remember(entries) { entries.groupBy { it.project } }
     val candidates = remember(works) {
         // A newer source-only backup stays in history without hiding a deliverable.
@@ -83,10 +84,10 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
     val version = entries.find { it.id == selected } ?: entries.find { selected.isNotEmpty() && it.change == selected }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 744.dp && entries.isNotEmpty()
-        val detail = !wide && version != null
+        val detail = (!wide || partial) && version != null
         val current = version ?: filtered.firstOrNull()?.takeIf { wide && selected.isEmpty() }
         StudioPageFrame(if (detail) "作品详情" else StudioPage.LIBRARY.title, { if (detail) selectVersion("") else close() }, detail = detail, actions = {
-            if (entries.isNotEmpty()) TextButton(onClick = { focus.clearFocus(); storage = true }, enabled = !busy) {
+            if (!partial && entries.isNotEmpty()) TextButton(onClick = { focus.clearFocus(); storage = true }, enabled = !busy) {
                 Text(if (detail) "存储" else "存储空间")
             }
         }) {
@@ -98,7 +99,14 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
                             TextButton(onClick = { revision++ }) { Text("重试") }
                         }
                     }
-                    if (versions != null && entries.isEmpty() && loadError.isEmpty()) {
+                    if (partial) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("有 ${listing?.unreadable} 个版本的索引未能读取。目前只可浏览已读取的归档。", Modifier.weight(1f),
+                                color = colors.error)
+                            TextButton(onClick = { revision++ }) { Text("重试") }
+                        }
+                        PartialLibraryBrowser(library, entries, version, selected, selectVersion)
+                    } else if (listing != null && entries.isEmpty() && loadError.isEmpty()) {
                         if (selected.isEmpty()) {
                             StudioEmptyState(StudioSymbol.Package, "暂无作品",
                                 if (queue.project.uri == null) "新建工程" else "前往构建", startWork, enabled = startWorkEnabled)
@@ -153,11 +161,11 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
                     }
                 }
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp))
-                if (busy || versions == null && loadError.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (busy || listing == null && loadError.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         }
     }
-    if (storage && versions != null && LocalStudioActive.current) {
+    if (storage && listing?.complete == true && LocalStudioActive.current) {
         val bySize = remember(entries) { entries.sortedByDescending { it.size } }
         ToolDialogFrame("存储空间", StudioSymbol.Database, { storage = false }) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 12.dp)) {
@@ -173,6 +181,41 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
                     }, "${studioTime(entry.date)}   ${Formatter.formatFileSize(app, entry.size)}")
                 }
             }
+        }
+    }
+}
+
+// Do not feed a partial history to VersionPane: it derives previous/latest versions and
+// enables destructive actions. The degraded view only reads the exact selected archive.
+@Composable
+private fun PartialLibraryBrowser(library: StudioLibrary, entries: List<StudioVersion>,
+    version: StudioVersion?, selected: String, selectVersion: (String) -> Unit) {
+    var file by rememberSaveable(version?.id) { mutableStateOf<String?>(null) }
+    var source by rememberSaveable(version?.id) { mutableStateOf(false) }
+    LazyColumn(Modifier.fillMaxSize()) {
+        if (version == null) {
+            if (selected.isNotEmpty()) item { Text("当前无法确认所选版本") }
+            items(entries, key = { it.id }) { entry ->
+                ToolRow(entry.name, StudioSymbol.Package, { selectVersion(entry.id) },
+                    "${studioTime(entry.date)} · ${entry.project}")
+            }
+        } else {
+            item { Text(version.name, style = MaterialTheme.typography.headlineSmall) }
+            if (version.source.isNotEmpty()) item {
+                ToolRow("查看源码", StudioSymbol.Code, { source = true })
+            }
+            items(version.files.keys.toList(), key = { it }) { path ->
+                val previewable = !path.endsWith(".apk", ignoreCase = true)
+                ToolRow(path, StudioSymbol.File, { if (previewable) file = path },
+                    if (previewable) "预览" else "APK · 只读", enabled = previewable)
+            }
+        }
+    }
+    if (version == null || !LocalStudioActive.current) return
+    if (source) VersionComparison(version, listOf(version), library) { source = false }
+    file?.let { path ->
+        ToolDialogFrame("文件预览", StudioSymbol.Eye, { file = null }) {
+            ArchiveFile(library, version, path, Modifier.fillMaxSize(), showSource = true)
         }
     }
 }
