@@ -76,12 +76,17 @@ internal class StudioQueue(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     @Volatile private var screen = WeakReference<CodingActivity>(null)
     private var initialized = false
+    @Volatile private var restoring = false
 
     fun attach(activity: CodingActivity) {
         screen = WeakReference(activity)
+        // Recovery can finish after this activity has gone into the background.
+        // Only the currently attached foreground host may wake the service.
+        activity.lifecycle.onStudioQueueResumed { if (screen.get() === activity) start() }
         interactions.foreground = { screen.get()?.lifecycle?.currentState == Lifecycle.State.RESUMED }
         if (initialized) return
         initialized = true
+        restoring = true
         scope.launch {
             try {
                 val saved = withContext(Dispatchers.IO) {
@@ -106,10 +111,13 @@ internal class StudioQueue(
                     // Publish the archive once, after the smaller set of live tasks.
                     records.update(saved::merge)
                 }
-                if (next() != null && screen.get()?.lifecycle?.currentState == Lifecycle.State.RESUMED) start()
             } catch (e: Exception) {
                 error.value = "恢复任务失败 · ${e.message}"
+                return@launch
+            } finally {
+                restoring = false
             }
+            if (next() != null && screen.get()?.lifecycle?.currentState == Lifecycle.State.RESUMED) start()
         }
     }
 
@@ -153,7 +161,8 @@ internal class StudioQueue(
         return saved
     }
 
-    fun next() = jobs.values.filter { it.record.phase == RunPhase.QUEUED }.minByOrNull { it.record.run!!.queued }
+    // A submission may arrive while attach is registering older on-disk jobs on the main thread.
+    fun next() = if (restoring) null else nextStudioQueued(jobs.values)
 
     fun start() {
         if (next() == null || active.value != null) return

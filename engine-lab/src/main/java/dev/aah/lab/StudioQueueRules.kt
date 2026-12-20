@@ -1,7 +1,21 @@
 package dev.aah.lab
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import java.net.URLDecoder
 import kotlinx.coroutines.CompletableDeferred
+
+internal fun Lifecycle.onStudioQueueResumed(wake: () -> Unit) {
+    addObserver(LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) wake() })
+}
+
+// Records predating durable FIFO tickets are already waiting when the first ticket is issued.
+private val queuePriority = compareBy<StudioTaskExecution>(
+    { it.record.run!!.queueOrder != null }, { it.record.run!!.queueOrder ?: it.record.run!!.queued }, { it.record.changeId },
+)
+
+internal fun nextStudioQueued(jobs: Collection<StudioTaskExecution>): StudioTaskExecution? =
+    jobs.asSequence().filter { it.record.phase == RunPhase.QUEUED }.minWithOrNull(queuePriority)
 
 /** The store returns the current version first, followed by any archived copies. */
 internal class StudioQueueRestore(saved: List<StudioTaskRecord>) {
