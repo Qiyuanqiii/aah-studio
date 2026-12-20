@@ -8,7 +8,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
@@ -119,6 +121,52 @@ class StudioMcpSetupTest {
         assertEquals(List(5) { "mcp_call_tool" }, approvals)
         extensions.close()
         assertEquals(3, server.requestCount)
+    }
+
+    @Test fun runtimeCatalogDrainsTheLastServerPageBeforeFinishing() =
+        checkLastCatalogPage(firstPageSize = 1, hasPage13 = false)
+
+    @Test fun runtimeCatalogReportsThePageLimitOnlyAfterDrainingLocalRows() =
+        checkLastCatalogPage(firstPageSize = 1, hasPage13 = true)
+
+    @Test fun runtimeCatalogStillStopsAt256ToolsEvenWithBufferedRows() =
+        checkLastCatalogPage(firstPageSize = 23, hasPage13 = false)
+
+    private fun checkLastCatalogPage(firstPageSize: Int, hasPage13: Boolean) = fixture { server, http ->
+        val expected = mutableListOf<String>()
+        for (page in 1..12) {
+            // Make the last server page larger than one bounded model-facing response.
+            val description = if (page == 12) "x".repeat(600) else "Read only"
+            val rows = (1..(if (page == 12) 40 else firstPageSize)).joinToString(",") { i ->
+                val name = "p${page}_tool$i"
+                expected += name
+                """{"name":"$name","description":"$description","inputSchema":{"type":"object"}}"""
+            }
+            val next = if (page < 12 || hasPage13) ""","nextCursor":"p${page + 1}"""" else ""
+            server.enqueue(rpc(page, """{"tools":[$rows]$next}"""))
+        }
+        server.enqueue(MockResponse().setResponseCode(400)) // An accidental thirteenth fetch must fail promptly.
+        val extensions = StudioExtensionTools(StudioExtensionSettings(mcpEndpoint = endpoint), provider, null, http)
+        val list = extensions.tools().single { it.name == "mcp_list_tools" }
+        val names = mutableListOf<String>()
+        var cursor: String? = null
+        var responses = 0
+        do {
+            assertTrue(++responses <= 30)
+            val args = buildJsonObject { cursor?.let { put("cursor", it) } }
+            val result = parseStudioJsonObject(list.execute(args))
+            names += (result.getValue("tools") as JsonArray).map { requireNotNull((it as JsonObject).toolString("name")) }
+            cursor = result.toolString("next_cursor")
+            val truncated = hasPage13 || expected.size > 256
+            assertEquals(if (cursor == null && truncated) JsonPrimitive(true) else null, result["truncated"])
+        } while (cursor != null)
+        assertEquals(expected.take(256), names)
+        assertEquals(12, server.requestCount)
+        for (page in 1..12) {
+            val params = assertRpc(server.next(), "tools/list", null).getValue("params") as JsonObject
+            assertEquals(if (page == 1) null else "p$page", params.toolString("cursor"))
+        }
+        extensions.close()
     }
 
     @Test fun errorsStayLocalAndRetryCanOnlySaveTheExactVerifiedDraft() = fixture { server, http ->
