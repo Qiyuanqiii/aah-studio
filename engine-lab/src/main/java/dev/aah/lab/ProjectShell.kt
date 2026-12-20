@@ -32,8 +32,14 @@ private const val TIMEOUT_MS = 8_000L
 private val projectSandboxLock = Mutex()
 private var abandonedConnection: CompletableDeferred<Unit>? = null
 
+/** Only a host executor can associate the command's exit status with its formatted output. */
+data class ProjectScriptResult(val text: String, val exitCode: Int? = null)
+
 /** Runs Bash in a fresh sandbox. [input] is available on stdin and at /workspace/input in memory. */
-suspend fun runProjectScript(context: Context, script: String, input: String): String {
+suspend fun runProjectScript(context: Context, script: String, input: String): String =
+    runProjectScriptWithReceipt(context, script, input).text
+
+internal suspend fun runProjectScriptWithReceipt(context: Context, script: String, input: String): ProjectScriptResult {
     require(script.isNotBlank() && script.length <= MAX_SCRIPT_BYTES &&
         script.toByteArray(Charsets.UTF_8).size <= MAX_SCRIPT_BYTES) { "脚本须为 1 至 8192 字节的 UTF-8 文本" }
     requireProjectScriptInput(input)
@@ -50,7 +56,7 @@ internal fun requireProjectScriptInput(input: String) {
 }
 
 @SuppressLint("RequiresFeature") // Check process, promises, heap, and streaming IPC before using them.
-private suspend fun evaluateProjectScript(context: Context, script: String, input: String): String {
+private suspend fun evaluateProjectScript(context: Context, script: String, input: String): ProjectScriptResult {
     if (!JavaScriptSandbox.isSupported()) return shellResult(125, error = "此设备的 Android WebView 不支持脚本沙箱。")
     return try {
         withProjectSandbox(context) { sandbox ->
@@ -112,14 +118,14 @@ private suspend fun connectProjectSandbox(context: Context): JavaScriptSandbox {
 internal fun projectSandboxString(value: String) = JsonPrimitive(value).toString()
     .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
-internal fun shellResult(exit: Int, output: String = "", error: String = "", truncated: Boolean = false) = buildString {
+internal fun shellResult(exit: Int, output: String = "", error: String = "", truncated: Boolean = false) = ProjectScriptResult(buildString {
     appendLine("exit=$exit")
     appendLine("stdout:")
     appendLine(output)
     appendLine("stderr:")
     append(error)
     if (truncated) append("\n[输出已截断]")
-}
+}, exit)
 
 internal suspend fun <T : Any> ListenableFuture<T>.awaitProjectSandboxFuture(
     onUndelivered: (T) -> Unit = {},

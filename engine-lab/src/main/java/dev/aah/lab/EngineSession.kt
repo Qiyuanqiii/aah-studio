@@ -40,6 +40,8 @@ interface SampleTools {
     fun readFile(path: String): String = throw UnsupportedOperationException()
     fun writeFile(path: String, content: String): String = throw UnsupportedOperationException()
     suspend fun runScript(script: String, path: String): String = throw UnsupportedOperationException()
+    /** Text-only implementations retain their output but cannot attest to a process exit status. */
+    suspend fun runScriptWithReceipt(script: String, path: String): ProjectScriptResult = ProjectScriptResult(runScript(script, path))
     fun readProjectLines(path: String, firstLine: Int): String = throw UnsupportedOperationException()
     fun readProjectLines(path: String, firstLine: Int, firstColumn: Int): String {
         require(firstColumn == 1)
@@ -520,6 +522,7 @@ class EngineSession @JvmOverloads constructor(
             val schema = allowedTools.getValue(requireNotNull(name))
             if (!matchesSchema(arguments, schema)) return toolResult(false, "Arguments do not match the tool schema.")
             var endProgress: ((JsonObject?) -> Unit)? = null
+            var shellExitCode: Int? = null
             // The observer is presentation-only. Do not let it change approvals or dispatch.
             fun report(result: JsonObject?) {
                 val end = endProgress
@@ -528,8 +531,13 @@ class EngineSession @JvmOverloads constructor(
             }
             fun observedResult(success: Boolean, text: String, scopeChanged: Boolean = false,
                 measuredUiFailure: Boolean = false) = toolResult(success, text, scopeChanged).also { result ->
-                // The measured assertion marker goes only to the host work record, not to the model.
-                report(if (measuredUiFailure) JsonObject(result + (PROJECT_UI_ASSERTION_FAILED to JsonPrimitive(true))) else result)
+                // Host observations stay out of the model envelope and cannot be filled from stdout.
+                val exit = shellExitCode
+                report(when {
+                    measuredUiFailure -> JsonObject(result + (PROJECT_UI_ASSERTION_FAILED to JsonPrimitive(true)))
+                    success && exit != null -> JsonObject(result + (PROJECT_SCRIPT_EXIT to JsonPrimitive(exit)))
+                    else -> result
+                })
             }
             return try {
                 if (name == "read_project_lines") {
@@ -545,7 +553,9 @@ class EngineSession @JvmOverloads constructor(
                         "run_project_script" -> {
                             val path = arguments.requiredString("path")
                             if (path.isNotEmpty()) relativePath(arguments)
-                            tools.runScript(arguments.requiredString("script"), path)
+                            tools.runScriptWithReceipt(arguments.requiredString("script"), path).also {
+                                shellExitCode = it.exitCode
+                            }.text
                         }
                         "patch_source" -> {
                             val oldText = requireNotNull(arguments.string("old_text"))
