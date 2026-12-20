@@ -23,6 +23,16 @@ internal fun StudioRun.modelQuotaHold(turnExhausted: Boolean): TaskHold? = when 
     else -> null
 }
 
+// A provider's explicit terminal refusal is not a budget/connection failure, even on the last request.
+internal fun StudioRun.requireCompletedModelResult(result: RunResult, turnExhausted: Boolean,
+    failure: RelayFailure?, fallback: String) {
+    if (result.status == "completed") return
+    if (result.status == AAH_REFUSED) error(result.message)
+    modelQuotaHold(turnExhausted || failure?.kind == RelayFailureKind.MODEL_BUDGET)?.let { throw it }
+    failure?.takeIf { it.retryable }?.let { throw TaskHold(RunPhase.NETWORK, it.detail) }
+    error(failure?.detail ?: result.message.ifBlank { fallback })
+}
+
 internal class StudioRunner(
     private val queue: StudioQueue,
     private val execution: StudioTaskExecution,
@@ -584,14 +594,8 @@ internal class StudioRunner(
                     val uri = externalProject.uri ?: throw TaskHold(RunPhase.REVIEW, "要求已更改，但还没有可以测试的工程。")
                     return finishTestsOnly(AndroidProjectTree(this@StudioRunner, uri))
                 }
-                if (result.status != "completed") {
-                    state.modelQuotaHold(provider.requestCount >= mode.modelRequests ||
-                        provider.lastFailure?.kind == RelayFailureKind.MODEL_BUDGET)?.let { throw it }
-                    provider.lastFailure?.takeIf { it.retryable }?.let { throw TaskHold(RunPhase.NETWORK, it.detail) }
-                }
-                check(result.status == "completed") {
-                    provider.lastFailure?.detail ?: result.message.ifBlank { state.engine.title + " 回合" + result.status }
-                }
+                state.requireCompletedModelResult(result, provider.requestCount >= mode.modelRequests,
+                    provider.lastFailure, state.engine.title + " 回合" + result.status)
                 if (baseTools is AndroidProjectTools) {
                     if (mode == TaskMode.NEW_PROJECT) {
                         check(baseTools.hasCreatedProject) { "模型未创建工程" }
@@ -902,12 +906,8 @@ internal class StudioRunner(
                     authorizeModelTool(approvals, name, args, "本任务")
                 })
             if (state.testsOnly) return finishCrossProjectTests(projects, jobs)
-            if (result.status != "completed") {
-                state.modelQuotaHold(provider.requestCount >= TaskMode.PROJECT.modelRequests ||
-                    provider.lastFailure?.kind == RelayFailureKind.MODEL_BUDGET)?.let { throw it }
-                provider.lastFailure?.takeIf { it.retryable }?.let { throw TaskHold(RunPhase.NETWORK, it.detail) }
-                error(provider.lastFailure?.detail ?: result.message.ifBlank { "多工程回合未完成" })
-            }
+            state.requireCompletedModelResult(result, provider.requestCount >= TaskMode.PROJECT.modelRequests,
+                provider.lastFailure, "多工程回合未完成")
             state.requireCrossProjectReceipts()
             val receipts = roots.mapNotNull { root ->
                 val facts = mutableListOf<String>()

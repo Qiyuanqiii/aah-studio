@@ -7,6 +7,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 
+internal const val AAH_REFUSED = "refused"
+
 internal class AahEngine private constructor(
     private val reportLocalLimit: (String) -> Unit,
     private val transport: Transport,
@@ -86,6 +88,7 @@ internal class AahEngine private constructor(
                 return RunResult("failed", failure.message.orEmpty())
             }
             context.ensureActive()
+            batch.refusal?.let { return RunResult(AAH_REFUSED, displayedAnswer(it, STUDIO_FAILURE_LIMIT)) }
             // Display only after the complete original batch and tool arguments have been validated.
             runCatching { response.publishPublicSummary?.invoke() }
             // Dispatch and repair may pause the task, deny approval or cancel it. Never retry them.
@@ -118,8 +121,7 @@ internal class AahEngine private constructor(
         transport.request(responses.measuredRequest(limit))
     }
 
-    private fun displayedAnswer(answer: String): String {
-        val limit = 16 * 1024
+    private fun displayedAnswer(answer: String, limit: Int = 16 * 1024): String {
         if (answer.length <= limit) return answer
         val marker = "\n[答复已截断]"
         return answer.take(limit - marker.length).dropLastWhile(Character::isHighSurrogate) + marker
