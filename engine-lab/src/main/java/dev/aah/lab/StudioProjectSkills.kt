@@ -112,28 +112,7 @@ private fun ProjectTextPage.asSkillResult(path: String, start: ProjectTextPositi
         put("untrusted", true)
     }.toString()
 
-    val full = encode(content, next)
-    if (full.workflowResultText().length == full.length) return full
-
-    // Fit the entire nested JSON, including the new cursor. Re-page the same bytes in memory,
-    // using the original reader's CRLF, surrogate pair and UTF-16 column rules without another SAF read.
-    val bytes = content.toByteArray()
-    var low = 1
-    var high = content.lastIndex
-    var best: String? = null
-    while (low <= high) {
-        val limit = (low + high) / 2
-        val prefix = ProjectTextReader(bytes.inputStream()).use { it.readPage(ProjectTextPosition(), limit, Int.MAX_VALUE) }
-        val cursor = prefix.next?.let {
-            ProjectTextPosition(start.line + it.line - 1, if (it.line == 1) start.column + it.column - 1 else it.column)
-        } ?: next
-        val result = encode(prefix.content, cursor)
-        if (result.workflowResultText().length == result.length) {
-            best = result
-            low = limit + 1
-        } else high = limit - 1
-    }
-    return checkNotNull(best) { "技能正文超过工具回执上限" }
+    return fitWorkflowTextPage(start, ::encode)
 }
 
 private fun StudioSkillCatalog.asToolResult(): String {

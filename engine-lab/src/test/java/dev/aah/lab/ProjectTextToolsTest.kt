@@ -34,6 +34,30 @@ class ProjectTextToolsTest {
         assertEquals(listOf(tool, tool), approvals)
     }
 
+    @Test fun onlyWorkflowRoutesProjectReadsToBudgetAwareImplementations() = runBlocking {
+        val calls = mutableListOf<String>()
+        val tools = object : SampleTools {
+            override fun readFile(path: String) = "direct file"
+            override fun readWorkflowFile(path: String) = "nested file"
+            override fun readProjectLines(path: String, firstLine: Int, firstColumn: Int, maxLines: Int, maxChars: Int) =
+                "direct lines"
+            override fun readWorkflowLines(path: String, firstLine: Int, firstColumn: Int, maxLines: Int, maxChars: Int) =
+                "nested lines $firstLine:$firstColumn:$maxLines:$maxChars"
+        }
+        val nested = EngineSession.workflowDispatch(TaskMode.PROJECT, tools, false, false, emptyList(),
+            ProjectToolCoordinator().actor(), {}, { _, _, _ -> }, authorize = { name, _ -> calls += name })
+        val direct = EngineSession.projectWorkflowDispatch(TaskMode.PROJECT, tools, false, false, emptyList(),
+            ProjectToolCoordinator().actor(), {}, { _, _, _ -> }, authorize = { name, _ -> calls += name })
+        val fileArgs = buildJsonObject { put("path", "README.md") }
+        assertEquals("nested file", nested("read_file", fileArgs))
+        assertEquals("nested lines 2:1:100:10000", nested("read_project_lines", args))
+        fun body(result: JsonObject): String = (result.getValue("contentItems") as kotlinx.serialization.json.JsonArray)
+            .single().let { (it as JsonObject).getValue("text") as JsonPrimitive }.content
+        assertEquals("direct file", body(direct("read_file", fileArgs)))
+        assertEquals("direct lines", body(direct("read_project_lines", args)))
+        assertEquals(listOf("read_file", "read_project_lines", "read_file", "read_project_lines"), calls)
+    }
+
     @Test fun omittedLimitsStillCallTheThreeArgumentImplementation() {
         val legacy = object : SampleTools {
             override fun readProjectLines(path: String, firstLine: Int, firstColumn: Int) = "$firstLine:$firstColumn"
