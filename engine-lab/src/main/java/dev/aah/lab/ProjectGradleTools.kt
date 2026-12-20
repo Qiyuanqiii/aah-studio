@@ -72,14 +72,38 @@ internal class ProjectGradleTools(
     }
 }
 
+/** One status response from the worker; an identical request can be retried at the same source snapshot. */
+internal data class GradleOutcomeStatus(
+    val operation: String, val tasks: List<String>, val testFilter: String,
+    val state: String, val label: String, val counts: String?, val message: String,
+)
+internal fun GradleJobStatus.toOutcome() = GradleOutcomeStatus(operation, tasks, testFilter, state, label, counts, message)
+
 internal suspend fun StudioTaskRecord.currentGradleOutcome(
     uri: String, lookup: suspend (String) -> GradleJobStatus?,
+): String? = selectGradleOutcome(uri) { lookup(it)?.toOutcome() }
+
+internal suspend fun StudioTaskRecord.selectGradleOutcome(
+    uri: String, lookup: suspend (String) -> GradleOutcomeStatus?,
 ): String? {
-    val jobId = gradleJobs.lastOrNull { it.project == uri && it.changeId == changeId }?.jobId ?: return null
-    // Old jobs must neither satisfy verification nor block a later, independently verified build.
-    if (!isCurrentGradleJob(jobId)) return "修改前提交的 Gradle 作业不计入当前验证"
-    val status = lookup(jobId) ?: throw TaskHold(RunPhase.REVIEW, "Gradle 作业待确认 · $jobId")
-    val outcome = "Gradle 作业${status.label}" + (status.counts?.let { " · $it" } ?: "")
-    if (status.state != "succeeded") throw TaskHold(RunPhase.REVIEW, "$outcome · ${status.message.take(180)}")
-    return outcome
+    val scoped = gradleJobs.asReversed().filter { it.project == uri && it.changeId == changeId }
+    if (scoped.isEmpty()) return null
+    // Do not query another snapshot, even if it contained a failure or an unresolved job.
+    val current = scoped.takeWhile { isCurrentGradleJob(it.jobId) }
+    if (current.isEmpty()) return "修改前提交的 Gradle 作业不计入当前验证"
+    val seen = mutableSetOf<Triple<String, List<String>, String>>()
+    val outcomes = mutableListOf<String>()
+    var listed = false
+    for (ref in current) {
+        val status = lookup(ref.jobId) ?: throw TaskHold(RunPhase.REVIEW, "Gradle 作业待确认 · ${ref.jobId}")
+        if (status.operation == "list" && (listed || outcomes.isNotEmpty())) continue
+        if (status.operation in setOf("test", "task") && status.tasks.isNotEmpty() &&
+            !seen.add(Triple(status.operation, status.tasks, status.testFilter))) continue
+        val title = status.tasks.joinToString("、").ifBlank { if (status.operation == "list") "列出 Gradle 任务" else "Gradle 作业" }
+        val selection = if (status.testFilter.isEmpty()) title else "$title --tests ${status.testFilter}"
+        val outcome = "$selection · ${status.label}" + (status.counts?.let { " · $it" } ?: "")
+        if (status.state != "succeeded") throw TaskHold(RunPhase.REVIEW, "$outcome · ${status.message.take(180)}")
+        if (status.operation == "list") listed = true else outcomes += outcome
+    }
+    return outcomes.joinToString("；").ifBlank { "已列出 Gradle 任务" }
 }
