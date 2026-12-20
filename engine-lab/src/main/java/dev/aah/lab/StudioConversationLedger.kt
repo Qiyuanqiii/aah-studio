@@ -60,6 +60,11 @@ internal class StudioConversationLedger(private val root: File) {
         saveScopeMove(move)
     }
 
+    // Presence can identify a formerly stored session, but this display-only data
+    // is never sufficient to supply a task or authorize a continuation.
+    fun hasConversationEvidence(scope: StudioTaskScope, sessionId: String): Boolean =
+        session(scope, sessionId).exists() || scopeMoveFile(sessionId).exists()
+
     fun scopeMove(sessionId: String): StudioDisplayScopeMove? {
         val item = scopeMoveFile(sessionId).readLedger() ?: return null
         val sameSession = item.ledgerText("sessionId")?.takeIf { it == sessionId } ?: error("无效的显示会话迁移")

@@ -778,7 +778,8 @@ open class CodingActivity : ComponentActivity() {
                         try {
                             // The task inspector shows an archived turn. The conversation opens at its latest turn.
                             val latest = withContext(Dispatchers.IO) {
-                                taskStore.load(record.scope, record.sessionId) ?: record
+                                taskStore.conversationFromTask(record.scope, record.sessionId)
+                                    ?: error("无法确定该对话的最新一轮，请在任务详情中查看所选记录")
                             }
                             latest.checkConversationProvider(settings)
                             if (latest.scope.mode == TaskMode.PROJECT && project.uri?.toString() != latest.target) {

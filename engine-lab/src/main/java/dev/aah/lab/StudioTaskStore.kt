@@ -164,9 +164,10 @@ internal class StudioTaskStore @JvmOverloads constructor(
         records
     }
 
-    private fun archivedTasks(): List<StudioTaskRecord> =
-        archive.listFiles().orEmpty().filter { it.extension == "json" }.map {
-            Json.parseToJsonElement(it.readText()).jsonObject.toRecord()
+    private fun archivedTasks(sessionId: String? = null): List<StudioTaskRecord> =
+        archive.listFiles().orEmpty().filter { it.extension == "json" }.mapNotNull {
+            val json = Json.parseToJsonElement(it.readText()).jsonObject
+            if (sessionId == null || json.text("sessionId") == sessionId) json.toRecord() else null
         }
 
     private fun ensureDisplayLedger(state: Sessions = read()) {
@@ -252,6 +253,63 @@ internal class StudioTaskStore @JvmOverloads constructor(
         read().scoped(scope, sessionId)
     }
 
+    /** Inspector navigation only: do not change the queue's definition of a live session. */
+    fun conversationFromTask(scope: StudioTaskScope, sessionId: String): StudioTaskRecord? = synchronized(lock) {
+        val state = read()
+        state.records.firstOrNull { it.sessionId == sessionId }?.let { return@synchronized it.takeIf { it.scope == scope } }
+        archivedConversation(scope, sessionId, state)
+    }
+
+    private fun archivedConversation(scope: StudioTaskScope, sessionId: String, state: Sessions): StudioTaskRecord? {
+        val head = archiveHead(sessionId)
+        if (head.exists()) {
+            if (!head.isFile) return null
+            val id = head.readText()
+            val entry = archiveEntry(id)
+            if (!entry.isFile) return null
+            return Json.parseToJsonElement(entry.readText()).jsonObject.toRecord().takeIf {
+                it.changeId == id && it.sessionId == sessionId && it.scope == scope
+            }
+        }
+
+        // Pre-index archives have no persisted sequence. Only accept a single record or a
+        // complete, uncompacted transcript whose prefixes prove every turn. Clock order and
+        // the best-effort display ledger alone are not an authority for model continuation.
+        if (recoverDisplayScope(sessionId, state)?.permits(scope) == false) return null
+        val records = archivedTasks(sessionId).filter { it.scope == scope }
+        if (records.isEmpty()) return null
+        val display = displayLedger.conversationPage(scope, sessionId, null, null, 1).turns.singleOrNull()
+        if (display != null && records.none { it.changeId == display.changeId }) return null
+        if (records.size == 1) return records.single()
+        val ordered = records.sortedBy { it.history.size }
+        val latest = ordered.last()
+        return latest.takeIf {
+            ordered.withIndex().all { (index, turn) ->
+                val size = (index + 1) * 2
+                turn.status == StudioTaskStatus.COMPLETED && turn.memory == StudioConversationMemory() &&
+                    turn.history.size == size && turn.history == latest.history.take(size)
+            }
+        }
+    }
+
+    private fun archiveHead(sessionId: String) = File(File(archive, "heads"), studioDigest(sessionId))
+
+    private fun archiveEntry(changeId: String) = File(archive, "${studioDigest(changeId)}.json")
+
+    private fun checkColdConversation(record: StudioTaskRecord, state: Sessions) {
+        val expected = record.previousChangeId ?: return
+        val head = archiveHead(record.sessionId)
+        val parent = archiveEntry(expected)
+        // A first submission can carry an in-memory transcript (for example a prepared
+        // conversation). Don't enumerate unrelated archive entries to prove that it is new.
+        if (!head.exists() && !parent.exists()) {
+            check(!displayLedger.hasConversationEvidence(record.scope, record.sessionId)) { "会话中的任务已变更" }
+            return
+        }
+        val latest = archivedConversation(record.scope, record.sessionId, state)
+        check(latest?.changeId == expected && latest.status != StudioTaskStatus.RUNNING) { "会话中的任务已变更" }
+    }
+
     fun recent(scope: StudioTaskScope): List<StudioTaskSummary> = synchronized(lock) {
         read().records.asSequence().filter { it.scope == scope }.take(MAX_SESSIONS)
             .map { StudioTaskSummary(it.sessionId, it.sessionTitle, it.status, it.updatedAtMillis) }.toList()
@@ -260,7 +318,7 @@ internal class StudioTaskStore @JvmOverloads constructor(
     fun select(scope: StudioTaskScope, sessionId: String): StudioTaskRecord? = synchronized(lock) {
         val state = read()
         val record = state.scoped(scope, sessionId) ?: return@synchronized null
-        write(state.withRecord(record, moveToFront = true, makeLatest = true))
+        write(state.withRecord(record, moveToFront = true, makeLatest = true), state)
         record
     }
 
@@ -295,6 +353,9 @@ internal class StudioTaskStore @JvmOverloads constructor(
             check(previous.scope == record.scope && previous.status != StudioTaskStatus.RUNNING &&
                 record.previousChangeId == previous.changeId) { "会话中的任务已变更" }
         }
+        // An inspector can remain open while a newer turn completes and is evicted too.
+        // Apply the same expected-parent check as for a hot session, at actual admission.
+        if (starting && previous == null) checkColdConversation(record, state)
         if (starting) {
             check(record.status == StudioTaskStatus.RUNNING) { "任务已结束" }
             check(if (record.restarted) sameTurn?.canRestart(record.scope) == true else sameTurn == null) { "任务已开始或无法恢复" }
@@ -329,7 +390,7 @@ internal class StudioTaskStore @JvmOverloads constructor(
             displayBestEffort { displayLedger.stageScopeMove(scopeSource, saved.scope, displayReply) }
         }
         // Never retry model work because optional display I/O failed.
-        write(updated)
+        write(updated, state)
         displayBestEffort {
             // Bootstrap older history in its original scope before moving its partition.
             if (!displayLedger.migrated) ensureDisplayLedger(state)
@@ -377,7 +438,7 @@ internal class StudioTaskStore @JvmOverloads constructor(
             receipts = emptyList(),
             updatedAtMillis = System.currentTimeMillis(),
         )
-        write(state.withRecord(saved, moveToFront = false, makeLatest = false))
+        write(state.withRecord(saved, moveToFront = false, makeLatest = false), state)
         saved
     }
 
@@ -393,7 +454,22 @@ internal class StudioTaskStore @JvmOverloads constructor(
         return Sessions(json.text("latestSessionId"), json.getValue("sessions").jsonArray.map { it.jsonObject.toRecord() })
     }
 
-    private fun write(state: Sessions) {
+    private fun write(state: Sessions, before: Sessions) {
+        // Publish the exact outgoing owner before removing its hot slot. If either write
+        // fails, the still-committed hot record takes precedence, so a later retry is safe.
+        val retained = state.records.mapTo(hashSetOf()) { it.sessionId }
+        for (old in before.records) if (old.sessionId !in retained) {
+            val head = archiveHead(old.sessionId)
+            val dir = requireNotNull(head.parentFile)
+            check(dir.isDirectory || dir.mkdirs()) { "无法保存历史会话索引" }
+            val next = File(dir, "${head.name}.tmp")
+            FileOutputStream(next).use { out ->
+                out.write(old.changeId.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            Files.move(next.toPath(), head.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        }
+
         val json = buildJsonObject {
             put("version", TASK_STORE_VERSION)
             state.latestSessionId?.let { put("latestSessionId", it) }
