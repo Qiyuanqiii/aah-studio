@@ -54,6 +54,50 @@ class DocumentTextReaderTest {
         assertTrue(known.length < 16 * 1024)
     }
 
+    @Test fun tailRechecksLengthWhenTheSelectedFileChangesBeforeOpening() {
+        for ((old, fresh) in listOf(
+            "" to "刚写好的测试结果",
+            "a".repeat(PAGE_BYTES) to ("a".repeat(PAGE_BYTES) + "测试通过🌊"),
+            "old".repeat(PAGE_BYTES) to "轮转后的日志",
+            "old".repeat(PAGE_BYTES) to "",
+        )) {
+            val now = fresh.toByteArray()
+            var hintQueries = 0
+            val actual = DocumentTextReader(openAt = { start ->
+                val offset = minOf(start, now.size.toLong()).toInt()
+                ByteArrayInputStream(now, offset, now.size - offset)
+            }, sizeHint = { if (hintQueries++ == 0) old.toByteArray().size.toLong() else now.size.toLong() })
+            assertEquals(reader(now, knownSize = false).readPage(-1), actual.readPage(-1))
+            assertEquals(2, hintQueries)
+        }
+    }
+
+    @Test fun staleCachedOrMissingSecondLengthFallsBackToOneStream() {
+        val fresh = ("原有行".repeat(6000) + "末尾🙂").toByteArray()
+        val expected = reader(fresh, knownSize = false).readPage(-1)
+        for (nextHint in listOf(7L, null)) {
+            val opens = mutableListOf<Long>()
+            var queries = 0
+            val stale = DocumentTextReader(openAt = { start ->
+                opens.add(start)
+                val pos = minOf(start, fresh.size.toLong()).toInt()
+                ByteArrayInputStream(fresh, pos, fresh.size - pos)
+            }, sizeHint = { if (++queries == 1) 7L else nextHint })
+            assertEquals(expected, stale.readPage(-1))
+            assertEquals(2, queries)
+            assertEquals(listOf(0L, 0L), opens)
+        }
+    }
+
+    @Test fun tailReportsChangingFileInsteadOfReturningAnIncompleteReceiptOrRetryingForever() {
+        var lengthQueries = 0
+        val reader = DocumentTextReader(openAt = { ByteArrayInputStream("still growing".toByteArray()) },
+            sizeHint = { (++lengthQueries).toLong() })
+        val failure = assertThrows(DocumentReadException::class.java) { reader.readPage(-1) }
+        assertTrue(failure.message.orEmpty().contains("重新读取"))
+        assertEquals(2, lengthQueries)
+    }
+
     @Test fun findsLiteralCaseSensitiveAndOverlappingOccurrencesAcrossPageBoundaries() {
         val query = "海🌊.[A]"
         val text = "a".repeat(PAGE_BYTES - 4) + query + "\n后文 " + query.lowercase()

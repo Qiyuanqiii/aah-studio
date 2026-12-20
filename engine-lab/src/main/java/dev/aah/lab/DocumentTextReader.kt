@@ -82,23 +82,30 @@ internal class DocumentTextReader(
     }
 
     private fun readTail(length: Long?): String {
+        // A provider can append to, or replace, the selected file between querying its
+        // length and opening a stream. A tail is only a tail if that window ends at EOF.
+        fun fromHint(size: Long): Window? =
+            readWindow((size - PAGE_BYTES).coerceAtLeast(0), size).takeIf { it.eof == size }
         val window = if (length != null) {
-            readWindow((length - PAGE_BYTES).coerceAtLeast(0), length)
-        } else {
-            readFrom(0) { input ->
-                val recent = CodePointRing(PAGE_BYTES)
-                while (true) {
-                    val point = input.readCodePoint()
-                    if (point < 0) break
-                    recent.add(point)
-                }
-                recent.tail(input.offset)
+            // An unchanged stale hint will never be corrected by repeating the same seek.
+            // Fall back to the one-pass bounded-memory path also used by unknown-length providers.
+            fromHint(length) ?: sizeHint()?.takeIf { it >= 0 && it != length }?.let { updated ->
+                fromHint(updated) ?: throw DocumentReadException("所选文件在读取期间发生变化，请重新读取末尾")
             }
+        } else null
+        val tail = window ?: readFrom(0) { input ->
+            val recent = CodePointRing(PAGE_BYTES)
+            while (true) {
+                val point = input.readCodePoint()
+                if (point < 0) break
+                recent.add(point)
+            }
+            recent.tail(input.offset)
         }
-        val end = lastPage(window.eof ?: requireNotNull(length))
-        val start = window.firstPage ?: end
+        val end = lastPage(requireNotNull(tail.eof))
+        val start = tail.firstPage ?: end
         val header = if (start == end) "Tail (page $end)" else "Tail (pages $start–$end)"
-        return "$header\n${window.text}"
+        return "$header\n${tail.text}"
     }
 
     private fun readWindow(start: Long, end: Long): Window {
