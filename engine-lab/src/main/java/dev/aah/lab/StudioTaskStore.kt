@@ -317,11 +317,8 @@ internal class StudioTaskStore @JvmOverloads constructor(
         )
         val moveToFront = sameTurn == null || starting
         val makeLatest = moveToFront && (record.status == StudioTaskStatus.RUNNING || state.latest()?.status != StudioTaskStatus.RUNNING)
+        if (previous != null && sameTurn == null) archive(previous)
         val updated = state.withRecord(saved, moveToFront, makeLatest)
-        if (sameTurn == null) {
-            val kept = updated.records.mapTo(hashSetOf()) { it.changeId }
-            state.records.filterNot { it.changeId in kept }.forEach(::archive)
-        }
         val scopeSource = sameTurn?.takeIf { it.scope != saved.scope }
         if (scopeSource != null) {
             // Stage only private recovery metadata before the authoritative write.
@@ -419,15 +416,18 @@ internal class StudioTaskStore @JvmOverloads constructor(
             return records.firstOrNull { it.scope == scope && it.sessionId == preferredId }
                 ?: if (sessionId == null) records.firstOrNull { it.scope == scope } else null
         }
+    }
 
-        fun withRecord(record: StudioTaskRecord, moveToFront: Boolean, makeLatest: Boolean): Sessions {
-            val latest = if (makeLatest || latestSessionId == null) record.sessionId else latestSessionId
-            val updated = if (moveToFront) listOf(record) + records.filterNot { it.sessionId == record.sessionId }
-                else records.map { if (it.sessionId == record.sessionId) record else it }
-            return Sessions(latest, updated.filterIndexed { index, item ->
-                index < MAX_SESSIONS || item.status == StudioTaskStatus.RUNNING || item.sessionId == latest
-            })
-        }
+    private fun Sessions.withRecord(record: StudioTaskRecord, moveToFront: Boolean, makeLatest: Boolean): Sessions {
+        val latest = if (makeLatest || latestSessionId == null) record.sessionId else latestSessionId
+        val updated = if (moveToFront) listOf(record) + records.filterNot { it.sessionId == record.sessionId }
+            else records.map { if (it.sessionId == record.sessionId) record else it }
+        return Sessions(latest, updated.filterIndexed { index, item ->
+            val keep = index < MAX_SESSIONS || item.status == StudioTaskStatus.RUNNING || item.sessionId == latest
+            // A pinned active turn can fall out as it finishes. Persist its final version before removing it.
+            if (!keep) archive(item)
+            keep
+        })
     }
 
     private companion object { val lock = Any() }
