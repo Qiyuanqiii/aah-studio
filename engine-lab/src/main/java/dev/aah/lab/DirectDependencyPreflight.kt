@@ -9,6 +9,13 @@ import kotlinx.coroutines.CancellationException
 private val taskPath = Regex(""":(?:([A-Za-z][A-Za-z0-9_-]{0,63}):)?(assemble(?:Debug|Release)?|build|test(?:DebugUnitTest|ReleaseUnitTest)?)""")
 private val namedTask = Regex("""(?<![\w:-])(?::[A-Za-z][A-Za-z0-9_-]{0,63}){1,6}(?![\w:-])""")
 private val bareGradleTask = Regex("""\bgradlew?(?:\.bat)?\s+([A-Za-z][A-Za-z0-9_-]{0,63})\b""")
+// A task exclusion changes the graph and its argument is not another requested task.
+private const val exclusionSegment = """[A-Za-z][\w-]*(?:\.[\w-]+)*"""
+private val excludedTask = Regex(
+    """(?<!\S)(?:-x(?:=|\s*)|--exclude-task(?:=|\s+))(:?(?:$exclusionSegment:)*$exclusionSegment)""" +
+        """(?=$|[\s,;!?，。；！？、]|\.(?=\s|$))""")
+// A narrow hint, not a Gradle interpreter: only the single built-in Java/Java Library plugin.
+private val javaPlugin = Regex("""^\s*plugins\s*\{\s*(?:java|`java-library`|id\s*(?:\(\s*(["'])(?:java|java-library)\1\s*\)|\s+(["'])(?:java|java-library)\2))\s*;?\s*}""")
 private val conditional = Regex("""\b(?:if|else|when|switch|for|while)\b""")
 private val unsupportedResolution = Regex(
     """\b(?:dependencySubstitution|resolutionStrategy|includeBuild|projectDir|buildFileName|mavenLocal|flatDir|exclusiveContent|useTarget|eachDependency|maven)\b""")
@@ -22,9 +29,21 @@ internal fun StudioTaskRecord.dependencyTasks(): List<String>? {
     if (!needsProjectBuild()) return emptyList()
     if (run?.kind == RunKind.BUILD) return null
     val request = buildRequestText(task)
-    val named = namedTask.findAll(request).map { it.value }.take(9).toList()
-    if (named.isNotEmpty()) return named
-    return bareGradleTask.find(request)?.let { listOf(it.groupValues[1]) }
+    val exclusions = excludedTask.findAll(request).map { it.groupValues[1] }.toSet()
+    val command = if (exclusions.isEmpty()) request else excludedTask.replace(request, " ")
+    val named = namedTask.findAll(command).map { it.value }.take(9).toList()
+    val selected = named.ifEmpty { bareGradleTask.find(command)?.let { listOf(it.groupValues[1]) }.orEmpty() }
+    if (exclusions.isEmpty()) return selected.ifEmpty { null }
+    // These are scopes for the optional index lookup, never the tasks to execute. An exclusion
+    // removes its operand; it does not cancel production dependencies of the remaining build.
+    return selected.mapNotNull { target ->
+        val leaf = target.substringAfterLast(':')
+        when {
+            exclusions.any { if (':' in it) it.trimStart(':') == target.trimStart(':') else it == leaf } -> null
+            leaf == "build" -> target.removeSuffix("build") + "assemble" // production-only scope
+            else -> target
+        }
+    }
 }
 
 internal data class DirectCacheReport(
@@ -79,7 +98,13 @@ internal fun ProjectBuildPreflight.checkDirectDependencies(
         val tests = targets?.any { it[2].startsWith("test") } ?: (module == "app")
         val path = if (module.isEmpty()) "build.gradle" else "$module/build.gradle"
         val script = read(path) ?: read("$path.kts") ?: return this
-        val coordinates = dependencyCoordinates(script, tests)
+        val required = dependencyCoordinates(script, tests)
+        // A Java build normally runs check -> test. No test sources or a customized lifecycle
+        // can skip resolution, so coordinates inferred from build alone must never hold the task.
+        val javaBuild = !tests && targets?.any { it[2] == "build" } == true &&
+            javaPlugin.containsMatchIn(script.lineSequence().dropWhile { it.trimStart().startsWith("//") || it.isBlank() }
+                .joinToString("\n"))
+        val coordinates = if (javaBuild) (required + dependencyCoordinates(script, true)).distinct().take(64) else required
         if (coordinates.isEmpty()) return this
         // Composite builds and local substitutions may satisfy a dependency outside files-2.1.
         val settings = read("settings.gradle") ?: read("settings.gradle.kts")
@@ -92,15 +117,23 @@ internal fun ProjectBuildPreflight.checkDirectDependencies(
         val reply = probe(keys.keys.toList()) ?: return this
         if (reply.version != 1 || reply.gradle == null || reply.gradle != checkedGradle) return this
         if (reply.state == "missing" || reply.state == "invalid") {
+            if (required.isEmpty()) return this // An advisory-only lookup cannot establish a build prerequisite.
             return ProjectBuildPreflight("离线依赖包已变更或不可用",
                 "请重新检查并导入与工程匹配的离线依赖 ZIP。", showSetup = true)
         }
         val absent = reply.missing ?: return this
         if (reply.state != "present" || absent.size !in 1..keys.size ||
             absent.distinct().size != absent.size || absent.any { it !in keys }) return this
-        return ProjectBuildPreflight("离线缓存未找到 ${absent.size} 项直接依赖",
+        val misses = absent.map { keys.getValue(it) }
+        val requiredMisses = misses.filter { it in required }
+        if (requiredMisses.isEmpty()) return copy(
+            title = "离线缓存未找到 ${misses.size} 项测试依赖",
+            nextStep = "Java build 通常包含测试。如果本次需要编译或运行测试，请导入匹配的离线依赖 ZIP；仍可继续，由 Gradle 判断。",
+            showSetup = true, unindexed = misses,
+        )
+        return ProjectBuildPreflight("离线缓存未找到 ${requiredMisses.size} 项直接依赖",
             "请在构建器中导入按相同工程和 Gradle 任务准备的离线依赖 ZIP。实际解析仍以构建为准。",
-            showSetup = true, unindexed = absent.map { keys.getValue(it) })
+            showSetup = true, unindexed = requiredMisses)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: IOException) {
