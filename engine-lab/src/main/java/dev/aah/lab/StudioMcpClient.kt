@@ -3,6 +3,7 @@ package dev.aah.lab
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -43,7 +44,7 @@ internal class StudioMcpClient(
 
     private data class Tool(val name: String, val schema: StudioMcpSchema, val published: JsonObject)
     private data class Page(val tools: List<Tool>, val nextServerCursor: String?, val skipped: Int = 0)
-    private data class PageCursor(val value: String, val page: Page)
+    private data class PageCursor(val value: String, val page: Page, val directOnly: Boolean)
 
     private val mutex = Mutex()
     private var connection: Connection? = null
@@ -77,20 +78,32 @@ internal class StudioMcpClient(
     )
 
     suspend fun listTools(cursor: String?): String = mutex.withLock {
+        val workflow = currentCoroutineContext()[WorkflowToolCall] != null
         val page = if (cursor == null) {
             fetchPage(null).also {
                 discovered.clear()
                 serverCursors.clear()
             }
         } else {
-            val pending = pageCursor?.takeIf { it.value == cursor }?.page
+            val continuation = pageCursor?.takeIf { it.value == cursor }
                 ?: throw StudioExtensionToolException("MCP 续页标记已失效，请重新列出工具")
+            if (workflow && continuation.directOnly) {
+                throw StudioExtensionToolException("该工具模式超过工作流单项结果上限。请在工作流外直接调用 mcp_list_tools，并原样传入此 cursor")
+            }
+            val pending = continuation.page
             if (pending.tools.isEmpty() && pending.nextServerCursor != null) {
                 val serverCursor = pending.nextServerCursor
                 if (serverCursor in serverCursors) throw StudioExtensionToolException("MCP 服务器返回了重复的续页标记")
                 fetchPage(serverCursor).also { serverCursors += serverCursor }
             } else pending
         }
+        val nextId by lazy { UUID.randomUUID().toString() }
+        // Count the encoded INNER catalog as a string in the outer workflow JSON.
+        // The empty array's brackets are already included; every row adds only its encoded content and comma.
+        val continuedOverhead by lazy { listReceipt(emptyList(), nextId, page.skipped).workflowStringBytes() }
+        val lastOverhead by lazy { listReceipt(emptyList(), null, page.skipped).workflowStringBytes() }
+        var rowBytes = 0
+        var directOnly = false
         var remaining = 14_000
         var consumed = 0
         val published = mutableListOf<JsonObject>()
@@ -98,6 +111,17 @@ internal class StudioMcpClient(
             if (discovered.size >= maxTools && tool.name !in discovered) break
             val length = tool.published.toString().length + 1
             if (length > remaining) break
+            if (workflow) {
+                val moreRows = consumed + 1 < page.tools.size || page.nextServerCursor != null
+                val overhead = if (moreRows) continuedOverhead else lastOverhead
+                val nextBytes = tool.published.toString().workflowStringBytes() + if (consumed == 0) 0 else 1
+                if (overhead + rowBytes + nextBytes > MAX_PROJECT_RESULT_BYTES) {
+                    // Do not discover or skip a schema the workflow did not receive.
+                    directOnly = consumed == 0
+                    break
+                }
+                rowBytes += nextBytes
+            }
             discovered[tool.name] = tool
             published += tool.published
             remaining -= length
@@ -110,16 +134,26 @@ internal class StudioMcpClient(
         val truncated = more && discovered.size >= maxTools ||
             needsAnotherFetch && serverCursors.size >= maxServerPages - 1
         pageCursor = if (more && !truncated) {
-            PageCursor(UUID.randomUUID().toString(), Page(page.tools.drop(consumed), page.nextServerCursor))
+            PageCursor(nextId, Page(page.tools.drop(consumed), page.nextServerCursor), directOnly)
         } else null
-        buildJsonObject {
-            put("tools", JsonArray(published))
-            pageCursor?.let { put("next_cursor", it.value) }
-            if (page.skipped > 0) put("skipped", page.skipped)
-            if (truncated) put("truncated", true)
-            put("untrusted", true)
-        }.toString()
+        listReceipt(published, pageCursor?.value, page.skipped, truncated, pageCursor?.directOnly == true)
     }
+
+    private fun listReceipt(
+        rows: List<JsonObject>, cursor: String?, skipped: Int, truncated: Boolean = false, directOnly: Boolean = false,
+    ) = buildJsonObject {
+        put("tools", JsonArray(rows))
+        if (cursor != null) {
+            if (directOnly) {
+                put("direct_cursor", cursor)
+                put("notice", "The next complete tool schema exceeds the workflow result limit. " +
+                    "Call mcp_list_tools outside the workflow with direct_cursor as cursor to read it and continue.")
+            } else put("next_cursor", cursor)
+        }
+        if (skipped > 0) put("skipped", skipped)
+        if (truncated) put("truncated", true)
+        put("untrusted", true)
+    }.toString()
 
     suspend fun callTool(name: String, arguments: JsonObject): String = mutex.withLock {
         val tool = discovered[name] ?: throw StudioExtensionToolException("请先使用 mcp_list_tools 查看该工具及其输入模式")
