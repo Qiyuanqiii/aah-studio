@@ -21,6 +21,15 @@ private val cssResource = Regex(
 )
 private val htmlAttributes = Regex("""([^\s/"'<>\x60=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+)))?""")
 
+// HTML attributes have already consumed these references when the browser resolves the URL.
+// Match only references to U+0026 and only once; CSS files and <style> raw text use literal '&'.
+// Without a semicolon, named references cannot precede an ASCII alphanumeric or '=' in an
+// attribute; numeric references consume all consecutive digits in their respective base.
+private val htmlAmpersand = Regex("""&(?:amp|AMP)(?:;|(?![A-Za-z0-9=]))|&#(?:0*38(?![0-9])|[xX]0*26(?![0-9A-Fa-f]));?""")
+
+internal fun decodePreviewAttributeAmpersands(value: String): String =
+    if ('&' in value) htmlAmpersand.replace(value, "&") else value
+
 /** Collect only references actually present in supported HTML/CSS syntax. No directory scan. */
 internal fun loadStudioWebAssets(
     path: String,
@@ -103,6 +112,9 @@ private fun localPreviewReference(raw: String, owner: String): String? {
 }
 
 private fun htmlResources(html: String, consume: (String) -> Unit) {
+    fun assetAttribute(raw: String?) {
+        if (raw != null) consume(decodePreviewAttributeAmpersands(raw))
+    }
     var cursor = 0
     while (cursor < html.length) {
         checkAssetInterrupt()
@@ -133,12 +145,12 @@ private fun htmlResources(html: String, consume: (String) -> Unit) {
             } else emptyMap()
             when (tag) {
                 "link" -> if (attrs["rel"]?.equals("stylesheet", ignoreCase = true) == true && "disabled" !in attrs) {
-                    attrs["href"]?.let(consume)
+                    assetAttribute(attrs["href"])
                 }
-                "img" -> attrs["src"]?.let(consume)
-                "image" -> (attrs["href"] ?: attrs["xlink:href"])?.let(consume)
+                "img" -> assetAttribute(attrs["src"])
+                "image" -> assetAttribute(attrs["href"] ?: attrs["xlink:href"])
             }
-            attrs["style"]?.let { cssResources(it, consume) }
+            attrs["style"]?.let { cssResources(decodePreviewAttributeAmpersands(it), consume) }
             if (tag in setOf("style", "script", "template", "textarea", "xmp", "title")) {
                 val stop = html.indexOf("</$tag", end + 1, ignoreCase = true)
                 if (stop == -1) return

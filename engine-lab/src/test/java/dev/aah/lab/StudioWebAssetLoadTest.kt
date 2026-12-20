@@ -42,6 +42,57 @@ class StudioWebAssetLoadTest {
             "demo/theme/second.css", "demo/theme/art/icon.svg"), read)
     }
 
+    @Test fun htmlAmpersandFilenamesResolveOnceForProjectAndArchivePreviews() {
+        val css = "body{background:url('sheet&amp;raw.svg')}"
+        val svg = """<svg xmlns="http://www.w3.org/2000/svg" width="3" height="2"/>"""
+        val html = """
+            <!doctype html><link rel="stylesheet" href="salt&amp;pepper.css">
+            <img src="salt&#38;pepper.svg"><img src='salt&#x0026;pepper.svg'>
+            <img src='twice&amp;amp;literal.svg'><img src='upper&AMP;case.svg'>
+            <img src='plain&cheese.svg'><div style="background:url('attr&amp;decoded.svg')"></div>
+            <style>i{background:url('tag&amp;raw.svg')}</style>
+        """.trimIndent()
+        val expected = mapOf("salt&pepper.css" to css, "salt&pepper.svg" to svg, "twice&amp;literal.svg" to svg,
+            "upper&case.svg" to svg, "plain&cheese.svg" to svg, "attr&decoded.svg" to svg,
+            "tag&amp;raw.svg" to svg, "sheet&amp;raw.svg" to svg)
+        val files = expected.mapKeys { "site/${it.key}" }
+        val project = tmp.newFolder()
+        assertTrue(project.resolve("site").mkdir())
+        files.forEach { (path, content) -> project.resolve(path).writeText(content) }
+        val reads = mutableListOf<String>()
+        val live = loadStudioWebAssets("site/index.html", html) { path, limit ->
+            reads += path
+            project.resolve(path).takeIf { it.isFile }?.inputStream()?.use { it.readStudioWebAsset(limit) }
+        }
+        assertEquals(files.keys, reads.toSet())
+        assertEquals(files.size, reads.size)
+
+        val library = StudioLibrary(tmp.newFolder())
+        val version = library.save("demo", "assets", null, SourceInput(files), texts = mapOf("site/index.html" to html))
+        val archived = library.openOfflinePreviewAssets(version, "site/index.html", html)
+        for (loaded in listOf(live, archived)) {
+            assertFalse(loaded.incomplete)
+            assertEquals(files.size, loaded.assets.count)
+            val origin = OfflinePreviewOrigin(loaded.assets)
+            expected.forEach { (filename, content) ->
+                val asset = origin.open(origin.documentUrl.substringBeforeLast('/') + "/" + filename, "GET", false)
+                assertEquals(filename, content, asset?.open()?.bufferedReader()?.use { it.readText() })
+            }
+            val prepared = prepareOfflinePreview("site/index.html", html, origin) as OfflinePreviewDocument.Ready
+            // Escaped once for the rewritten href and once for the outer srcdoc attribute.
+            assertTrue(prepared.markup.contains("salt&amp;amp;pepper.css"))
+        }
+    }
+
+    @Test fun omittedSemicolonUsesHtmlAttributeBoundaries() {
+        assertEquals("menu&.css", decodePreviewAttributeAmpersands("menu&amp.css"))
+        assertEquals("menu&next.svg", decodePreviewAttributeAmpersands("menu&#00038next.svg"))
+        assertEquals("menu&next.svg", decodePreviewAttributeAmpersands("menu&#X0026next.svg"))
+        for (literal in listOf("menu&amplifier.svg", "menu&amp=label.svg", "menu&#380.svg", "menu&#x26f.svg")) {
+            assertEquals(literal, decodePreviewAttributeAmpersands(literal))
+        }
+    }
+
     @Test fun boundsReadsAndDoesNotPretendThatAMissingAssetWasLoaded() {
         val refs = (1..40).joinToString("") { "<link rel=stylesheet href='style$it.css'>" }
         var reads = 0
