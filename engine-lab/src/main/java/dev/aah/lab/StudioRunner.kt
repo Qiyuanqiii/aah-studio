@@ -129,7 +129,7 @@ internal class StudioRunner(
 
     private var input: SourceInput? = null
     private var compiler: AndroidProjectTools? = null
-    private val library = StudioLibrary(File(filesDir, "library"))
+    private val library = queue.library
     private fun capture(root: File) {
         input = SourceInput.read(root, listOf(redactionKey.ifEmpty { ModelVault(this).loadApiKey()?.key.orEmpty() }, extensionSettings.mcpToken))
         execution.checkpoint { it.copy(evidence = JsonObject(it.evidence + ("input" to JsonPrimitive(input!!.fingerprint)))) }
