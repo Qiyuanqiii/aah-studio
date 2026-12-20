@@ -1,5 +1,6 @@
 package dev.aah.lab
 
+import dev.aah.lab.compiler.DeviceCompiler
 import java.io.File
 import java.util.Properties
 
@@ -120,8 +121,8 @@ internal data class OfflineComposeProject(
             require("platform:$BOM" in dependencies && ACTIVITY in dependencies && "androidx.compose.foundation:foundation" in dependencies) {
                 "请选择使用内置 Compose BOM、activity-compose 和 foundation 的工程"
             }
-            if (root.resolve("app/src/test").walkTopDown().any { it.isFile }) {
-                require("junit:junit:4.13.2" in dependencies) { "测试需要声明 junit:junit:4.13.2" }
+            require("junit:junit:4.13.2" in dependencies || !DeviceCompiler.hasComposeTestSources(root.resolve("app"))) {
+                "测试需要声明 junit:junit:4.13.2"
             }
             fun value(key: String) = requireNotNull(values[key]) { "缺少 Gradle 配置 $key" }
             val namespace = value("android.namespace")
