@@ -107,7 +107,7 @@ internal class AahResponses(private val turn: AgentTurn) {
         val items = mutableListOf<JsonObject>()
         val calls = linkedMapOf<String, AahCall>()
         var hasCalls = false
-        var answer: String? = null
+        val answer = StringBuilder()
         for (value in output) {
             val item = value as? JsonObject ?: invalid()
             val status = item["status"]
@@ -138,7 +138,7 @@ internal class AahResponses(private val turn: AgentTurn) {
                     if (phase != null && phase != JsonNull) replay["phase"] = phase
                     when (phase) {
                         null, JsonNull, JsonPrimitive("final_answer") ->
-                            answer = content.joinToString("") { it.jsonObject.string("text") }
+                            content.forEach { answer.append(it.jsonObject.string("text")) }
                         JsonPrimitive("commentary"), JsonPrimitive("partial_answer") -> Unit
                         else -> invalid()
                     }
@@ -165,11 +165,11 @@ internal class AahResponses(private val turn: AgentTurn) {
             }
             items.add(JsonObject(replay))
         }
-        if (!hasCalls && answer.isNullOrBlank()) throw IOException("模型未返回有效的最终答复")
+        if (!hasCalls && answer.isBlank()) throw IOException("模型未返回有效的最终答复")
         history.batch(items, calls.values)
         checkpoints?.commit(items.firstOrNull())
         remaining -= calls.size
-        return AahBatch(calls.values, if (hasCalls) null else answer)
+        return AahBatch(calls.values, if (hasCalls) null else answer.toString())
     }
 
     fun record(call: AahCall, result: JsonObject) {
