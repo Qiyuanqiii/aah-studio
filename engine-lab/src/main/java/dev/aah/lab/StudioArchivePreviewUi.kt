@@ -177,7 +177,7 @@ private fun StudioArchiveSource(
                 if (content.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("空文件") }
                 else key(page) {
                     // Every archive entry, including HTML and SVG, stays in the source viewer.
-                    StudioCodeField(entry.path, content, onChange = {}, editable = false,
+                    StudioCodeField(entry.path, content, onChange = {}, editable = false, firstLine = text.firstLine(page),
                         modifier = Modifier.weight(1f).fillMaxWidth())
                 }
                 if (text.pageCount > 1) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
