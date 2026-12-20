@@ -49,6 +49,61 @@ class ProjectGitWriteTest {
         }
     }
 
+    @Test fun selectedWorktreeUsesNestedCheckinRulesWithoutChangingRawOrNeighboringStagedContent() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            val directory = project.resolve("docs").apply { mkdir() }
+            directory.resolve(".gitattributes").writeText("*.txt text eol=crlf\n")
+            val selected = directory.resolve("chosen.txt").apply { writeText("old\n") }
+            val other = project.resolve("other.txt").apply { writeText("original\n") }
+            git.add().addFilepattern(".").call()
+            git.commit().setMessage("initial").setAuthor("Test", "t@example.com").setCommitter("Test", "t@example.com").call()
+            other.writeText("staged\n")
+            git.add().addFilepattern("other.txt").call()
+            selected.writeText("first\r\nlast without newline")
+            val writer = writer(project)
+            val plan = writer.plan(project.entry(), request)
+            writer.commit(project.entry(), request, plan.select(plan.choice(mapOf("docs/chosen.txt" to GitCommitSource.WORKTREE))))
+            assertEquals("first\nlast without newline", committedContent(project, "docs/chosen.txt"))
+            val index = git.repository.readDirCache()
+            assertEquals("first\nlast without newline", git.repository.open(index.getEntry("docs/chosen.txt").objectId).bytes.decodeToString())
+            assertEquals("first\r\nlast without newline", selected.readText())
+            assertEquals("original\n", committedContent(project, "other.txt"))
+            assertEquals("staged\n", git.repository.open(index.getEntry("other.txt").objectId).bytes.decodeToString())
+        }
+    }
+
+    @Test fun autoCheckinPreservesBinaryContentBeyondTheInitialProbe() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            git.repository.config.apply { setString("core", null, "autocrlf", "input"); save() }
+            val bytes = ("a".repeat(70000) + "\r\n\u0000tail\r\n").encodeToByteArray()
+            project.resolve("asset.dat").writeBytes(bytes)
+            writer(project).commitAll(project.entry(), "asset", "Test", "t@example.com")
+            val entry = git.repository.readDirCache().getEntry("asset.dat")
+            assertArrayEquals(bytes, git.repository.open(entry.objectId).bytes)
+            assertArrayEquals(bytes, project.resolve("asset.dat").readBytes())
+        }
+    }
+
+    @Test fun changingIgnoredWorktreeAttributesInvalidatesTheReviewedConversion() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            project.resolve(".gitignore").writeText(".gitattributes\n")
+            git.add().addFilepattern(".gitignore").call()
+            git.commit().setMessage("initial").setAuthor("Test", "t@example.com").setCommitter("Test", "t@example.com").call()
+            val attrs = project.resolve(".gitattributes").apply { writeText("*.txt text\n") }
+            project.resolve("new.txt").writeText("chosen\r\n")
+            val written = mutableListOf<String>()
+            val writer = writer(project, written)
+            val plan = writer.plan(project.entry(), request)
+            val approval = plan.select(plan.choice(mapOf("new.txt" to GitCommitSource.WORKTREE)))
+            attrs.writeText("*.txt -text\n")
+            assertThrows(ProjectAccessException::class.java) { writer.commit(project.entry(), request, approval) }
+            assertTrue(written.isEmpty())
+        }
+    }
+
     @Test fun createsTheFirstCommitOnAnUnbornBranch() {
         val project = temporary.newFolder()
         Git.init().setDirectory(project).call().use {
