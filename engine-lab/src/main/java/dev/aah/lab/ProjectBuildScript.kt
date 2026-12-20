@@ -6,7 +6,9 @@ import java.io.File
 internal class BuildTokens(script: String, private val path: String) {
     companion object {
         private val pattern = Regex("""//[^\n]*|/\*[\s\S]*?\*/|"(?:[^"\\]|\\.)*"|[\w]+|[^\s]""")
-        private fun tokenize(script: String) = pattern.findAll(script)
+        // Desktop editors can prefix a UTF-8 script with one BOM. Keep match offsets in the
+        // original text for source diagnostics and do not strip markers inside literals.
+        private fun tokenize(script: String) = pattern.findAll(script, if (script.startsWith('\uFEFF')) 1 else 0)
             .filterNot { it.value.startsWith("//") || it.value.startsWith("/*") || it.value == ";" }
             .toList()
     }
