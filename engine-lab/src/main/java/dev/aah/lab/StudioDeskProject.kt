@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -56,8 +57,11 @@ private fun DeskProjectDirectory(
 ) {
     val context = LocalContext.current
     var directory by rememberSaveable { mutableStateOf("") }
+    val trail = remember(uri) { ProjectDirectoryTrail() }
+    var returning by remember(directory) { mutableStateOf(trail.position(directory)) }
+    val listState = key(directory) { rememberLazyListState() }
     var refresh by remember(uri, directory) { mutableIntStateOf(0) }
-    var requestedPages by rememberSaveable(directory) { mutableIntStateOf(1) }
+    var requestedPages by rememberSaveable(directory) { mutableIntStateOf(returning?.pages ?: 1) }
     var loadedPages by remember(directory, refreshKey) { mutableIntStateOf(0) }
     var files by remember(directory) { mutableStateOf(ProjectFilePage(emptyList())) }
     var error by remember(uri, directory) { mutableStateOf("") }
@@ -72,15 +76,9 @@ private fun DeskProjectDirectory(
             val pending = requestedPages - loadedPages
             files = runInterruptible(Dispatchers.IO) {
                 val tree = AndroidProjectTree(context, uri)
-                val entries = current.files.toMutableList()
-                var after = current.after
-                for (i in 0 until pending) {
-                    val page = tree.browseRepository(target, after.orEmpty(), includeArchives = true, includeMedia = true)
-                    entries.addAll(page.files)
-                    after = page.after
-                    if (after == null) break
+                readProjectDirectoryPages(target, pending, current) { path, after ->
+                    tree.browseRepository(path, after, includeArchives = true, includeMedia = true)
                 }
-                ProjectFilePage(entries.distinctBy(ProjectFile::path), after)
             }
             loadedPages = requestedPages
         } catch (cancel: CancellationException) {
@@ -90,6 +88,15 @@ private fun DeskProjectDirectory(
             error = failure.message ?: "读取工程目录失败"
         } finally {
             loading = false
+        }
+    }
+    LaunchedEffect(directory) { trail.arrived(directory) }
+    LaunchedEffect(directory, loadedPages) {
+        val position = returning ?: return@LaunchedEffect
+        if (loadedPages > 0) {
+            val header = if (directory.isEmpty()) 1 else 0
+            listState.scrollToItem(position.indexIn(files.files, header), position.offset)
+            returning = null
         }
     }
     val colors = MaterialTheme.colorScheme
@@ -151,7 +158,7 @@ private fun DeskProjectDirectory(
         }
         key(directory) {
             LazyColumn(
-                Modifier.fillMaxWidth().weight(1f),
+                Modifier.fillMaxWidth().weight(1f), state = listState,
                 contentPadding = PaddingValues(vertical = 4.dp),
             ) {
                 if (directory.isEmpty()) item {
@@ -172,7 +179,13 @@ private fun DeskProjectDirectory(
                 }
                 items(files.files, key = ProjectFile::path) { file ->
                     ProjectFileRow(file, enabled && !loading) {
-                        if (file.directory) directory = file.path else open(file.path)
+                        if (file.directory) {
+                            val index = listState.firstVisibleItemIndex
+                            val row = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.key as? String
+                            trail.descend(directory, ProjectDirectoryPosition(loadedPages, index,
+                                listState.firstVisibleItemScrollOffset, row))
+                            directory = file.path
+                        } else open(file.path)
                     }
                 }
                 if (error.isNotBlank()) {
