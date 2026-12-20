@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.withSaveLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -75,6 +76,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import kotlin.coroutines.coroutineContext
@@ -95,6 +97,7 @@ internal fun StudioDestinations(
     showNavigation: Boolean,
     onPage: (StudioPage) -> Unit,
     useWallpaper: Boolean = false,
+    photo: StudioPhotoFrame? = null,
     content: @Composable () -> Unit,
 ) {
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -105,7 +108,9 @@ internal fun StudioDestinations(
     Surface(modifier = backdrop, color = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground) {
         Column(Modifier.fillMaxSize().safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.fillMaxWidth().weight(1f)) { content() }
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                CompositionLocalProvider(LocalStudioPhoto provides photo) { content() }
+            }
             if (showNavigation && !keyboardVisible) {
                 PhoneNavigation(page) { next ->
                     if (next != page) {
@@ -175,17 +180,19 @@ internal fun StudioShell(
     controlsEnabled: Boolean,
     onHistory: (() -> Unit)?,
     onNew: (() -> Unit)?,
+    onWorkspaceSize: (IntSize) -> Unit,
     onSettings: () -> Unit,
     content: @Composable (StudioPage) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val state = rememberSaveableStateHolder()
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize().onSizeChanged(onWorkspaceSize)) {
         val showHeader = WindowInsets.ime.getBottom(LocalDensity.current) == 0 || maxHeight >= 310.dp
+        StudioPhotoBackground(LocalStudioPhoto.current)
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
             if (showHeader) {
                 Row(
-                    Modifier.widthIn(max = 600.dp).fillMaxWidth()
+                    Modifier.widthIn(max = 600.dp).fillMaxWidth().studioPhotoBacking()
                         .padding(start = 8.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

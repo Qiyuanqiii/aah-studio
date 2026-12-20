@@ -832,19 +832,24 @@ open class CodingActivity : ComponentActivity() {
                             })
                     }
                 }
+                val photo = rememberStudioPhotoWallpaper()
                 val privateSurface = editSettings || showExtensionSettings || pendingApproval != null || agentPrompt != null ||
                     selectingDirectory || wallpaperFileRequests.isNotEmpty() || wallpaperPermissionPrompt ||
                     exportingApk != null || editFiles || editScript || previewDatabase || reviewingChanges ||
                     removal != null || primaryOnlyReason != null || showConversationHistory || showProjectRoster || secondaryPickerOwner != null ||
                     showTestsOnly || showArtifactActions || showShizukuFiles || showGradleJobs || showDelivery
                 val visual = LocalStudioVisuals.current
-                val wallpaperTint = studioWallpaperTint(
+                val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+                val workspacePhoto = photo.frame(landscape).takeIf {
+                    studioPhotoVisible(wide, deskTab, panel != null, privateSurface, visual.highContrast)
+                }
+                val wallpaperTint = if (workspacePhoto != null) null else studioWallpaperTint(
                     Build.VERSION.SDK_INT, visual.mode, visual.highContrast, privateSurface, LocalStudioMistAppearance.current,
                 )
                 SideEffect { wallpaperWindow.offer(wallpaperTint) }
                 StudioDestinations(
                     panel?.first ?: page, showNavigation = !wide, onPage = ::navigate,
-                    useWallpaper = wallpaperTint != null && wallpaperWindow.showing,
+                    useWallpaper = wallpaperTint != null && wallpaperWindow.showing, photo = workspacePhoto,
                 ) {
                     if (wide) {
                         StudioDeskFrame(
@@ -855,6 +860,7 @@ open class CodingActivity : ComponentActivity() {
                                 drafting && it.scope == modeScope
                             }?.sessionId, onSelect = ::selectSession,
                             tab = deskTab, onTab = { deskTab = it },
+                            onWorkspaceSize = { photo.measure(landscape, it) },
                             onNew = { newConversation() },
                             onTasks = { navigate(StudioPage.TASKS) }, onLibrary = { navigate(StudioPage.LIBRARY) },
                             onOpen = { chooseTree.launch(project.uri) }, onSettings = ::openSettings,
@@ -888,7 +894,7 @@ open class CodingActivity : ComponentActivity() {
                             onNew = if ((showRecord && title.isNotBlank()) || task.isNotBlank() || hasAttachments) {
                                 { newConversation() }
                             } else null,
-                            onSettings = ::openSettings,
+                            onSettings = ::openSettings, onWorkspaceSize = { photo.measure(landscape, it) },
                         ) { displayedPage ->
                             if (displayedPage == StudioPage.PROJECTS) {
                                 StudioProjects(project = project, enabled = controlsEnabled, reserved = projectBusy,
@@ -1027,7 +1033,7 @@ open class CodingActivity : ComponentActivity() {
                 }
                 // Connection and permission settings are shared, even when viewing another conversation.
                 val settingsEditable = !running && activeTask == null
-                if (editSettings && pendingApproval == null) StudioSettings(settings, approvalMode, editable = settingsEditable,
+                if (editSettings && pendingApproval == null) StudioSettings(settings, approvalMode, editable = settingsEditable, photo = photo,
                     engine = defaultEngine, saveEngine = { value ->
                         enginePreferences.edit().putString("kind", value.name).apply()
                         defaultEngine = value

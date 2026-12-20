@@ -122,7 +122,8 @@ internal fun StudioHistoricalConversation(source: StudioConversationSource, onRe
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         DeskBrandMark(24.dp)
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(Modifier.weight(1f).studioPhotoBacking(12.dp, 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("AAH", style = MaterialTheme.typography.titleSmall)
                             StudioArchivedMessageText(redactTaskText(reply)) { visible -> StudioReply(visible) }
                         }
