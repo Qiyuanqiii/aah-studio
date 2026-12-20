@@ -39,6 +39,20 @@ class OfflineCacheTest(unittest.TestCase):
         with ZipFile(self.result) as archive:
             self.assertNotIn("gradle.properties", archive.namelist())
 
+    def test_epoch_dated_cache_exports_and_checks_from_cli(self):
+        self.artifact.write_bytes(b"library")
+        self.index.write_bytes(b"index")
+        os.utime(self.artifact, (0, 0))
+        cli = [sys.executable, str(TOOLS / "gradle-worker" / "package_dependencies.py")]
+        subprocess.run([*cli, "--gradle-user-home", str(self.home), "--output", str(self.result)],
+                       check=True, capture_output=True)
+        subprocess.run([*cli, "--check", str(self.result)], check=True, capture_output=True)
+        name = self.artifact.relative_to(self.home / "caches").as_posix()
+        with ZipFile(self.result) as archive:
+            self.assertEqual(1980, archive.getinfo(name).date_time[0])
+            self.assertEqual(b"library", archive.read(name))
+        self.assertEqual(0, self.artifact.stat().st_mtime)
+
     def test_invalid_input_never_replaces_a_previous_export(self):
         self.result.write_bytes(b"original")
         for data, index in ((b"", b""), (b"library", b""), (b"wrong", b"index")):

@@ -81,7 +81,9 @@ def package(gradle_home, output):
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as directory:
         staged = Path(directory) / output.name
-        with ZipFile(staged, "w", compression=ZIP_DEFLATED, compresslevel=1) as archive:
+        # Restored/reproducible caches can carry epoch mtimes; the worker needs entry bytes,
+        # not original timestamps. Clamp only the exported DOS timestamp to the ZIP range.
+        with ZipFile(staged, "w", compression=ZIP_DEFLATED, compresslevel=1, strict_timestamps=False) as archive:
             remaining = MAX_BYTES
             for root in inputs:
                 files = sorted(root.rglob("*"))
