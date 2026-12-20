@@ -1167,7 +1167,7 @@ class EngineSession @JvmOverloads constructor(
             toolSpec("gradle_list_jobs", "List Gradle job IDs from this project conversation, including earlier turns."),
             toolSpec("gradle_job_status", "Read a job status and any JUnit totals. Set wait_seconds from 0 to 120 to wait for a terminal status.",
                 listOf("job_id", "wait_seconds"), integers = setOf("wait_seconds"), optional = setOf("wait_seconds")),
-            toolSpec("gradle_job_log", "Read the job log from a byte offset (default 0). Use the returned next_offset for the next page.",
+            toolSpec("gradle_job_log", "Read the UTF-8 job log from a byte offset (default 0). Use next_offset to continue. If an offset falls inside a character, retry at the offset given in the error.",
                 listOf("job_id", "offset"), integers = setOf("offset"), optional = setOf("offset")),
             toolSpec("gradle_cancel_job", "Stop a Gradle job started in this conversation.", listOf("job_id")),
         )
