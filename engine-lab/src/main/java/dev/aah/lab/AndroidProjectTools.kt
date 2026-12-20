@@ -166,33 +166,32 @@ internal class AndroidProjectTools(
 
     override fun listProjectFiles(directory: String, after: String): String = listProjectFiles(directory, after, "")
 
-    override fun listProjectFiles(directory: String, after: String, glob: String): String = buildString {
-        val page = tree.listRepositoryFiles(directory.takeUnless { it == "." }.orEmpty(), after, glob)
-        for (file in page.files) appendLine(file.path)
-        if (page.after != null) {
-            append("[Continues. Use list_project_files with the same directory and glob and after=${page.after}]")
-        } else if (glob.isNotEmpty() && page.files.isEmpty()) {
-            append("No matching files.")
-        }
+    override fun listProjectFiles(directory: String, after: String, glob: String) = fileList(directory, after, glob, false)
+
+    override fun listWorkflowFiles() = listWorkflowProjectFiles("", "", "").ifBlank {
+        "No project files found in the selected directory."
     }
+
+    override fun listWorkflowProjectFiles(directory: String, after: String, glob: String) = fileList(directory, after, glob, true)
+
+    private fun fileList(directory: String, after: String, glob: String, workflow: Boolean): String =
+        tree.listRepositoryFiles(directory.takeUnless { it == "." }.orEmpty(), after, glob).fileListReceipt(glob, workflow)
 
     override fun searchProject(query: String): String = searchProject(query, "", "")
 
     override fun searchProject(query: String, directory: String, after: String): String =
         searchProject(query, directory, after, regex = false, glob = "")
 
-    override fun searchProject(query: String, directory: String, after: String, regex: Boolean, glob: String): String = buildString {
+    override fun searchProject(query: String, directory: String, after: String, regex: Boolean, glob: String) =
+        search(query, directory, after, regex, glob, false)
+
+    override fun searchWorkflowProject(query: String, directory: String, after: String, regex: Boolean, glob: String) =
+        search(query, directory, after, regex, glob, true)
+
+    private fun search(query: String, directory: String, after: String, regex: Boolean, glob: String, workflow: Boolean): String {
         val root = directory.takeUnless { it == "." }.orEmpty()
         val page = tree.searchRepository(query, root, after.takeIf(String::isNotEmpty)?.let(ProjectSearchCursor::decode), regex, glob)
-        for (match in page.matches) appendLine("${match.path}:${match.line} ${match.preview}${match.columnHint}")
-        if (page.skippedLongLines > 0) {
-            appendLine("[Regex search skipped ${page.skippedLongLines} lines longer than 16384 characters on this page.]")
-        }
-        if (page.next != null) {
-            append("[Continues. Use search_project with the same query, directory, regex, and glob and after=${page.next.encode()}]")
-        } else if (page.matches.isEmpty()) {
-            append("No matching lines.")
-        }
+        return page.searchReceipt(workflow)
     }
 
     override fun readFile(path: String): String = fileReceipt(path, workflow = false)

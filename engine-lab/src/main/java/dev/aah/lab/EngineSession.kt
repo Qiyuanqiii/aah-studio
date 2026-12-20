@@ -53,6 +53,11 @@ interface SampleTools {
         require(maxLines == PROJECT_PAGE_LINES && maxChars == PROJECT_PAGE_CHARS) { "当前工具不支持指定读取长度" }
         return readProjectLines(path, firstLine, firstColumn)
     }
+    fun listWorkflowFiles(): String = listFiles()
+    fun listWorkflowProjectFiles(directory: String, after: String, glob: String): String =
+        listProjectFiles(directory, after, glob)
+    fun searchWorkflowProject(query: String, directory: String, after: String, regex: Boolean, glob: String): String =
+        searchProject(query, directory, after, regex, glob)
     fun searchProject(query: String): String = throw UnsupportedOperationException()
     fun searchProject(query: String, directory: String, after: String): String {
         require(directory.isEmpty() && after.isEmpty())
@@ -1223,6 +1228,11 @@ class EngineSession @JvmOverloads constructor(
             authorize: suspend (String, JsonObject) -> Unit,
         ): suspend (String, JsonObject) -> String {
             val nestedTools = object : SampleTools by tools {
+                override fun listFiles() = tools.listWorkflowFiles()
+                override fun listProjectFiles(directory: String, after: String, glob: String) =
+                    tools.listWorkflowProjectFiles(directory, after, glob)
+                override fun searchProject(query: String, directory: String, after: String, regex: Boolean, glob: String) =
+                    tools.searchWorkflowProject(query, directory, after, regex, glob)
                 override fun readFile(path: String) = tools.readWorkflowFile(path)
                 override fun readProjectLines(path: String, firstLine: Int, firstColumn: Int, maxLines: Int, maxChars: Int) =
                     tools.readWorkflowLines(path, firstLine, firstColumn, maxLines, maxChars)
