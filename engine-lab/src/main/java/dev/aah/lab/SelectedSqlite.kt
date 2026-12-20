@@ -11,7 +11,9 @@ import java.io.EOFException
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.CharBuffer
 import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.util.concurrent.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -24,6 +26,24 @@ internal class SqliteReadException(message: String) : IOException(message)
 
 private val preparedSnapshotDirectories = mutableSetOf<File>()
 private val snapshotName = Regex("""selected-sqlite--?\d+\.db""")
+
+private const val MAX_TEXT_BYTES = 120
+
+/** The SQL projection supplies at most one extra byte to signal truncation. */
+internal fun sqliteTextCell(bytes: ByteArray, encoding: Charset): JsonElement {
+    if (bytes.size <= MAX_TEXT_BYTES) return JsonPrimitive(String(bytes, encoding))
+    val decoder = encoding.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPLACE)
+        .onUnmappableCharacter(CodingErrorAction.REPLACE)
+    // This is a prefix, not end-of-input: leave an incomplete trailing code point unconsumed.
+    val chars = CharBuffer.allocate(MAX_TEXT_BYTES)
+    decoder.decode(ByteBuffer.wrap(bytes, 0, MAX_TEXT_BYTES), chars, false)
+    chars.flip()
+    return buildJsonObject {
+        put("text", chars.toString())
+        put("truncated", true)
+    }
+}
 
 // Run once per process before creating any new snapshots, including after a force-stop or upgrade.
 internal fun cleanInterruptedSqliteImports(context: Context) {
@@ -206,14 +226,7 @@ internal class SelectedSqlite(context: Context, uri: Uri) : SampleTools, AutoClo
                 if (number.isFinite()) JsonPrimitive(number) else JsonPrimitive(number.toString())
             }
             "blob" -> buildJsonObject { put("blobBytes", rows.getLong(value)) }
-            "text" -> {
-                val bytes = rows.getBlob(value)
-                val text = String(bytes, 0, minOf(bytes.size, MAX_TEXT_BYTES), snapshot.encoding)
-                if (bytes.size <= MAX_TEXT_BYTES) JsonPrimitive(text) else buildJsonObject {
-                    put("text", text)
-                    put("truncated", true)
-                }
-            }
+            "text" -> sqliteTextCell(rows.getBlob(value), snapshot.encoding)
             else -> JsonNull
         }
     }
@@ -237,7 +250,6 @@ internal class SelectedSqlite(context: Context, uri: Uri) : SampleTools, AutoClo
         const val MAX_TABLE_NAME = 160
         const val MAX_COLUMNS = 12
         const val MAX_COLUMN_NAME = 64
-        const val MAX_TEXT_BYTES = 120
         const val MAX_ROWS = 20
         const val MAX_RESULT_CHARS = 15_000
         const val RESULT_METADATA_RESERVE = 128
