@@ -7,6 +7,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
@@ -79,6 +80,65 @@ class StudioAgentInteractionTest {
         } finally {
             nextCall.cancelAndJoin()
         }
+    }
+
+    @Test fun unicodeQuestionAtItsLimitsCanBeRestoredAndAnswered(): Unit = runBlocking {
+        val question = "𠮷".repeat(400)
+        val label = "𠮷".repeat(72)
+        val description = "📚".repeat(180)
+        val task = multiProjectTask()
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { tool(task, STUDIO_ASK_USER_QUESTION).execute(questionArgs(question, label, description)) }
+        }
+        val original = controller.pending.value as StudioAgentQuestion
+        controller.detach()
+        assertTrue(pending.await().exceptionOrNull() is TaskHold)
+        val resumed = reopen(task)
+        val restoring = async(start = CoroutineStart.UNDISPATCHED) { controller.restore(resumed) }
+        try {
+            val restored = controller.pending.value as StudioAgentQuestion
+            assertNotEquals(original.id, restored.id)
+            assertEquals(question, restored.question)
+            assertEquals(listOf(StudioAgentChoice(label, description)), restored.choices)
+            assertTrue(controller.answerQuestion(restored.id, 0, ""))
+            restoring.await()
+            assertEquals(StudioAgentAnswer(label, 0), store().load()?.agentProgress?.question?.answer)
+        } finally { restoring.cancelAndJoin() }
+    }
+
+    @Test fun questionAndChoiceLimitsStillRejectOneExtraCodePoint(): Unit = runBlocking {
+        // A timeout instead of an indefinite wait if an invalid prompt is ever admitted.
+        val ask = StudioAgentInteractionController(0).tools(execution()).single { it.name == STUDIO_ASK_USER_QUESTION }
+        for (args in listOf(
+            questionArgs("𠮷".repeat(400) + "A", "好", "说明"),
+            questionArgs("选一个", "𠮷".repeat(72) + "A", "说明"),
+            questionArgs("选一个", "好", "📚".repeat(180) + "A"),
+        )) {
+            assertTrue(runCatching { ask.execute(args) }.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertNull(store().load()?.agentProgress?.question)
+    }
+
+    @Test fun customUnicodeAnswerMatchesTheFormAndRoundTripsWithoutNormalizing(): Unit = runBlocking {
+        val ask = tool(execution(), STUDIO_ASK_USER_QUESTION)
+        val call = async(start = CoroutineStart.UNDISPATCHED) { ask.execute(args("""{"question":"答复","choices":[]}""")) }
+        try {
+            val prompt = controller.pending.value as StudioAgentQuestion
+            // The decomposed é consumes two code points, the supplementary ideograph and emoji one each.
+            val answer = "𠮷".repeat(797) + "📚e\u0301"
+            val tooLong = answer + "!"
+            assertFalse(StudioQuestionSelection(0, 0, tooLong, false).canSubmit)
+            assertFalse(controller.answerQuestion(prompt.id, null, tooLong))
+            assertTrue(StudioQuestionSelection(0, 0, answer, false).canSubmit)
+            assertTrue(controller.answerQuestion(prompt.id, null, answer))
+            assertEquals(JsonPrimitive(answer), args(call.await()).getValue("answer").jsonObject["text"])
+            assertEquals(StudioAgentAnswer(answer), store().load()?.agentProgress?.question?.answer)
+        } finally { call.cancelAndJoin() }
+    }
+
+    private fun questionArgs(question: String, label: String, description: String) = buildJsonObject {
+        put("question", question)
+        put("choices", buildJsonArray { add(buildJsonObject { put("label", label); put("description", description) }) })
     }
 
     @Test fun planWaitsForApprovalAndRevisedPlanCanBeRejected(): Unit = runBlocking {
