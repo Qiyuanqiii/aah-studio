@@ -45,6 +45,10 @@ internal data class BuildResult(
     val tests: JUnitSummary? = null,
 )
 
+// Candidates for read-only observation, not a relaxation of test-filter admission.
+internal fun GradleSelection.reportCandidates(assembleApk: Boolean): List<String> =
+    if (assembleApk) (tasks + ":app:testDebugUnitTest").distinct() else tasks
+
 internal class GradleBuild(private val app: Context) {
     fun run(
         projectUri: Uri,
@@ -101,8 +105,8 @@ internal class GradleBuild(private val app: Context) {
                     jvm += listOf("-Xint", "-XX:-UseCompressedOops", "-XX:-UseCompressedClassPointers")
                 }
                 val groupFile = jobDir.resolve("process-group")
-                val testTasks = if (assembleApk) selection.testTasks + ":app:testDebugUnitTest" else selection.testTasks
-                val observe = testTasks.isNotEmpty()
+                val reportCandidates = selection.reportCandidates(assembleApk)
+                val observe = reportCandidates.isNotEmpty()
                 val init = jobDir.resolve("aah-aggregate-tests.gradle")
                 if (observe) {
                     app.assets.open(init.name).use { input -> init.outputStream().use { input.copyTo(it) } }
@@ -140,7 +144,7 @@ internal class GradleBuild(private val app: Context) {
                 val exitCode = execute(process, groupFile)
                 if (exitCode == -1) output.appendText("\nGradle 构建超过 30 分钟\n")
                 val diagnostics = readTail(output, outputStart)
-                val report = testReport(project, testTasks, jobDir.resolve("aah-test-suites.tsv"))
+                val report = testReport(project, reportCandidates, jobDir.resolve("aah-test-suites.tsv"))
                 report?.let { logFile?.appendText("\n${it.message}\n") }
                 val apk = if (assembleApk && exitCode == 0) publishApk(project, resultDir) else null
                 val failure = if (exitCode == 0) null else failureSummary(exitCode, diagnostics)

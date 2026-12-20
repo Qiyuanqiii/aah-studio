@@ -5,7 +5,7 @@ import org.gradle.api.tasks.testing.Test
 def job = initscript.sourceFile.parentFile
 def evidence = new File(job, 'aah-test-suites.tsv')
 def selected = gradle.startParameter.taskNames.findAll { name ->
-    name.startsWith(':') && name.tokenize(':').last().startsWith('test')
+    name.startsWith(':')
 }.toSet()
 if (new File(job, 'aah-legacy-apk').isFile()) selected.add(':app:testDebugUnitTest')
 def requested = selected.findAll { it.endsWith(':test') }.toSet()
