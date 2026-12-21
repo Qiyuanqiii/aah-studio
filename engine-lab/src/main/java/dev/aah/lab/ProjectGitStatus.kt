@@ -495,8 +495,14 @@ internal class ProjectGitStatus(
         // length from the comparison, not the checkout bytes or a global newline rule.
         override fun isModified(entry: DirCacheEntry?, forceContentCheck: Boolean, reader: ObjectReader?): Boolean {
             val file = current() as? ProviderFile
-            if (file != null && omitted != null && entry != null && !entry.isAssumeValid && !entry.isSkipWorkTree && entryFileMode != FileMode.TREE)
+            // A status walk has no formatter, but the same complete stream can prove that an
+            // automatic text guess missed a real modification. Do not open the file again.
+            val statusOnly = patchContents == null
+            if (file != null && entry != null && !entry.isAssumeValid && !entry.isSkipWorkTree &&
+                entryFileMode != FileMode.TREE &&
+                (omitted != null || (statusOnly && eolStreamType == CoreConfig.EolStreamType.AUTO_LF))) {
                 file.watchLength = entryLength
+            }
             val modified = super.isModified(entry, forceContentCheck, reader)
             if (modified && patchContents != null && entry != null && entryFileMode != FileMode.TREE) {
                 getCleanFilterCommand() // refuse any external clean filter before remembering the built-in conversion
@@ -512,8 +518,9 @@ internal class ProjectGitStatus(
                 // holds those exact bytes, avoid even an ambiguous-file notice for a clean file.
                 // Do not publish a speculative ID when the prefix-based conversion disagrees.
                 if (rawId == entry.objectId) return false
+                if (statusOnly) return true // The complete unconverted bytes differ from the index.
                 // A small binary file classified correctly by JGit can use the normal preview.
-                if (modified && rawId == patchContents?.get(entryPathString)?.id) return true
+                if (modified && rawId == patchContents[entryPathString]?.id) return true
                 omitted?.add(entryPathString)
             }
             return modified

@@ -200,6 +200,30 @@ class ProjectGitStatusTest {
         }
     }
 
+    @Test fun statusUsesTheCompleteBinaryEvidenceForTrackedAutoFiles() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            project.resolve(".gitattributes").writeText("*.ppm text=auto\n*.txt text=auto\n")
+            val assets = project.resolve("art").apply { mkdir() }
+            val image = assets.resolve("card.ppm")
+            val text = assets.resolve("notes.txt")
+            fun swatch(eol: String) = ("P6" + eol + "# " + "x".repeat(24_000) + eol +
+                "2 1\n255\n").encodeToByteArray() + byteArrayOf(0, 82, 93, 101, 33, 47)
+            image.writeBytes(swatch("\n"))
+            text.writeText("caption\n")
+            git.add().addFilepattern(".").call()
+            git.commit().setMessage("art").setAuthor("User", "user@example.com").call()
+            val index = project.resolve(".git/index").readBytes()
+            text.writeText("caption\r\n") // Ordinary auto text remains clean after normalization.
+            image.writeBytes(swatch("\r\n"))
+            assertEquals(" M art/card.ppm", readStatus(project))
+            assertArrayEquals(index, project.resolve(".git/index").readBytes())
+            assertArrayEquals(swatch("\r\n"), image.readBytes())
+            image.writeBytes(swatch("\n"))
+            assertEquals("", readStatus(project))
+        }
+    }
+
     @Test fun ordinaryGitTextControlsDoNotCreateAnOmittedDiffInACleanWorktree() {
         val project = temporary.newFolder()
         Git.init().setDirectory(project).call().use { git ->
