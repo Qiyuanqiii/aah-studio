@@ -150,7 +150,7 @@ private fun htmlResources(html: String, consume: (String) -> Unit) {
                 "img" -> assetAttribute(attrs["src"])
                 "image" -> assetAttribute(attrs["href"] ?: attrs["xlink:href"])
             }
-            attrs["style"]?.let { cssResources(decodePreviewAttributeAmpersands(it), consume) }
+            attrs["style"]?.let { cssResources(decodeStyleAttribute(it), consume) }
             if (tag in setOf("style", "script", "template", "textarea", "xmp", "title")) {
                 val stop = html.indexOf("</$tag", end + 1, ignoreCase = true)
                 if (stop == -1) return
@@ -162,6 +162,22 @@ private fun htmlResources(html: String, consume: (String) -> Unit) {
         cursor = end + 1
     }
 }
+
+// In a style attribute HTML resolves references before CSS tokenization. Match supported
+// ampersands and CSS string delimiters together: "&amp;quot;" must remain literal "&quot;".
+private val inlineStyleReferences = Regex(
+    """(&(?:quot|QUOT)(?:;|(?![A-Za-z0-9=]))|&#(?:0*34(?![0-9])|[xX]0*22(?![0-9A-Fa-f]));?)""" +
+        """|(&apos;|&#(?:0*39(?![0-9])|[xX]0*27(?![0-9A-Fa-f]));?)|""" + htmlAmpersand.pattern,
+)
+
+private fun decodeStyleAttribute(value: String): String = if ('&' !in value) value else
+    inlineStyleReferences.replace(value) { match ->
+        when {
+            match.groups[1] != null -> "\""
+            match.groups[2] != null -> "'"
+            else -> "&"
+        }
+    }
 
 private fun htmlTagEnd(text: String, start: Int): Int {
     var quote = '\u0000'
