@@ -107,7 +107,7 @@ internal class ProjectGitStatus(
             }
             val indexTree = DirCacheIterator(index)
             val patch = ByteArrayOutputStream()
-            DiffFormatter(patch).use { formatter ->
+            WorkingPreviewFormatter(patch).use { formatter ->
                 formatter.setRepository(repository)
                 formatter.setDetectRenames(false)
                 formatter.setBinaryFileThreshold(MAX_PATCH_BLOB_BYTES)
@@ -126,23 +126,31 @@ internal class ProjectGitStatus(
                 val text = StringBuilder()
                 val readLimit = minOf(MAX_DIFF_CHARS, offset + DIFF_PAGE_CHARS + 2)
                 var truncated = false
+                fun appendContent(content: String): Boolean {
+                    val left = readLimit - text.length
+                    if (content.length > left) {
+                        val end = if (content[left].isLowSurrogate()) left - 1 else left
+                        text.append(content, 0, end)
+                        truncated = true
+                        return false
+                    }
+                    text.append(content)
+                    return true
+                }
                 for (entry in entries) {
                     checkCancelled()
                     patch.reset()
                     formatter.format(entry)
                     val pathForDisplay = if (entry.newPath == "/dev/null") entry.oldPath else entry.newPath
                     val content = decodeDiff(patch) ?: "[Non-UTF-8 diff omitted for ${displayPath(pathForDisplay)}]\n"
-                    val left = readLimit - text.length
-                    if (content.length > left) {
-                        val end = if (content[left].isLowSurrogate()) left - 1 else left
-                        text.append(content, 0, end)
-                        truncated = readLimit == MAX_DIFF_CHARS
-                        break
-                    }
-                    text.append(content)
+                    if (!appendContent(content)) break
+                }
+                if (!truncated) for (pathForDisplay in formatter.omittedPaths) {
+                    checkCancelled()
+                    if (!appendContent("[Working-tree diff omitted for ${displayPath(pathForDisplay)}: automatic line-ending conversion could not be verified]\n")) break
                 }
                 val page = readGitStatusPage(text.toString(), offset, DIFF_PAGE_CHARS)
-                ProjectGitDiffPage(page.text, page.nextOffset, truncated && page.nextOffset == null)
+                ProjectGitDiffPage(page.text, page.nextOffset, truncated && readLimit == MAX_DIFF_CHARS && page.nextOffset == null)
             }
         }
     }
@@ -418,11 +426,20 @@ internal class ProjectGitStatus(
         override fun getLength(): Long = if (document.directory) 0 else size
         override fun getLastModifiedInstant(): Instant = Instant.EPOCH
 
+        // Watch JGit's existing reads; do not reopen every tracked file or buffer its body.
+        var watchLength: Long? = null
+        var rawBinaryId: ObjectId? = null
+
         // JGit otherwise turns blob read failures into object ID zero and reports a modification.
         override fun openInputStream(): InputStream = propagateReadError {
             object : FilterInputStream(stream(document, path)) {
-                override fun read(): Int = propagateReadError { super.read() }
-                override fun read(bytes: ByteArray, offset: Int, length: Int): Int = propagateReadError { super.read(bytes, offset, length) }
+                private val witness = watchLength?.let { length -> GitAutoPreviewWitness(length) { rawBinaryId = it } }
+                override fun read(): Int = propagateReadError {
+                    super.read().also { if (it >= 0) witness?.read(it) }
+                }
+                override fun read(bytes: ByteArray, offset: Int, length: Int): Int = propagateReadError {
+                    super.read(bytes, offset, length).also { if (it > 0) witness?.read(bytes, offset, it) }
+                }
                 override fun skip(count: Long): Long = propagateReadError { super.skip(count) }
             }
         }
@@ -430,8 +447,20 @@ internal class ProjectGitStatus(
 
     private data class PatchContent(val type: CoreConfig.EolStreamType, val length: Long, val id: ObjectId)
 
+    /** Omission evidence is local to one scan, including paths JGit incorrectly called clean. */
+    private inner class WorkingPreviewFormatter(output: ByteArrayOutputStream) : DiffFormatter(output) {
+        val omittedPaths = sortedSetOf<String>()
+
+        override fun scan(a: AbstractTreeIterator, b: AbstractTreeIterator) =
+            if (b !is ProviderTreeIterator) super.scan(a, b) else {
+                b.omitted = omittedPaths
+                super.scan(a, b).filterNot { it.newPath in omittedPaths }
+            }
+    }
+
     private inner class ProviderTreeIterator : WorkingTreeIterator {
         private val patchContents: MutableMap<String, PatchContent>?
+        var omitted: MutableSet<String>? = null
 
         constructor(repository: Repository, entries: Array<Entry>, patchContents: MutableMap<String, PatchContent>? = mutableMapOf()) :
             super(repository.config.get(WorkingTreeOptions.KEY)) {
@@ -442,6 +471,7 @@ internal class ProjectGitStatus(
 
         constructor(parent: ProviderTreeIterator, entries: Array<Entry>) : super(parent) {
             patchContents = parent.patchContents
+            omitted = parent.omitted
             init(entries)
         }
 
@@ -464,6 +494,9 @@ internal class ProjectGitStatus(
         // changed path with a worktree-only walk. Keep the check-in conversion and byte
         // length from the comparison, not the checkout bytes or a global newline rule.
         override fun isModified(entry: DirCacheEntry?, forceContentCheck: Boolean, reader: ObjectReader?): Boolean {
+            val file = current() as? ProviderFile
+            if (file != null && omitted != null && entry != null && !entry.isAssumeValid && !entry.isSkipWorkTree && entryFileMode != FileMode.TREE)
+                file.watchLength = entryLength
             val modified = super.isModified(entry, forceContentCheck, reader)
             if (modified && patchContents != null && entry != null && entryFileMode != FileMode.TREE) {
                 getCleanFilterCommand() // refuse any external clean filter before remembering the built-in conversion
@@ -472,6 +505,16 @@ internal class ProjectGitStatus(
                 // also covers JGit preserving the original bytes for binary input.
                 val type = if (length == entryLength) CoreConfig.EolStreamType.DIRECT else eolStreamType
                 patchContents[entryPathString] = PatchContent(type, length, entryObjectId)
+            }
+            val rawId = file?.rawBinaryId
+            if (rawId != null && entry != null && eolStreamType == CoreConfig.EolStreamType.AUTO_LF) {
+                // With NUL or a lone CR Git keeps the complete raw blob. If the index already
+                // holds those exact bytes, avoid even an ambiguous-file notice for a clean file.
+                // Do not publish a speculative ID when the prefix-based conversion disagrees.
+                if (rawId == entry.objectId) return false
+                // A small binary file classified correctly by JGit can use the normal preview.
+                if (modified && rawId == patchContents?.get(entryPathString)?.id) return true
+                omitted?.add(entryPathString)
             }
             return modified
         }

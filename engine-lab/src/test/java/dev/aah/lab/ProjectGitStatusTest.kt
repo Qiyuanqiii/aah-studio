@@ -161,6 +161,58 @@ class ProjectGitStatusTest {
         }
     }
 
+    @Test fun autoTextPreviewDoesNotPublishAPrefixGuessForALateBinaryMarker() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            project.resolve(".gitattributes").writeText("*.ppm text=auto\n")
+            val image = project.resolve("swatch.ppm")
+            // A valid P6 image can begin with a long printable comment before its first pixel.
+            fun pixels(ending: String) = ("P6" + ending + "#" + "A".repeat(120_000) + ending +
+                "1 1\n255\n").toByteArray() + byteArrayOf(0, 60, 70)
+            image.writeBytes(pixels("\n"))
+            val notes = project.resolve("notes.txt").apply { writeText("draft\n") }
+            git.add().addFilepattern(".").call()
+            val index = project.resolve(".git/index").readBytes()
+            val current = pixels("\r\n")
+            image.writeBytes(current)
+            val patch = reader().diff(project.entry(), false, "swatch.ppm", 0)
+            assertTrue(patch.text, "omitted for swatch.ppm" in patch.text)
+            assertFalse(patch.text, "index " in patch.text)
+            assertNull(patch.nextOffset)
+            assertArrayEquals(current, image.readBytes())
+            assertArrayEquals(index, project.resolve(".git/index").readBytes())
+            // The ordinary textual patch and the omission both survive pagination of the whole tree.
+            notes.writeText((1..900).joinToString("\n", postfix = "\n") { "updated paragraph $it" })
+            val text = StringBuilder()
+            var offset = 0
+            do {
+                val page = reader().diff(project.entry(), false, "", offset)
+                text.append(page.text)
+                val next = page.nextOffset ?: break
+                assertTrue(next > offset)
+                offset = next
+            } while (true)
+            assertTrue(offset > 0)
+            assertTrue("+updated paragraph 900\n" in text)
+            assertEquals(1, "omitted for swatch.ppm".toRegex().findAll(text).count())
+            image.writeBytes(pixels("\n"))
+            assertEquals("", reader().diff(project.entry(), false, "swatch.ppm", 0).text)
+        }
+    }
+
+    @Test fun ordinaryGitTextControlsDoNotCreateAnOmittedDiffInACleanWorktree() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            val file = project.resolve("ordinary.txt")
+            val content = "note\u0008\t\u000C\u001B\r\n" + "news\r\n".repeat(50) + "\u0001\r\n\u001A"
+            project.resolve(".gitattributes").writeText("*.txt text=auto\n")
+            file.writeText(content)
+            git.add().addFilepattern(".").call()
+            assertEquals("", reader().diff(project.entry(), false, file.name, 0).text)
+            assertEquals(content, file.readText())
+        }
+    }
+
     @Test fun replacingTextWithALargeBinaryFileStillShowsTheBinaryMarker() {
         val project = temporary.newFolder()
         Git.init().setDirectory(project).call().use { git ->
