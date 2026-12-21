@@ -55,6 +55,9 @@ internal enum class StudioSymbol(val drawable: Int) {
     Palette(R.drawable.studio_symbol_palette),
     Warning(R.drawable.studio_symbol_warning),
     Unlink(R.drawable.studio_symbol_link_break),
+    Bookmark(R.drawable.studio_symbol_bookmark),
+    Star(R.drawable.studio_symbol_star),
+    StarFilled(R.drawable.studio_symbol_star_filled),
 }
 
 @Composable
