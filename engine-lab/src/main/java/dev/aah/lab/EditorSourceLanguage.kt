@@ -23,7 +23,21 @@ internal enum class EditorSourceLanguage {
         return text.length
     }
 
+    // Inside a Kotlin escaped identifier, quotes and braces belong to the name.
+    fun backtickEnd(text: String, start: Int): Int {
+        var i = start + 1
+        while (i < text.length && text[i] != '`' && text[i] != '\r' && text[i] != '\n') i++
+        return if (i < text.length && text[i] == '`') i + 1 else i
+    }
+
     private fun quoteWidth(text: String, i: Int): Int = if (text.startsWith("\"\"\"", i)) 3 else 1
+
+    private fun interpolationWidth(text: String, at: Int): Int {
+        if (this != KOTLIN || text[at] != '"') return 1
+        var start = at
+        while (start > 0 && text[start - 1] == '$') start--
+        return (at - start).coerceAtLeast(1)
+    }
 
     // Delimiters inside literals (including nested Kotlin interpolation and Java text blocks)
     // are not comment tokens. Keep an explicit stack only when a template actually needs it.
@@ -31,16 +45,17 @@ internal enum class EditorSourceLanguage {
         var i = start
         var width = quoteWidth(text, i)
         var quote = text[i]
+        var dollars = interpolationWidth(text, i)
         var depth = 0
-        data class Frame(val quote: Char, val width: Int, val depth: Int)
+        data class Frame(val quote: Char, val width: Int, val depth: Int, val dollars: Int)
         var stack: ArrayDeque<Frame>? = null
         fun push() {
             val frames = stack ?: ArrayDeque<Frame>().also { stack = it }
-            frames.addLast(Frame(quote, width, depth))
+            frames.addLast(Frame(quote, width, depth, dollars))
         }
         fun pop(): Boolean {
             val outer = stack?.removeLastOrNull() ?: return false
-            quote = outer.quote; width = outer.width; depth = outer.depth
+            quote = outer.quote; width = outer.width; depth = outer.depth; dollars = outer.dollars
             return true
         }
         i += width
@@ -48,17 +63,30 @@ internal enum class EditorSourceLanguage {
             val c = text[i]
             if (depth > 0) {
                 when {
+                    this == KOTLIN && c == '`' -> i = backtickEnd(text, i)
                     text.startsWith("/*", i) -> i = blockEnd(text, i)
                     text.startsWith("//", i) -> i = lineEnd(text, i)
-                    c == '"' || c == '\'' -> { push(); depth = 0; width = quoteWidth(text, i); quote = c; i += width }
+                    c == '"' || c == '\'' -> {
+                        push(); depth = 0; width = quoteWidth(text, i); dollars = interpolationWidth(text, i)
+                        quote = c; i += width
+                    }
                     c == '{' -> { depth++; i++ }
                     c == '}' -> { i++; if (--depth == 0) pop() }
                     else -> i++
                 }
             } else when {
                 c == '\\' && (width == 1 || this == JAVA) -> i += minOf(2, text.length - i)
-                this == KOTLIN && quote == '"' && text.startsWith("\${", i) -> {
-                    push(); depth = 1; i += 2
+                this == KOTLIN && quote == '"' && c == '$' -> {
+                    val run = i
+                    do { i++ } while (i < text.length && text[i] == '$')
+                    if (i - run >= dollars) when (text.getOrNull(i)) {
+                        '`' -> {
+                            // A lone or empty escape after a dollar is ordinary string content.
+                            val end = backtickEnd(text, i)
+                            if (end > i + 2 && text[end - 1] == '`') i = end
+                        }
+                        '{' -> { push(); depth = 1; i++ }
+                    }
                 }
                 c == quote && (width == 1 || text.startsWith("\"\"\"", i)) -> {
                     i += width

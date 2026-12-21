@@ -40,6 +40,8 @@ private const val CODE_WORD = """</?[\w:-]+|\b(?:class|object|interface|fun|val|
 private val codeToken = Regex("""//[^\n]*|"(?:\\.|[^"\\\n])*+"|'[^'\n]*'|$CODE_WORD""")
 private val sourceToken = Regex("""//|/\*|["']|$CODE_WORD""")
 
+private val kotlinSourceToken = Regex("`|" + sourceToken.pattern)
+
 private val markupToken = Regex("""<!--[\s\S]*?-->|"(?:[^"]*)"|'[^']*'|</?[\w:-]+""")
 
 private const val HIGHLIGHT_LIMIT = 65_536
@@ -62,7 +64,12 @@ private fun buildHighlightedCode(
 ): AnnotatedString {
     // Keep large, minified documents editable without creating thousands of spans per keystroke.
     if (content.length > HIGHLIGHT_LIMIT) return AnnotatedString(content)
-    val pattern = when { markup -> markupToken; source != null -> sourceToken; else -> codeToken }
+    val pattern = when {
+        markup -> markupToken
+        source == EditorSourceLanguage.KOTLIN -> kotlinSourceToken
+        source != null -> sourceToken
+        else -> codeToken
+    }
     val matcher = pattern.toPattern().matcher(content)
     if (!matcher.find()) return AnnotatedString(content)
     val keywordStyle = SpanStyle(color = keyword)
@@ -72,6 +79,11 @@ private fun buildHighlightedCode(
     var more = true
     while (more) {
         val start = matcher.start()
+        if (source == EditorSourceLanguage.KOTLIN && content[start] == '`') {
+            val end = source.backtickEnd(content, start)
+            more = end < content.length && matcher.find(end)
+            continue
+        }
         val end = if (source == null || markup) matcher.end() else when (content[start]) {
             '/' -> if (content[start + 1] == '*') source.blockEnd(content, start) else source.lineEnd(content, start)
             '"', '\'' -> source.literalEnd(content, start)
