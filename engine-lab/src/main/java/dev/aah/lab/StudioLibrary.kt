@@ -332,6 +332,8 @@ internal class StudioLibrary(private val root: File) {
     }
 
     fun remove(version: StudioVersion) = synchronized(lock) {
+        // The confirmation dialog may outlive the complete listing that opened it.
+        check(list().any { it.id == version.id }) { "所选归档已不存在" }
         val dir = folder(version.id)
         val trash = root.resolve(".deleted-${version.id}")
         Files.move(dir.toPath(), trash.toPath(), ATOMIC_MOVE)

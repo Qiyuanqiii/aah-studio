@@ -39,6 +39,32 @@ class StudioLibraryBrowseTest {
         assertEquals(older.id, newer.previous)
     }
 
+    @Test fun staleDeleteConfirmationCannotModifyAPartialLibrary() {
+        val root = Files.createTempDirectory("stale-delete").toFile()
+        try {
+            val library = StudioLibrary(root)
+            val file = "README.md"
+            val selected = library.save("a", "selected", null, null, texts = mapOf(file to "keep"))
+            val other = library.save("b", "other", null, null, texts = mapOf(file to "other"))
+            assertTrue(library.browse().complete)
+
+            val index = File(root, "${other.id}/version.json")
+            val parked = File(index.parentFile, "version.paused")
+            assertTrue(index.renameTo(parked))
+            assertThrows(FileNotFoundException::class.java) { library.remove(selected) }
+            assertEquals(listOf(selected), library.browse().versions)
+            assertEquals("keep", library.file(selected, file).readText())
+            assertFalse(File(root, ".deleted-${selected.id}").exists())
+
+            assertTrue(parked.renameTo(index))
+            library.remove(selected)
+            assertEquals(listOf(other), library.list())
+            assertThrows(IllegalStateException::class.java) { library.remove(selected) }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun allUnreadableIsNotEmptyAndRootReadErrorsDoNotBecomePartialSuccess() {
         val parent = Files.createTempDirectory("browse-status").toFile()
         val root = File(parent, "library")
