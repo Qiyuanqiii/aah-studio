@@ -61,10 +61,55 @@ internal enum class StudioTaskStatus { RUNNING, COMPLETED, CANCELLED, FAILED, IN
 
 internal data class StudioGradleJobRef @JvmOverloads constructor(
     val jobId: String, val project: String, val changeId: String,
-    val projectId: String? = null, val grantGeneration: String? = null,
+    val projectId: String? = null, val grantGeneration: String? = null, val operation: String? = null,
 ) {
     fun belongsTo(root: StudioProjectRoot) =
         project == root.uri && projectId == root.id && grantGeneration == root.grantGeneration
+}
+
+internal fun gradleHistoryGapKey(root: StudioProjectRoot?) =
+    if (root == null) "gradleHistoryGap" else crossProjectFact(root.id, "gradleHistoryGap")
+
+internal fun StudioTaskRecord.hasGradleHistoryGap(root: StudioProjectRoot?): Boolean {
+    val frozenRoot = root?.let { projects?.lookup(it.id) }
+    return (if (root == null) projects == null else frozenRoot?.sameGrant(root) == true) &&
+        run?.fact(gradleHistoryGapKey(root)) == "true"
+}
+
+private fun StudioTaskRecord.markLegacyGradleRetention(): StudioTaskRecord {
+    // Old records only had a rolling suffix. A full suffix says nothing about earlier jobs.
+    if (run == null || gradleJobs.size < MAX_GRADLE_JOB_REFS || gradleJobs.none { it.changeId == changeId } ||
+        status !in setOf(StudioTaskStatus.RUNNING, StudioTaskStatus.INTERRUPTED)) return this
+    val frozen = projects
+    val keys = if (frozen == null) listOf(gradleHistoryGapKey(null))
+        else (listOf(frozen.primary) + frozen.secondary).map(::gradleHistoryGapKey)
+    return copy(run = run.withFacts(*keys.map { it to "true" }.toTypedArray()))
+}
+
+private fun StudioTaskRecord.retainGradleJob(job: StudioGradleJobRef): Pair<List<StudioGradleJobRef>, StudioRun?> {
+    val all = gradleJobs + job
+    if (all.size <= MAX_GRADLE_JOB_REFS) return all to run
+    val frozen = projects
+    val roots = frozen?.let { listOf(it.primary) + it.secondary }.orEmpty()
+    val boundaries = if (frozen == null) setOfNotNull(run?.fact("lastJobBeforeEdit"), run?.fact("lastJobBeforeConfirmedEdit"))
+        else roots.mapNotNull { run?.fact(crossProjectFact(it.id, "lastJobBeforeEdit")) }.toSet()
+    // The edit fence is an ID, not an index; never evict it while retaining older jobs.
+    // There are at most five frozen roots, so some slot always lies outside these fences.
+    // Always keep the incoming reference: callers must be able to poll the ID we return.
+    val removable = gradleJobs.filterNot { it.jobId in boundaries }
+    fun root(ref: StudioGradleJobRef) = roots.firstOrNull(ref::belongsTo)
+    fun isCurrent(ref: StudioGradleJobRef): Boolean = when {
+        ref.changeId != changeId -> false
+        ref == job -> true
+        frozen == null -> isCurrentGradleJob(ref.jobId)
+        else -> root(ref)?.let { crossProjectJobIsCurrent(it, ref.jobId) } == true
+    }
+    val evicted = removable.firstOrNull { !isCurrent(it) }
+        ?: removable.firstOrNull { it.operation == "list" }
+        ?: removable.first()
+    val evidence = if (evicted.operation == "list" || !isCurrent(evicted)) run
+        else run?.withFacts(gradleHistoryGapKey(root(evicted)) to "true")
+    return all.filterNot { it.jobId == evicted.jobId } to evidence
 }
 
 internal data class StudioTaskSummary(
@@ -371,8 +416,10 @@ internal class StudioTaskStore @JvmOverloads constructor(
         val previous = record.gradleJobs.firstOrNull { it.jobId == job.jobId }
         check(previous == null || previous == job) { "Gradle 任务标识已被使用" }
         if (previous == job) return@synchronized record
+        val (retained, evidence) = record.retainGradleJob(job)
         val saved = record.copy(
-            gradleJobs = (record.gradleJobs + job).takeLast(MAX_GRADLE_JOB_REFS),
+            gradleJobs = retained,
+            run = evidence,
             sideEffect = record.sideEffect ?: "gradle_start_job",
             receipts = emptyList(),
             updatedAtMillis = System.currentTimeMillis(),
@@ -559,10 +606,12 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
         }
     }
 
-    @Synchronized fun recordGradleJob(jobId: String, project: String, root: StudioProjectRoot? = null) {
+    @Synchronized @JvmOverloads fun recordGradleJob(
+        jobId: String, project: String, root: StudioProjectRoot? = null, operation: String? = null,
+    ) {
         ensureRunning()
         current.value = store.recordGradleJob(record.scope, record.sessionId,
-            StudioGradleJobRef(jobId, project, record.changeId, root?.id, root?.grantGeneration))
+            StudioGradleJobRef(jobId, project, record.changeId, root?.id, root?.grantGeneration, operation))
         publish(record)
     }
 
@@ -594,6 +643,7 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
                 "liveTestAttempt" to null,
                 "liveTestFromBuild" to null,
                 "lastJobBeforeEdit" to lastJob?.jobId, "lastJobBeforeConfirmedEdit" to retest,
+                gradleHistoryGapKey(null) to run.fact(gradleHistoryGapKey(null)).takeUnless { confirmed },
             ),
         )
     }
@@ -654,6 +704,7 @@ private fun StudioTaskRecord.toJson() = buildJsonObject {
     delivery?.let { put("delivery", it) }
     if (memory != StudioConversationMemory()) put("conversationMemory", memory.toJson())
     if (hasTurnAttachments) put("hasTurnAttachments", true)
+    if (gradleJobs.isNotEmpty()) put("gradleRetention", 1)
     if (gradleJobs.isNotEmpty()) put("gradleJobs", JsonArray(gradleJobs.map { job ->
         buildJsonObject {
             put("jobId", job.jobId)
@@ -661,6 +712,7 @@ private fun StudioTaskRecord.toJson() = buildJsonObject {
             put("changeId", job.changeId)
             job.projectId?.let { put("projectId", it) }
             job.grantGeneration?.let { put("grantGeneration", it) }
+            job.operation?.let { put("operation", it) }
         }
     }))
 }
@@ -683,7 +735,7 @@ private fun JsonObject.toRecord(legacyId: String? = null, lastModified: Long = 0
     gradleJobs = get("gradleJobs")?.jsonArray.orEmpty().map { item ->
         val job = item.jsonObject
         StudioGradleJobRef(job.requiredText("jobId"), job.requiredText("project"), job.requiredText("changeId"),
-            job.text("projectId"), job.text("grantGeneration"))
+            job.text("projectId"), job.text("grantGeneration"), job.text("operation")?.takeIf { it in setOf("list", "test", "task") })
     },
     sessionTitle = text("sessionTitle") ?: taskTitle(requiredText("task")),
     agentProgress = get("agentProgress")?.jsonObject?.toStudioAgentTaskProgress() ?: StudioAgentTaskProgress(),
@@ -691,7 +743,7 @@ private fun JsonObject.toRecord(legacyId: String? = null, lastModified: Long = 0
     memory = StudioConversationMemory.fromJson(get("conversationMemory") as? JsonObject),
     hasTurnAttachments = get("hasTurnAttachments")?.jsonPrimitive?.boolean ?: false,
     publicWork = get("publicWork").readPublicWork(),
-)
+).let { if (get("gradleRetention") == JsonPrimitive(1)) it else it.markLegacyGradleRetention() }
 
 internal val recoveryReadTools = setOf("read_source", "read_file", "read_project_lines", "list_files", "list_project_files",
     "search_project", "list_skills", "read_skill", "git_status", "git_diff", "git_log",

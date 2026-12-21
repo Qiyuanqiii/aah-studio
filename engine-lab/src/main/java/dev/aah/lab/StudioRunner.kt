@@ -718,6 +718,7 @@ internal class StudioRunner(
                         crossProjectFact(root.id, "version") to null,
                         crossProjectFact(root.id, "apk") to null,
                         crossProjectFact(root.id, "lastJobBeforeEdit") to last,
+                        gradleHistoryGapKey(root) to run.fact(gradleHistoryGapKey(root)).takeUnless { confirmed },
                         crossProjectFact(root.id, "revision") to if (confirmed) (revision + 1L).toString() else revision.toString(),
                     )
                 }
@@ -914,22 +915,16 @@ internal class StudioRunner(
                 val test = state.currentCrossProjectTests(root.id)?.let(::projectTestReceipt)
                 test?.let { facts += it.headline }
                 if (state.fact(crossProjectFact(root.id, "apk")) != null) facts += "已归档 APK"
-                val pending = execution.record.gradleJobs.lastOrNull {
-                    it.belongsTo(root) && execution.record.crossProjectJobIsCurrent(root, it.jobId)
-                }
-                pending?.let { ref ->
+                val gradleOutcome = execution.record.crossProjectGradleOutcome(root, { id ->
                     verify(root)
-                    val actual = gradleWorker.jobStatus(ref.jobId)
-                    if (actual == null) facts += "Gradle 作业已提交，状态待确认"
-                    else {
-                        // The worker may finish after the last model poll.
-                        if (actual.operation == "test" && actual.state == "failed") {
-                            development.crossProjectResult(root, "gradle_job_status", true, actual.asToolResult(ref.jobId), ::safe)
-                            throw TaskHold(RunPhase.REVIEW, "${label(root)} · Gradle 测试失败，请核对日志后继续")
-                        }
-                        facts += "Gradle 作业${actual.label}" + (actual.counts?.let { " · $it" } ?: "")
+                    gradleWorker.jobStatus(id)
+                }, GradleJobStatus::toOutcome, ::safe) { id, actual ->
+                    // A test can fail after the last model poll. Preserve retry bookkeeping for that exact job.
+                    if (actual.operation == "test" && actual.state == "failed") {
+                        development.crossProjectResult(root, "gradle_job_status", true, actual.asToolResult(id), ::safe)
                     }
                 }
+                gradleOutcome?.let { facts += it }
                 facts.takeIf { it.isNotEmpty() }?.let { "${root.name} · ${root.id.takeLast(8)}：${it.joinToString("；")}" }
             }
             val suffix = if (receipts.isEmpty()) "" else "\n\n按工程核对的结果：\n" + receipts.joinToString("\n")

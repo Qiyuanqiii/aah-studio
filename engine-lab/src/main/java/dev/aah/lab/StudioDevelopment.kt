@@ -53,7 +53,7 @@ internal fun missingDelivery(run: StudioRun): String? {
 }
 
 internal fun StudioTaskRecord.isCurrentGradleJob(id: String): Boolean {
-    // Jobs are appended in submission order and evicted oldest first. A job always
+    // Retained jobs stay in submission order, with the current edit fence preserved. A job always
     // tests its submitted snapshot, even when its status arrives after a later edit.
     val boundary = run?.fact("lastJobBeforeEdit")
     return gradleJobs.asReversed().takeWhile { it.jobId != boundary }
