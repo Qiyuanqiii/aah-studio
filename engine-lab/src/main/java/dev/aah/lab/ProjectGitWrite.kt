@@ -66,7 +66,10 @@ internal class ProjectGitWrite(
         withSnapshot(root, request) { _, git, review, _ ->
             val files = review.snapshot.files
             if (files.none { !it.excluded }) throw ProjectAccessException(
-                if (files.isEmpty()) "所选工程没有可提交的改动"
+                if (files.any { it.worktreeUnavailable != null })
+                    "没有可提交的版本；" + files.filter { it.worktreeUnavailable != null }.take(5)
+                        .joinToString { "${it.path}：${it.worktreeUnavailable}" }
+                else if (files.isEmpty()) "所选工程没有可提交的改动"
                 else "所有改动都受保护，未提交：${files.take(20).joinToString { it.path }}",
             )
             verifyControls(root, git)
@@ -185,8 +188,18 @@ internal class ProjectGitWrite(
                     else -> GitCommitChange.MODIFY
                 }
                 val document = worktreeFiles[path]
-                val bytes = if (document != null && !excluded) readAll(document, path, MAX_BLOB_BYTES) else null
+                // A working copy that cannot be checked in here is not a selectable version.
+                // It must not hide a perfectly usable staged copy or block unrelated files.
+                var unavailable = when {
+                    document == null || excluded -> null
+                    path in checkinTypes && checkinTypes[path] == null -> "工作区需要外部内容过滤器"
+                    else -> null
+                }
+                val bytes = if (document != null && !excluded && unavailable == null) {
+                    readIfWithinBlobLimit(document, path).also { if (it == null) unavailable = "工作区超过 16 MiB 的单文件上限" }
+                } else null
                 val workingChange = when {
+                    unavailable != null -> null
                     path !in unstaged || entry?.isAssumeValid == true || entry?.isSkipWorkTree == true -> null
                     document == null -> if (head == null) null else GitCommitChange.DELETE
                     head == null -> GitCommitChange.ADD
@@ -195,9 +208,9 @@ internal class ProjectGitWrite(
                     } == true -> null
                     else -> GitCommitChange.MODIFY
                 }
-                if (stagedChange == null && workingChange == null) return@mapNotNull null
+                if (stagedChange == null && workingChange == null && unavailable == null) return@mapNotNull null
                 GitCommitFile(path, stagedChange, workingChange, bytes?.studioDigest(), path in untracked,
-                    path in unstaged, excluded)
+                    path in unstaged, excluded || (unavailable != null && stagedChange == null), unavailable)
             }
         }
         val head = repository.resolve(Constants.HEAD)?.name
@@ -307,7 +320,7 @@ internal class ProjectGitWrite(
                             finalIndex.remove(path)
                         } else {
                             val document = worktreeFiles[path] ?: changed()
-                            val bytes = readAll(document, path, MAX_BLOB_BYTES)
+                            val bytes = (readIfWithinBlobLimit(document, path) ?: changed())
                             if (bytes.studioDigest() != file.worktreeHash) changed()
                             val type = review.checkinTypes[path]
                                 ?: throw ProjectAccessException("Git 工作区文件 $path 需要运行外部内容过滤器")
@@ -506,7 +519,7 @@ internal class ProjectGitWrite(
     private fun verifyFiles(root: GitStatusEntry, files: List<GitCommitFile>) {
         val directories = mutableMapOf<String, Map<String, GitStatusEntry>>()
         for (file in files) {
-            if (file.excluded) continue
+            if (file.excluded || file.worktreeUnavailable != null) continue
             var document: GitStatusEntry? = root
             for (segment in file.path.split('/')) document = document?.let {
                 directories.getOrPut(it.id) { children(it) }[segment]
@@ -706,16 +719,19 @@ internal class ProjectGitWrite(
             ProviderFile(document, path, ancestors)
         }.toTypedArray()
 
-    private fun readAll(document: GitStatusEntry, path: String, limit: Long): ByteArray = stream(document, path).use { input ->
-        val output = ByteArrayOutputStream()
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        while (true) {
-            val count = input.read(buffer)
-            if (count < 0) break
-            if (output.size() + count > limit) throw ProjectAccessException("$path 超过 Git 提交的单文件上限")
-            output.write(buffer, 0, count)
+    private fun readIfWithinBlobLimit(document: GitStatusEntry, path: String): ByteArray? {
+        if ((document.size ?: 0L) > MAX_BLOB_BYTES) return null
+        return stream(document, path).use { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (output.size() + count > MAX_BLOB_BYTES) return null
+                output.write(buffer, 0, count)
+            }
+            output.toByteArray()
         }
-        output.toByteArray()
     }
 
     private fun stream(document: GitStatusEntry, path: String): InputStream {
@@ -776,11 +792,28 @@ internal class ProjectGitWrite(
         override fun getLength(): Long = if (document.directory) 0 else size
         override fun getLastModifiedInstant(): Instant = Instant.EPOCH
 
+        // Observe only the bytes already read by JGit's ordinary tracked-file comparison.
+        var autoLength: Long? = null
+        var rawBinary: ObjectId? = null
+        var fullyObserved = false
+
         // JGit otherwise turns blob read failures into object ID zero and reports a modification.
         override fun openInputStream(): InputStream = propagateReadError {
             object : FilterInputStream(stream(document, path)) {
-                override fun read(): Int = propagateReadError { super.read() }
-                override fun read(bytes: ByteArray, offset: Int, length: Int): Int = propagateReadError { super.read(bytes, offset, length) }
+                private var observed = 0L
+                private fun count(n: Int) {
+                    if (autoLength != null && n > 0) {
+                        observed += n
+                        if (observed == autoLength) fullyObserved = true
+                    }
+                }
+                private val witness = autoLength?.let { GitAutoPreviewWitness(it) { id -> rawBinary = id } }
+                override fun read(): Int = propagateReadError {
+                    super.read().also { if (it >= 0) { witness?.read(it); count(1) } }
+                }
+                override fun read(bytes: ByteArray, offset: Int, length: Int): Int = propagateReadError {
+                    super.read(bytes, offset, length).also { if (it > 0) { witness?.read(bytes, offset, it); count(it) } }
+                }
                 override fun skip(count: Long): Long = propagateReadError { super.skip(count) }
             }
         }
@@ -809,6 +842,23 @@ internal class ProjectGitWrite(
             entry.isAssumeValid -> MetadataDiff.EQUAL
             (entry.rawMode and FileMode.TYPE_MASK) != (entryRawMode and FileMode.TYPE_MASK) -> MetadataDiff.DIFFER_BY_METADATA
             else -> MetadataDiff.DIFFER_BY_TIMESTAMP // SAF metadata cannot be compared to the repository's stat cache.
+        }
+
+        // JGit's automatic newline detection samples only the prefix. An ordinary asset
+        // with a long text header can look equal after that conversion although Git keeps
+        // the whole raw blob. Use a completed observation only; partial reads prove nothing.
+        override fun isModified(entry: DirCacheEntry?, forceContentCheck: Boolean, reader: ObjectReader?): Boolean {
+            val file = current() as? ProviderFile
+            if (file != null && entry != null && !entry.isAssumeValid && !entry.isSkipWorkTree &&
+                entryFileMode != FileMode.TREE) {
+                // External filters cannot be run in this provider. Report the limitation
+                // for this path only; its verified index copy remains independently usable.
+                if (requiresExternalFilter()) return true
+                if (eolStreamType == CoreConfig.EolStreamType.AUTO_LF) file.autoLength = entryLength
+            }
+            val modified = super.isModified(entry, forceContentCheck, reader)
+            file?.rawBinary?.let { return it != entry?.objectId }
+            return modified || (file != null && (file.autoLength ?: 0L) > 0L && !file.fullyObserved)
         }
 
         fun requiresExternalFilter(): Boolean = super.getCleanFilterCommand() != null

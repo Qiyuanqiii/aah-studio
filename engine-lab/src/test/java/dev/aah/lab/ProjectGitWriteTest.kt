@@ -86,6 +86,76 @@ class ProjectGitWriteTest {
         }
     }
 
+    @Test fun autoBinaryHeaderOnlyLineEndingChangeIsSelectableAndASecondPlanIsClean() {
+        for (header in listOf(400, 10_000, 125_000)) {
+            val project = temporary.newFolder()
+            Git.init().setDirectory(project).call().use { git ->
+                val image = project.resolve("poster.ppm")
+                fun ppm(eol: String) = ("P6" + eol + "# " + "x".repeat(header) + eol + "2 1\n255\n").encodeToByteArray() +
+                    byteArrayOf(0, 50, 90, 100, 10, 40)
+                project.resolve(".gitattributes").writeText("*.ppm text=auto\n")
+                val other = project.resolve("notes.txt").apply { writeText("initial\n") }
+                image.writeBytes(ppm("\n"))
+                git.add().addFilepattern(".").call()
+                git.commit().setMessage("initial").setAuthor("Test", "t@example.com").setCommitter("Test", "t@example.com").call()
+                other.writeText("separately staged\n")
+                git.add().addFilepattern("notes.txt").call()
+                image.writeBytes(ppm("\r\n"))
+                val op = writer(project)
+                val plan = op.plan(project.entry(), request)
+                val selected = plan.files.single { it.path == "poster.ppm" }
+                assertEquals(GitCommitChange.MODIFY, selected.working)
+                op.commit(project.entry(), request, plan.select(plan.choice(mapOf(image.name to GitCommitSource.WORKTREE))))
+                val index = git.repository.readDirCache()
+                val head = git.repository.parseCommit(git.repository.resolve(Constants.HEAD))
+                TreeWalk.forPath(git.repository, image.name, head.tree).use { tree ->
+                    assertEquals(tree.getObjectId(0), index.getEntry(image.name).objectId)
+                    assertArrayEquals(ppm("\r\n"), git.repository.open(tree.getObjectId(0)).bytes)
+                }
+                assertArrayEquals(ppm("\r\n"), image.readBytes())
+                assertEquals("initial\n", committedContent(project, other.name))
+                assertEquals("separately staged\n", git.repository.open(index.getEntry(other.name).objectId).bytes.decodeToString())
+                assertEquals(listOf("notes.txt"), op.plan(project.entry(), request).files.map { it.path })
+            }
+        }
+    }
+
+    @Test fun anUnavailableWorkingCopyDoesNotPreventCommittingOtherStagedContent() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            val selected = project.resolve("notes.txt").apply { writeText("old\n") }
+            val filtered = project.resolve("design.card").apply { writeText("original\n") }
+            git.add().addFilepattern(".").call()
+            git.commit().setMessage("base").setAuthor("Test", "t@example.com").setCommitter("Test", "t@example.com").call()
+            filtered.writeText("staged version\n")
+            selected.writeText("new\n")
+            git.add().addFilepattern(".").call()
+            filtered.writeText("working version\n")
+            project.resolve(".gitattributes").writeText("*.card filter=diagram\n")
+            git.repository.config.apply { setString("filter", "diagram", "clean", "cat"); save() }
+            val big = project.resolve("large.ppm").apply { java.io.RandomAccessFile(this, "rw").use { it.setLength(16L * 1024 * 1024 + 1) } }
+            val op = writer(project)
+            val plan = op.plan(project.entry(), request)
+            val tooBig = plan.files.single { it.path == big.name }
+            assertTrue(tooBig.excluded)
+            assertTrue(tooBig.worktreeUnavailable.orEmpty().contains("16 MiB"))
+            val external = plan.files.single { it.path == filtered.name }
+            assertEquals(GitCommitChange.MODIFY, external.staged)
+            assertEquals(null, external.working)
+            assertFalse(external.excluded)
+            assertTrue(external.worktreeUnavailable.orEmpty().contains("过滤器"))
+            assertThrows(ToolApprovalDenied::class.java) {
+                plan.select(plan.choice(mapOf(filtered.name to GitCommitSource.WORKTREE)))
+            }
+            op.commit(project.entry(), request, plan.select(plan.choice(mapOf(selected.name to GitCommitSource.STAGED))))
+            assertEquals("new\n", committedContent(project, selected.name))
+            assertEquals("original\n", committedContent(project, filtered.name))
+            assertEquals("working version\n", filtered.readText())
+            val id = git.repository.readDirCache().getEntry(filtered.name).objectId
+            assertEquals("staged version\n", git.repository.open(id).bytes.decodeToString())
+        }
+    }
+
     @Test fun changingIgnoredWorktreeAttributesInvalidatesTheReviewedConversion() {
         val project = temporary.newFolder()
         Git.init().setDirectory(project).call().use { git ->
