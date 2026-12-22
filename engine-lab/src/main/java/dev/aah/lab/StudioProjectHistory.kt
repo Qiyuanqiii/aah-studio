@@ -8,6 +8,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -15,8 +17,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -26,6 +33,21 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
+internal fun rememberConversationGroups(sessions: List<StudioTaskSummary>): Map<String, List<StudioTaskSummary>> {
+    val clock by produceState(java.time.ZonedDateTime.now()) {
+        while (true) {
+            val now = java.time.ZonedDateTime.now()
+            value = now
+            val midnight = now.toLocalDate().plusDays(1).atStartOfDay(now.zone)
+            delay(java.time.Duration.between(now, midnight).toMillis().coerceIn(1000L, 60_000L))
+        }
+    }
+    return remember(sessions, clock.toLocalDate(), clock.zone) {
+        conversationGroups(sessions, clock.toLocalDate(), clock.zone)
+    }
+}
+
+@Composable
 internal fun StudioProjectHistoryDialog(
     taskScope: StudioTaskScope,
     store: StudioTaskStore,
@@ -33,70 +55,185 @@ internal fun StudioProjectHistoryDialog(
     onSelect: (StudioTaskRecord) -> Unit,
     onNew: () -> Unit,
     onClose: () -> Unit,
-) {
-    var sessions by remember(taskScope) { mutableStateOf<List<StudioTaskSummary>?>(null) }
-    var error by remember(taskScope) { mutableStateOf("") }
+    onChanged: () -> Unit,
+) = key(taskScope) {
+    var sessions by remember { mutableStateOf<List<StudioTaskSummary>?>(null) }
+    var error by remember { mutableStateOf("") }
     var refresh by remember { mutableIntStateOf(0) }
-    var opening by remember(taskScope) { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var editing by rememberSaveable { mutableStateOf<String?>(null) }
     val list = rememberLazyListState()
-    LaunchedEffect(error) { if (error.isNotBlank()) list.requestScrollToItem(0) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(taskScope, refresh) {
+    val colors = MaterialTheme.colorScheme
+    LaunchedEffect(refresh) {
         error = ""
         try {
             sessions = withContext(Dispatchers.IO) { store.recent(taskScope) }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = failure.message ?: "无法读取对话" }
     }
-    val personal = taskScope.mode == TaskMode.CODE
-    val colors = MaterialTheme.colorScheme
-    ToolDialogFrame(if (personal) "本机对话" else "工程对话", StudioSymbol.History, onClose,
-        busy = opening || (sessions == null && error.isEmpty())) {
-        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(vertical = 8.dp)) {
-            item {
-                ToolRow("新对话", StudioSymbol.Plus, onNew, enabled = !opening)
-                if (error.isNotBlank()) HistoryError(error) { refresh++ }
-                if (sessions?.isEmpty() == true)
-                    Text("暂无对话", Modifier.padding(14.dp), color = colors.onSurfaceVariant)
+
+    fun update(id: String, pin: Boolean? = null, title: String? = null) {
+        if (busy) return
+        busy = true
+        editing = null
+        error = ""
+        scope.launch {
+            try {
+                sessions = withContext(Dispatchers.IO) { store.updateConversation(taskScope, id, pin, title) }
+                if (title != null) query = ""
+                list.requestScrollToItem(0)
+                onChanged()
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { error = failure.message ?: "无法保存对话设置" }
+            finally { busy = false }
+        }
+    }
+
+    fun open(id: String) {
+        if (busy) return
+        busy = true
+        error = ""
+        scope.launch {
+            try {
+                val record = withContext(Dispatchers.IO) { store.select(taskScope, id) }
+                if (record == null) error = "该对话已不可用" else onSelect(record)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { error = failure.message ?: "无法打开对话" }
+            finally { busy = false }
+        }
+    }
+
+    val term = query.trim()
+    val results by key(sessions, term, refresh) {
+        produceState<List<StudioTaskSummary>?>(if (term.isEmpty()) sessions else null) {
+            val source = sessions ?: return@produceState
+            if (term.isEmpty()) return@produceState
+            delay(200)
+            try {
+                value = withContext(Dispatchers.IO) { store.searchConversations(taskScope, source, term) }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { error = "无法搜索对话，请重试" }
+        }
+    }
+    val groups = rememberConversationGroups(results.orEmpty())
+    LaunchedEffect(error, term) { list.requestScrollToItem(0) }
+    ToolDialogFrame(if (taskScope.mode == TaskMode.CODE) "本机对话" else "工程对话", StudioSymbol.History, onClose,
+        busy = busy || (results == null && error.isEmpty()), dismissEnabled = !busy,
+        onRequestDismiss = { if (!busy) onClose() }) {
+        val focus = LocalFocusManager.current
+        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(query, { query = it }, Modifier.weight(1f), singleLine = true,
+                label = { Text("搜索标题或对话内容", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+                trailingIcon = if (query.isEmpty()) null else ({
+                    StudioIconButton(StudioSymbol.Close, "清空搜索", onClick = { query = "" })
+                }))
+            StudioToolAction(StudioSymbol.Plus, "新对话", enabled = !busy, action = onNew)
+        }
+        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 10.dp)) {
+            if (error.isNotBlank()) item { HistoryError(error) { refresh++ } }
+            else if (results?.isEmpty() == true) item {
+                Text(if (term.isEmpty()) "暂无对话" else "没有找到匹配的对话",
+                    Modifier.padding(14.dp), color = colors.onSurfaceVariant)
             }
-            items(sessions.orEmpty(), key = { it.sessionId }) { session ->
-                val chosen = selected == session.sessionId
-                val state = when (session.status) {
-                    StudioTaskStatus.RUNNING -> "未结束"
-                    StudioTaskStatus.INTERRUPTED -> "已中断"
-                    StudioTaskStatus.COMPLETED -> "已完成"
-                    StudioTaskStatus.FAILED -> "失败"
-                    StudioTaskStatus.CANCELLED -> "已取消"
-                }
-                val visual = LocalStudioVisuals.current
-                val shape = studioSelectionShape()
-                Surface(modifier = Modifier.studioSelectionEdge(chosen, shape), shape = shape,
-                    color = if (chosen) visual.selection else colors.surface,
-                    contentColor = if (chosen) visual.onSelection else colors.onSurface) {
-                    Row(Modifier.fillMaxWidth().selectable(selected = chosen, enabled = !opening, role = Role.Button, onClick = {
-                        opening = true
-                        error = ""
-                        scope.launch {
-                            try {
-                                val record = withContext(Dispatchers.IO) { store.select(taskScope, session.sessionId) }
-                                if (record == null) error = "该对话已不可用" else onSelect(record)
-                            } catch (cancelled: CancellationException) { throw cancelled }
-                            catch (failure: Exception) { error = failure.message ?: "无法打开对话" }
-                            finally { opening = false }
-                        }
-                    }).padding(12.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(session.task, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                            Text("$state   ${studioTime(session.updatedAtMillis)}", style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant)
-                        }
-                        if (chosen) StudioMark(StudioSymbol.Check, tint = colors.primary)
+            groups.forEach { (group, rows) ->
+                item {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(group, style = MaterialTheme.typography.labelLarge, color = colors.primary)
+                        Text(rows.size.toString(), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                        HorizontalDivider(Modifier.weight(1f), color = colors.outlineVariant)
                     }
+                }
+                items(rows, key = { it.sessionId }) { session ->
+                    HistoryRow(session, term, selected == session.sessionId, enabled = !busy, onOpen = { open(session.sessionId) },
+                        onPin = { update(session.sessionId, pin = !session.pinned) },
+                        onRename = { editing = session.sessionId })
                 }
             }
         }
+        sessions?.find { it.sessionId == editing }?.let { session ->
+            RenameConversation(session, onDismiss = { editing = null }) { update(session.sessionId, title = it) }
+        }
     }
+}
+
+@Composable
+private fun HistoryRow(
+    session: StudioTaskSummary, term: String, chosen: Boolean, enabled: Boolean,
+    onOpen: () -> Unit, onPin: () -> Unit, onRename: () -> Unit,
+) {
+    val state = when (session.status) {
+        StudioTaskStatus.RUNNING -> "未结束"
+        StudioTaskStatus.INTERRUPTED -> "已中断"
+        StudioTaskStatus.COMPLETED -> "已完成"
+        StudioTaskStatus.FAILED -> "失败"
+        StudioTaskStatus.CANCELLED -> "已取消"
+    }
+    val colors = MaterialTheme.colorScheme
+    val visual = LocalStudioVisuals.current
+    val shape = studioSelectionShape()
+    val muted = if (chosen) visual.onSelection else colors.onSurfaceVariant
+    fun highlight(text: String) = buildAnnotatedString {
+        append(text)
+        if (term.isEmpty()) return@buildAnnotatedString
+        val style = SpanStyle(background = muted.copy(alpha = .18f), fontWeight = FontWeight.Bold)
+        var start = text.indexOf(term, ignoreCase = true)
+        while (start >= 0) {
+            addStyle(style, start, start + term.length)
+            start = text.indexOf(term, start + term.length, ignoreCase = true)
+        }
+    }
+    Surface(Modifier.studioSelectionEdge(chosen, shape), shape = shape,
+        color = if (chosen) visual.selection else colors.surface,
+        contentColor = if (chosen) visual.onSelection else colors.onSurface) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).selectable(selected = chosen, enabled = enabled,
+                role = Role.Button, onClick = onOpen).padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(highlight(session.task), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                    session.match?.let { Text(highlight(it), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodyMedium, color = muted) }
+                    Text("$state  ·  ${studioTime(session.updatedAtMillis)}", style = MaterialTheme.typography.bodySmall,
+                        color = muted)
+                }
+                if (chosen) StudioMark(StudioSymbol.Check, Modifier.size(18.dp))
+            }
+            StudioIconButton(if (session.pinned) StudioSymbol.Pinned else StudioSymbol.Pin,
+                (if (session.pinned) "取消置顶" else "置顶") + " · " + session.task,
+                tint = if (session.pinned && !chosen) colors.primary else muted, enabled = enabled, onClick = onPin)
+            StudioIconButton(StudioSymbol.Edit, "重命名 · " + session.task, tint = muted, enabled = enabled, onClick = onRename)
+        }
+    }
+}
+
+@Composable
+private fun RenameConversation(session: StudioTaskSummary, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var title by rememberSaveable(session.sessionId) { mutableStateOf(session.task) }
+    val name = title.trim()
+    val count = name.codePointCount(0, name.length)
+    val valid = count in 1..120 && name.none { it.isISOControl() }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("重命名对话") },
+        text = {
+            Column {
+                OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("对话标题") }, isError = !valid,
+                    supportingText = { Text("只修改显示名称  ·  $count / 120") },
+                    trailingIcon = { StudioIconButton(StudioSymbol.Close, "清空标题", onClick = { title = "" }) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { if (valid) onSave(name) }))
+                if (session.originalTitle != title) TextButton(onClick = { title = session.originalTitle }) {
+                    Text("恢复原标题")
+                }
+            }
+        },
+        confirmButton = { TextButton(enabled = valid && name != session.task, onClick = { onSave(name) }) { Text("保存") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } })
 }
 
 @Composable

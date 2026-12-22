@@ -696,8 +696,9 @@ open class CodingActivity : ComponentActivity() {
                         add(StudioProjectAction(StudioSymbol.Terminal, "运行工程脚本", !reserved) { editScript = true })
                     }
                 }
+                var historyRevision by remember { mutableIntStateOf(0) }
                 val recent = key(modeScope) {
-                    produceState(emptyList<StudioTaskSummary>(), wide, modeScope, savedTask?.changeId, running) {
+                    produceState(emptyList<StudioTaskSummary>(), wide, modeScope, savedTask?.changeId, running, historyRevision) {
                         if (wide && modeScope != null && !running) {
                             try {
                                 value = withContext(Dispatchers.IO) { taskStore.recent(modeScope) }
@@ -936,7 +937,7 @@ open class CodingActivity : ComponentActivity() {
                         onSelect = ::restoreSession, onNew = {
                             showConversationHistory = false
                             newConversation(mode)
-                        }, onClose = { showConversationHistory = false })
+                        }, onClose = { showConversationHistory = false }, onChanged = { historyRevision++ })
                 }
                 if (showGradleJobs && projectScope != null) {
                     val refs = displayedRecord?.takeIf { it.scope == projectScope }
