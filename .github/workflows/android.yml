@@ -1,111 +1,57 @@
-name: Android CI
-
+name: AAH Android device gate 35 and 36 retry 1
 on:
   push:
-  workflow_dispatch:
-
+    branches:
+      - 'dot-verify/aah-35-36-device-retry1'
 permissions:
   contents: read
-
+concurrency:
+  group: dot-aah-device-35-36-retry1
+  cancel-in-progress: false
 jobs:
-  android:
-    name: Tests and ARM64 debug APK
+  verify:
+    if: ${{ github.event.created == true && github.event.deleted == false }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 55
     defaults:
       run:
         shell: bash
     env:
+      ANDROID_ABI: x86_64
+      ANDROID_IMAGE: system-images;android-30;google_apis;x86_64
+      ANDROID_SERIAL: emulator-5554
       BUILD_TOOLS: 36.0.0
       NDK_VERSION: 27.3.13750724
+      MAIN_SHA: 78c14ad038648b0211b1d5ffe551c77dd1e0a652
+      HEAD_35: 659f38d8faa4e3dded32875368d998c8d4ab6e99
+      HEAD_36: c50d279b5a2554a96e090e0a9e934c8f25d2d3b6
+      TREE_35: b642d5c67b90c15ef1c5faddefe005d4bdd32482
+      TREE_36: 24b9fd380fd678514abe895325d62049864fc14a
+      TZ: UTC
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Freeze and prepare the two source trees
+        run: bash .github/dot-aah-gate/verify.sh freeze
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
-          python-version: "3.12"
-
-      - name: Run Python tests
-        run: python -m unittest discover -s tools -p 'test_*.py' -v
-
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+          python-version: '3.12'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
         with:
           distribution: temurin
-          java-version: "17"
-
-      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
-
-      - name: Prepare Android SDK and NDK
-        run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "platforms;android-36" "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
-          echo "$ANDROID_HOME/build-tools/$BUILD_TOOLS" >> "$GITHUB_PATH"
-
-      - name: Cache pinned Android toolchain downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
         with:
-          path: |
-            ~/.cache/aah-engine
-            ~/.cache/aah-kotlin-runtime
-            ~/.cache/aah-aapt2
-          key: termux-arm64-v8a-${{ hashFiles('engine-lab/tools/prepare_codex.py', 'tools/kotlin-runtime/prepare_jre.py', 'tools/apk-pack/prepare_aapt2.py', 'tools/apk-pack/termux-packages.json') }}
-
-      - name: Prepare Codex and OpenSSL
-        run: python engine-lab/tools/prepare_codex.py --abi arm64-v8a
-
-      - name: Run JVM tests
-        id: jvm
-        run: |
-          ./gradlew --max-workers=3 --stacktrace -PlabAbi=arm64-v8a testDebugUnitTest
-          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
-          from pathlib import Path
-          import xml.etree.ElementTree as ET
-
-          for module in ("engine-lab", "lab-compiler", "apk-pack", "gradle-worker"):
-              reports = Path(module, "build/test-results/testDebugUnitTest")
-              suites = [ET.parse(path).getroot() for path in reports.glob("TEST-*.xml")]
-              tests = sum(int(s.attrib["tests"]) for s in suites)
-              skipped = sum(int(s.attrib["skipped"]) for s in suites)
-              if tests == skipped:
-                  raise SystemExit(f"No JVM tests ran for {module}")
-              print(f"- {module} · {tests - skipped} JVM tests ran, {skipped} skipped")
-          PY
-
-      - name: Upload JVM test reports
-        if: ${{ !cancelled() && steps.jvm.outcome != 'skipped' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          cache-read-only: true
+      - name: Set up hardware-accelerated Android SDK
+        run: bash .github/dot-aah-gate/verify.sh sdk
+      - name: Run the two real Android gates
+        run: bash .github/dot-aah-gate/verify.sh run
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ always() }}
         with:
-          name: jvm-test-reports
-          path: |
-            */build/reports/tests/testDebugUnitTest/
-            */build/test-results/testDebugUnitTest/TEST-*.xml
+          name: aah-device-gate-35-36-evidence
+          path: ${{ runner.temp }}/aah-gate-evidence/
           if-no-files-found: error
-          retention-days: 7
-
-      - name: Build ARM64 app and instrumentation test APKs
-        run: ./gradlew --max-workers=3 --stacktrace -PlabAbi=arm64-v8a :app:assembleDebug :app:assembleDebugAndroidTest
-
-      - name: Verify ARM64, signature and 16 KiB alignment
-        run: |
-          apk=app/build/outputs/apk/debug/app-debug.apk
-          aapt dump badging "$apk" | grep -Fx "native-code: 'arm64-v8a'"
-          apksigner verify --verbose --print-certs "$apk"
-          zipalign -c -P 16 4 "$apk"
-          python tools/verify_android_elf.py "$apk"
-          mkdir -p output/apk
-          cp "$apk" output/apk/AAH-Studio-arm64-v8a-debug.apk
-          cd output/apk
-          sha256sum AAH-Studio-arm64-v8a-debug.apk | tee AAH-Studio-arm64-v8a-debug.apk.sha256
-          cat AAH-Studio-arm64-v8a-debug.apk.sha256 >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload verified ARM64 APK and SHA-256
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: AAH-Studio-arm64-v8a-debug
-          path: output/apk/
-          if-no-files-found: error
-          compression-level: 0
           retention-days: 7
