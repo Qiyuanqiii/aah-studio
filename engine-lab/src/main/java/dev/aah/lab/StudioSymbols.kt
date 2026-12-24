@@ -53,6 +53,8 @@ internal enum class StudioSymbol(val drawable: Int) {
     File(R.drawable.studio_symbol_file_text),
     Key(R.drawable.studio_symbol_key),
     Palette(R.drawable.studio_symbol_palette),
+    Pin(R.drawable.studio_symbol_pin),
+    Pinned(R.drawable.studio_symbol_pinned),
     Warning(R.drawable.studio_symbol_warning),
     Unlink(R.drawable.studio_symbol_link_break),
     Bookmark(R.drawable.studio_symbol_bookmark),

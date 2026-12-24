@@ -196,7 +196,7 @@ private fun DeskSidebar(
                 DeskSidebarAction(StudioSymbol.Layers, "作品", onLibrary, active = panel == StudioPage.LIBRARY)
             }
             DeskSidebarAction(StudioSymbol.Settings, "设置", onSettings)
-            if (taskTitle.isNotBlank() || sessions.isNotEmpty()) {
+            if (onHistory != null || taskTitle.isNotBlank() || sessions.isNotEmpty()) {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = colors.outlineVariant)
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -210,11 +210,15 @@ private fun DeskSidebar(
                     if (taskTitle.isNotBlank() && sessions.none { it.sessionId == selectedId }) {
                         DeskSessionItem(taskTitle, activeTask, onClick = onTask)
                     }
-                    sessions.forEach { session ->
-                        key(session.sessionId) {
-                            val current = selectedId == session.sessionId
-                            DeskSessionItem(session.task, activeTask && current, enabled = canChangeProject,
-                                onClick = { if (current) onTask() else onSelect(session.sessionId) })
+                    rememberConversationGroups(sessions).forEach { (group, rows) ->
+                        Text(group, Modifier.padding(start = 10.dp, top = 10.dp, bottom = 4.dp),
+                            style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                        rows.forEach { session ->
+                            key(session.sessionId) {
+                                val current = selectedId == session.sessionId
+                                DeskSessionItem(session.task, activeTask && current, enabled = canChangeProject,
+                                    pinned = session.pinned, onClick = { if (current) onTask() else onSelect(session.sessionId) })
+                            }
                         }
                     }
                 }
@@ -297,7 +301,8 @@ private fun DeskNewTask(enabled: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun DeskSessionItem(taskTitle: String, active: Boolean, onClick: () -> Unit, enabled: Boolean = true) {
+private fun DeskSessionItem(taskTitle: String, active: Boolean, onClick: () -> Unit, enabled: Boolean = true,
+    pinned: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     val visual = LocalStudioVisuals.current
     val shape = studioSelectionShape()
@@ -320,7 +325,7 @@ private fun DeskSessionItem(taskTitle: String, active: Boolean, onClick: () -> U
         horizontalArrangement = Arrangement.spacedBy(9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        StudioMark(StudioSymbol.Chat, Modifier.size(17.dp), tint)
+        StudioMark(if (pinned) StudioSymbol.Pinned else StudioSymbol.Chat, Modifier.size(17.dp), tint)
         Text(taskTitle, color = tint, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
             overflow = TextOverflow.Ellipsis, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
     }
