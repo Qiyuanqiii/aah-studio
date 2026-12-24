@@ -77,9 +77,10 @@ internal fun StudioDeskFrame(
 ) {
     val colors = MaterialTheme.colorScheme
     val name = projectName?.takeIf { it.isNotBlank() }
-    // The mist backdrop already spans the entire window in StudioDestinations.
-    val mist = LocalStudioVisuals.current.mode == StudioThemeMode.MIST
-    Surface(Modifier.fillMaxSize(), color = if (mist) Color.Transparent else colors.surface,
+    // Both backdrops are already drawn behind the entire workspace.
+    val showBackdrop = LocalStudioVisuals.current.mode == StudioThemeMode.MIST ||
+        LocalStudioSystemWallpaperVisible.current
+    Surface(Modifier.fillMaxSize(), color = if (showBackdrop) Color.Transparent else colors.surface,
         contentColor = colors.onSurface) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val compact = maxHeight < 420.dp

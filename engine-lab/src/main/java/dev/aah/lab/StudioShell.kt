@@ -104,12 +104,14 @@ internal fun StudioDestinations(
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     // Only this real window uses the system-composited layer, never the settings thumbnail.
-    val backdrop = if (useWallpaper) Modifier else Modifier.studioWindowBackground()
+    val backdrop = if (useWallpaper) Modifier.wallpaperSystemBars() else Modifier.studioWindowBackground()
     Surface(modifier = backdrop, color = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground) {
         Column(Modifier.fillMaxSize().safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                CompositionLocalProvider(LocalStudioPhoto provides photo) { content() }
+                CompositionLocalProvider(
+                    LocalStudioPhoto provides photo, LocalStudioSystemWallpaperVisible provides useWallpaper,
+                ) { content() }
             }
             if (showNavigation && !keyboardVisible) {
                 PhoneNavigation(page) { next ->
@@ -121,6 +123,26 @@ internal fun StudioDestinations(
                 }
             }
         }
+    }
+}
+
+// The workspace draws edge-to-edge. Keep system icons legible outside safeDrawingPadding too.
+@Composable
+private fun Modifier.wallpaperSystemBars(): Modifier {
+    val visual = LocalStudioVisuals.current
+    val alpha = systemWallpaperBacking(visual.mode, LocalStudioSystemWallpaper.current.brightness)
+    if (alpha == 0f) return this
+    val color = visual.colors.background.copy(alpha = alpha)
+    val bars = WindowInsets.systemBars
+    return drawBehind {
+        val top = bars.getTop(this).toFloat()
+        val bottom = bars.getBottom(this).toFloat()
+        val left = bars.getLeft(this, layoutDirection).toFloat()
+        val right = bars.getRight(this, layoutDirection).toFloat()
+        drawRect(color, size = Size(size.width, top))
+        drawRect(color, Offset(0f, size.height - bottom), Size(size.width, bottom))
+        drawRect(color, size = Size(left, size.height))
+        drawRect(color, Offset(size.width - right, 0f), Size(right, size.height))
     }
 }
 
