@@ -72,6 +72,9 @@ internal data class StudioTaskSummary(
     val task: String,
     val status: StudioTaskStatus,
     val updatedAtMillis: Long,
+    val pinned: Boolean = false,
+    val originalTitle: String = task,
+    val match: String? = null,
 )
 
 internal data class StudioTaskRecord(
@@ -257,19 +260,27 @@ internal class StudioTaskStore @JvmOverloads constructor(
     fun conversationFromTask(scope: StudioTaskScope, sessionId: String): StudioTaskRecord? = synchronized(lock) {
         val state = read()
         state.records.firstOrNull { it.sessionId == sessionId }?.let { return@synchronized it.takeIf { it.scope == scope } }
-        archivedConversation(scope, sessionId, state)
+        archivedConversation(scope, sessionId, state)?.task
     }
 
-    private fun archivedConversation(scope: StudioTaskScope, sessionId: String, state: Sessions): StudioTaskRecord? {
+    // A cold alias is display metadata, not conversation text or evidence of an owner.
+    private data class ColdOwner(val task: StudioTaskRecord, val alias: String? = null)
+
+    private fun archivedConversation(scope: StudioTaskScope, sessionId: String, state: Sessions): ColdOwner? {
         val head = archiveHead(sessionId)
         if (head.exists()) {
             if (!head.isFile) return null
-            val id = head.readText()
+            val value = head.readText()
+            // The original index is just the opaque change ID; keep accepting it unchanged.
+            val meta = if (value.startsWith("{") && !archiveEntry(value).isFile)
+                Json.parseToJsonElement(value).jsonObject else null
+            if (meta != null && meta.text("version") != "1") return null
+            val id = meta?.let { it.text("changeId") ?: return null } ?: value
             val entry = archiveEntry(id)
             if (!entry.isFile) return null
             return Json.parseToJsonElement(entry.readText()).jsonObject.toRecord().takeIf {
                 it.changeId == id && it.sessionId == sessionId && it.scope == scope
-            }
+            }?.let { ColdOwner(it, meta?.text("alias")) }
         }
 
         // Pre-index archives have no persisted sequence. Only accept a single record or a
@@ -280,7 +291,7 @@ internal class StudioTaskStore @JvmOverloads constructor(
         if (records.isEmpty()) return null
         val display = displayLedger.conversationPage(scope, sessionId, null, null, 1).turns.singleOrNull()
         if (display != null && records.none { it.changeId == display.changeId }) return null
-        if (records.size == 1) return records.single()
+        if (records.size == 1) return ColdOwner(records.single())
         val ordered = records.sortedBy { it.history.size }
         val latest = ordered.last()
         return latest.takeIf {
@@ -289,30 +300,52 @@ internal class StudioTaskStore @JvmOverloads constructor(
                 turn.status == StudioTaskStatus.COMPLETED && turn.memory == StudioConversationMemory() &&
                     turn.history.size == size && turn.history == latest.history.take(size)
             }
-        }
+        }?.let { ColdOwner(it) }
     }
 
     private fun archiveHead(sessionId: String) = File(File(archive, "heads"), studioDigest(sessionId))
 
     private fun archiveEntry(changeId: String) = File(archive, "${studioDigest(changeId)}.json")
 
-    private fun checkColdConversation(record: StudioTaskRecord, state: Sessions) {
-        val expected = record.previousChangeId ?: return
+    private fun checkColdConversation(record: StudioTaskRecord, state: Sessions): String? {
+        val expected = record.previousChangeId ?: return null
         val head = archiveHead(record.sessionId)
         val parent = archiveEntry(expected)
         // A first submission can carry an in-memory transcript (for example a prepared
         // conversation). Don't enumerate unrelated archive entries to prove that it is new.
         if (!head.exists() && !parent.exists()) {
             check(!displayLedger.hasConversationEvidence(record.scope, record.sessionId)) { "会话中的任务已变更" }
-            return
+            return null
         }
         val latest = archivedConversation(record.scope, record.sessionId, state)
-        check(latest?.changeId == expected && latest.status != StudioTaskStatus.RUNNING) { "会话中的任务已变更" }
+        check(latest != null && latest.task.changeId == expected && latest.task.status != StudioTaskStatus.RUNNING) { "会话中的任务已变更" }
+        return latest.alias
     }
 
     fun recent(scope: StudioTaskScope): List<StudioTaskSummary> = synchronized(lock) {
-        read().records.asSequence().filter { it.scope == scope }.take(MAX_SESSIONS)
-            .map { StudioTaskSummary(it.sessionId, it.sessionTitle, it.status, it.updatedAtMillis) }.toList()
+        read().summaries(scope)
+    }
+
+    // Keep display preferences outside task records. Running jobs can still write older snapshots.
+    fun updateConversation(scope: StudioTaskScope, id: String, pinned: Boolean? = null,
+        title: String? = null): List<StudioTaskSummary> = synchronized(lock) {
+        val state = read()
+        val record = checkNotNull(state.scoped(scope, id)) { "该对话已不可用，请刷新后重试" }
+        val pins = when (pinned) {
+            null -> state.pins
+            true -> state.pins + id
+            false -> state.pins - id
+        }
+        val names = if (title == null) state.names else {
+            val name = title.trim()
+            require(name.isNotEmpty() && name.codePointCount(0, name.length) <= 120 && name.none { it.isISOControl() }) {
+                "请输入 1 至 120 个字符的单行标题"
+            }
+            if (name == record.sessionTitle) state.names - id else state.names + (id to redactTaskText(name))
+        }
+        val next = state.copy(pins = pins, names = names)
+        write(next, state)
+        next.summaries(scope)
     }
 
     fun select(scope: StudioTaskScope, sessionId: String): StudioTaskRecord? = synchronized(lock) {
@@ -355,7 +388,7 @@ internal class StudioTaskStore @JvmOverloads constructor(
         }
         // An inspector can remain open while a newer turn completes and is evicted too.
         // Apply the same expected-parent check as for a hot session, at actual admission.
-        if (starting && previous == null) checkColdConversation(record, state)
+        val coldAlias = if (starting && previous == null) checkColdConversation(record, state) else null
         if (starting) {
             check(record.status == StudioTaskStatus.RUNNING) { "任务已结束" }
             check(if (record.restarted) sameTurn?.canRestart(record.scope) == true else sameTurn == null) { "任务已开始或无法恢复" }
@@ -378,7 +411,9 @@ internal class StudioTaskStore @JvmOverloads constructor(
         )
         val moveToFront = sameTurn == null || starting
         val makeLatest = moveToFront && (record.status == StudioTaskStatus.RUNNING || state.latest()?.status != StudioTaskStatus.RUNNING)
-        val updated = state.withRecord(saved, moveToFront, makeLatest)
+        val updated = state.withRecord(saved, moveToFront, makeLatest).let {
+            if (coldAlias == null) it else it.copy(names = it.names + (saved.sessionId to coldAlias))
+        }
         if (sameTurn == null) {
             val kept = updated.records.mapTo(hashSetOf()) { it.changeId }
             state.records.filterNot { it.changeId in kept }.forEach(::archive)
@@ -451,7 +486,9 @@ internal class StudioTaskStore @JvmOverloads constructor(
             return Sessions(record.sessionId, listOf(record))
         }
         check(json["version"] == JsonPrimitive(TASK_STORE_VERSION)) { "不支持的任务存储版本" }
-        return Sessions(json.text("latestSessionId"), json.getValue("sessions").jsonArray.map { it.jsonObject.toRecord() })
+        return Sessions(json.text("latestSessionId"), json.getValue("sessions").jsonArray.map { it.jsonObject.toRecord() },
+            json["pinnedSessions"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet().orEmpty(),
+            json["sessionNames"]?.jsonObject?.mapValues { it.value.jsonPrimitive.content }.orEmpty())
     }
 
     private fun write(state: Sessions, before: Sessions) {
@@ -464,7 +501,13 @@ internal class StudioTaskStore @JvmOverloads constructor(
             check(dir.isDirectory || dir.mkdirs()) { "无法保存历史会话索引" }
             val next = File(dir, "${head.name}.tmp")
             FileOutputStream(next).use { out ->
-                out.write(old.changeId.toByteArray(Charsets.UTF_8))
+                // Versioned only when an alias exists. Replacing an older head with a raw ID
+                // also commits an explicit reset to the original title.
+                val alias = before.names[old.sessionId]
+                val value = if (alias == null) old.changeId else buildJsonObject {
+                    put("version", 1); put("changeId", old.changeId); put("alias", alias)
+                }.toString()
+                out.write(value.toByteArray(Charsets.UTF_8))
                 out.fd.sync()
             }
             Files.move(next.toPath(), head.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
@@ -474,6 +517,10 @@ internal class StudioTaskStore @JvmOverloads constructor(
             put("version", TASK_STORE_VERSION)
             state.latestSessionId?.let { put("latestSessionId", it) }
             put("sessions", JsonArray(state.records.map { it.toJson() }))
+            if (state.pins.isNotEmpty()) put("pinnedSessions", JsonArray(state.pins.map { JsonPrimitive(it) }))
+            if (state.names.isNotEmpty()) put("sessionNames", buildJsonObject {
+                state.names.forEach { (id, name) -> put(id, name) }
+            })
         }
         val next = File(file.parentFile, file.name + ".new")
         try {
@@ -487,7 +534,15 @@ internal class StudioTaskStore @JvmOverloads constructor(
         }
     }
 
-    private data class Sessions(val latestSessionId: String?, val records: List<StudioTaskRecord>) {
+    private data class Sessions(
+        val latestSessionId: String?, val records: List<StudioTaskRecord>,
+        val pins: Set<String> = emptySet(), val names: Map<String, String> = emptyMap(),
+    ) {
+        fun summaries(scope: StudioTaskScope) = records.filter { it.scope == scope }.map {
+            StudioTaskSummary(it.sessionId, names[it.sessionId] ?: it.sessionTitle, it.status,
+                it.updatedAtMillis, it.sessionId in pins, it.sessionTitle)
+        }.sortedByDescending { it.pinned }
+
         fun latest() = records.firstOrNull { it.sessionId == latestSessionId }
 
         fun scoped(scope: StudioTaskScope, sessionId: String?): StudioTaskRecord? {
@@ -500,9 +555,16 @@ internal class StudioTaskStore @JvmOverloads constructor(
             val latest = if (makeLatest || latestSessionId == null) record.sessionId else latestSessionId
             val updated = if (moveToFront) listOf(record) + records.filterNot { it.sessionId == record.sessionId }
                 else records.map { if (it.sessionId == record.sessionId) record else it }
-            return Sessions(latest, updated.filterIndexed { index, item ->
-                index < MAX_SESSIONS || item.status == StudioTaskStatus.RUNNING || item.sessionId == latest
-            })
+            // Evict only when a turn is added: selecting a conversation must never drop an
+            // unpinned record before save() has an opportunity to archive it.
+            if (records.any { it.changeId == record.changeId }) return copy(latestSessionId = latest, records = updated)
+            var ordinary = 0
+            val kept = updated.filter { item ->
+                item.sessionId in pins || ++ordinary <= MAX_SESSIONS ||
+                    item.status == StudioTaskStatus.RUNNING || item.sessionId == latest
+            }
+            val ids = kept.mapTo(hashSetOf()) { it.sessionId }
+            return Sessions(latest, kept, pins.intersect(ids), names.filterKeys { it in ids })
         }
     }
 
