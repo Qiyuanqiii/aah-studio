@@ -13,7 +13,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -115,9 +114,10 @@ internal fun StudioSession(
             .fillMaxSize().padding(horizontal = gutter),
             horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             Column(Modifier.weight(1f).fillMaxHeight()) {
-                Column(
-                    Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).padding(vertical = 10.dp, horizontal = 2.dp),
-                    verticalArrangement = if (blank) Arrangement.Center else Arrangement.spacedBy(16.dp),
+                StudioConversationViewport(
+                    modifier = Modifier.fillMaxWidth().weight(1f), scroll = scroll, blank = blank,
+                    running = running, reply = if (running) liveSnapshot?.text.orEmpty() else reply,
+                    onReturnToLatest = { readingArchive = false },
                 ) {
                     if (blank && !short) {
                         StudioStart(mode, project, controlsEnabled, compact, wide,
