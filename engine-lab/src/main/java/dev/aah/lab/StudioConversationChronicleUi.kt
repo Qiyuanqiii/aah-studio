@@ -70,7 +70,9 @@ internal fun StudioSavedConversationReply(source: StudioConversationSource?, com
 private data class StudioArchiveLoad<T>(val page: T? = null, val unavailable: Boolean = false)
 
 @Composable
-internal fun StudioHistoricalConversation(source: StudioConversationSource, onReadingArchive: () -> Unit) {
+internal fun StudioHistoricalConversation(
+    source: StudioConversationSource, onMessage: (StudioMessage) -> Unit, onReadingArchive: () -> Unit,
+) {
     var cursors by remember(source) { mutableStateOf(listOf<String?>(null)) }
     val cursor = cursors.last()
     // Keys inside produceState only restart its coroutine; they do not reset its remembered value.
@@ -108,7 +110,10 @@ internal fun StudioHistoricalConversation(source: StudioConversationSource, onRe
         for (turn in page?.turns.orEmpty()) key(turn.changeId) {
             Column(Modifier.fillMaxWidth().testTag("studio-history-turn-" + turn.changeId),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                StudioArchivedMessageText(redactTaskText(turn.task)) { StudioPrompt(it) }
+                val question = remember(turn.task) { redactTaskText(turn.task) }
+                StudioArchivedMessageText(question) { pageText ->
+                    StudioPrompt(pageText) { onMessage(StudioMessage(question, fromUser = true)) }
+                }
                 if (turn.hasWork) {
                     var open by remember { mutableStateOf(false) }
                     val readWork = remember(source) { source.workReader(turn.changeId) }
@@ -125,7 +130,10 @@ internal fun StudioHistoricalConversation(source: StudioConversationSource, onRe
                         Column(Modifier.weight(1f).studioPhotoBacking(12.dp, 10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("AAH", style = MaterialTheme.typography.titleSmall)
-                            StudioArchivedMessageText(redactTaskText(reply)) { visible -> StudioReply(visible) }
+                            val answer = remember(reply) { redactTaskText(reply) }
+                            StudioArchivedMessageText(answer) { visible ->
+                                StudioReply(visible) { onMessage(StudioMessage(answer, fromUser = false)) }
+                            }
                         }
                     }
                 }

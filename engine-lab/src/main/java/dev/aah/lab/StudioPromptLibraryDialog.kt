@@ -28,7 +28,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun StudioPromptLibraryDialog(draft: String, onDismiss: () -> Unit, onInsert: (String) -> Unit) {
+internal fun StudioPromptLibraryDialog(
+    draft: String, onDismiss: () -> Unit, sourceMessage: StudioMessage? = null, onInsert: (String) -> Unit,
+) {
     val context = LocalContext.current
     val store = remember(context) { StudioPromptStore(context.noBackupFilesDir) }
     val scope = rememberCoroutineScope()
@@ -65,6 +67,11 @@ internal fun StudioPromptLibraryDialog(draft: String, onDismiss: () -> Unit, onI
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { store.save(previous, next) }
+                if (sourceMessage != null) {
+                    android.widget.Toast.makeText(context, "已保存到提示词收藏夹", android.widget.Toast.LENGTH_SHORT).show()
+                    onDismiss()
+                    return@launch
+                }
                 prompts = next
                 editing = null
                 if (reveal) {
@@ -82,6 +89,7 @@ internal fun StudioPromptLibraryDialog(draft: String, onDismiss: () -> Unit, onI
     val selected = current.find { it.id == editing }
     ToolDialogFrame(
         when {
+            sourceMessage != null -> if (sourceMessage.fromUser) "收藏为提示词" else "收藏回复到提示词收藏夹"
             editing == null -> "提示词收藏夹"
             selected != null -> "编辑提示词"
             fromDraft -> "收藏当前草稿"
@@ -94,8 +102,9 @@ internal fun StudioPromptLibraryDialog(draft: String, onDismiss: () -> Unit, onI
         if (error.isNotBlank()) Text(error, Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.error)
         if (prompts == null) return@ToolDialogFrame
         val categories = current.map { it.category }.filter { it.isNotEmpty() }.distinct()
-        if (editing != null) {
-            PromptEditor(selected, if (fromDraft) draft else "", categories, !busy,
+        if (editing != null || sourceMessage != null) {
+            PromptEditor(selected, sourceMessage?.text ?: if (fromDraft) draft else "", categories, !busy,
+                sourceMessage = sourceMessage,
                 onSave = { updated -> save(listOf(updated) + current.filterNot { it.id == updated.id }, reveal = true) },
                 onDelete = { save(current - it) })
             return@ToolDialogFrame
@@ -208,10 +217,13 @@ private fun PromptCard(
 @Composable
 private fun PromptEditor(
     item: StudioSavedPrompt?, initialBody: String, categories: List<String>, enabled: Boolean,
+    sourceMessage: StudioMessage?,
     onSave: (StudioSavedPrompt) -> Unit, onDelete: (StudioSavedPrompt) -> Unit,
 ) {
-    var title by rememberSaveable { mutableStateOf(item?.title.orEmpty()) }
-    var category by rememberSaveable { mutableStateOf(item?.category.orEmpty()) }
+    var title by rememberSaveable { mutableStateOf(item?.title ?: sourceMessage?.suggestedTitle().orEmpty()) }
+    var category by rememberSaveable {
+        mutableStateOf(item?.category ?: if (sourceMessage?.fromUser == false) "AAH 回复" else "")
+    }
     var body by rememberSaveable { mutableStateOf(item?.body ?: initialBody) }
     var confirm by rememberSaveable { mutableStateOf(false) }
     val tooLong = body.length > EngineSession.MAX_TASK_TEXT

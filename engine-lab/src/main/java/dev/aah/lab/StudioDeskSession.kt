@@ -75,6 +75,9 @@ internal fun StudioSession(
     wide: Boolean,
     onReview: () -> Unit,
     inputFocus: FocusRequester,
+    quote: StudioMessage?,
+    changeQuote: (StudioMessage?) -> Unit,
+    focusDraft: () -> Unit,
     live: StudioLiveSnapshot? = null,
     conversationStore: StudioTaskStore? = null,
     progress: @Composable () -> Unit,
@@ -84,6 +87,34 @@ internal fun StudioSession(
     val files = rememberStudioFiles(projectUri?.takeUnless { blank }, record, journal, running, revision)
     val scroll = key(mode, record?.changeId, title) { rememberScrollState() }
     val liveSnapshot = if (LocalStudioActive.current) live else null
+    val active = LocalStudioActive.current
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    var selectedMessage by remember(mode, projectUri, record?.scope, record?.changeId, active) {
+        mutableStateOf<StudioMessage?>(null)
+    }
+    val showMessage: (StudioMessage) -> Unit = { message ->
+        if (active) {
+            focus.clearFocus()
+            keyboard?.hide()
+            selectedMessage = message
+        }
+    }
+    selectedMessage?.let { message ->
+        StudioMessageActions(message, hasDraft = task.isNotEmpty() || quote != null, enabled = controlsEnabled,
+            dismiss = { selectedMessage = null },
+            onQuote = {
+                selectedMessage = null
+                changeQuote(it)
+                focusDraft()
+            },
+            onEdit = {
+                selectedMessage = null
+                changeQuote(null)
+                changeTask(it)
+                focusDraft()
+            })
+    }
     var workExpanded by remember(record?.changeId) { mutableStateOf(false) }
     val historySource = remember(record?.scope, record?.sessionId, record?.changeId, conversationStore) {
         if (record != null && conversationStore != null && (record.run == null || record.run.kind == RunKind.MODEL))
@@ -123,13 +154,17 @@ internal fun StudioSession(
                         StudioStart(mode, project, controlsEnabled, compact, wide,
                             onCreate, onOpen, onFiles = { onSource(null) }, onBuild, onWorkspace)
                     }
-                    if (!blank && historySource != null) StudioHistoricalConversation(historySource) { readingArchive = true }
-                    if (title.isNotBlank()) key(title, record?.changeId) { StudioPrompt(title) }
+                    if (!blank && historySource != null) StudioHistoricalConversation(historySource, showMessage) { readingArchive = true }
+                    if (title.isNotBlank()) key(title, record?.changeId) {
+                        StudioPrompt(title) {
+                            showMessage(StudioMessage(record?.task?.let { redactTaskText(it) } ?: title, fromUser = true))
+                        }
+                    }
                     StudioTestsOnlyStatus(record?.run)
                     StudioTaskProjectSummary(record)
                     key(record?.changeId, record?.run?.attempt, title) {
                         StudioTaskResult(title, output, reply, running, record, liveSnapshot, workExpanded,
-                            { workExpanded = it }, workReader, savedReply = savedReply)
+                            { workExpanded = it }, workReader, savedReply = savedReply, onMessage = showMessage)
                     }
                     progress()
                     if (!blank && projectUri != null && !running) {
@@ -153,6 +188,7 @@ internal fun StudioSession(
                 if (!short) StudioUsageStrip(record)
                 StudioComposer(task, changeTask, mode, controlsEnabled, running, resources, tools, attachments,
                     onRun, onCancel, onChangeRequirements, model, engine, onSettings, short, blank, inputFocus,
+                    quote, { changeQuote(null) },
                     Modifier.padding(top = if (short) 0.dp else 6.dp,
                         bottom = if (short) 2.dp else if (wide) 16.dp else 6.dp))
             }
@@ -171,6 +207,7 @@ private fun StudioTaskResult(
     live: StudioLiveSnapshot?, workExpanded: Boolean, setWorkExpanded: (Boolean) -> Unit,
     readWorkPage: StudioWorkPageReader? = null,
     savedReply: String? = null,
+    onMessage: (StudioMessage) -> Unit,
 ) {
     val trace = remember(output, title, reply) {
         val withoutPrompt = if (title.isBlank()) output else output.removePrefix("$title\n")
@@ -212,9 +249,12 @@ private fun StudioTaskResult(
                 Text("AAH", style = MaterialTheme.typography.titleSmall)
                 if (isLiveReply) {
                     key(record?.changeId, record?.run?.attempt, live?.requestId) { StudioLiveReply(visibleReply) }
-                } else if (savedReply != null) {
-                    StudioArchivedMessageText(visibleReply) { visible -> StudioReply(visible) }
-                } else StudioReply(visibleReply)
+                } else {
+                    val actions = { onMessage(StudioMessage(visibleReply, fromUser = false)) }
+                    if (savedReply != null) {
+                        StudioArchivedMessageText(visibleReply) { visible -> StudioReply(visible, actions) }
+                    } else StudioReply(visibleReply, actions)
+                }
             }
         }
     }
@@ -387,6 +427,8 @@ private fun StudioComposer(
     short: Boolean,
     blank: Boolean,
     inputFocus: FocusRequester,
+    quote: StudioMessage?,
+    clearQuote: () -> Unit,
     modifier: Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -470,12 +512,20 @@ private fun StudioComposer(
                 StudioProjectAction(StudioSymbol.Bookmark, "提示词收藏夹", startsGroup = true, run = openPrompts)
             val toolbarHeight = if (short) 0.dp else 48.dp
             val attachmentScroll = rememberScrollState()
+            val compactQuote = inline != null && maxHeight < 120.dp
             Column {
+                if (quote != null && !compactQuote) QuotePreview(quote, clearQuote)
                 if (inline == null) Row(Modifier.fillMaxWidth().horizontalScroll(attachmentScroll)) { attachments() }
                 Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                     Row(Modifier.fillMaxWidth().padding(bottom = toolbarHeight), verticalAlignment = Alignment.CenterVertically) {
                         if (short) Spacer(Modifier.width(48.dp))
-                        if (inline != null) Row(Modifier.widthIn(max = inline).horizontalScroll(attachmentScroll)) { attachments() }
+                        if (inline != null) Row(Modifier.widthIn(max = inline).horizontalScroll(attachmentScroll)) {
+                            if (quote != null && compactQuote) {
+                                StudioIconButton(StudioSymbol.Quote, "移除引用", tint = colors.primary,
+                                    fill = colors.primaryContainer, onClick = clearQuote)
+                            }
+                            attachments()
+                        }
                         BasicTextField(
                             value = if (field.text == task) field else TextFieldValue(task, TextRange(task.length)),
                             onValueChange = {
