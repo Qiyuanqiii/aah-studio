@@ -717,6 +717,17 @@ open class CodingActivity : ComponentActivity() {
                         showConversationHistory = true
                     }
                 } else null
+                var findRequest by remember(modeScope) { mutableStateOf<StudioFindRequest?>(null) }
+                fun findIn(record: StudioTaskRecord, query: String) {
+                    hideKeyboard()
+                    val liveText = queue.liveProgress.value?.takeIf {
+                        it.changeId == record.changeId && it.attempt == record.run?.attempt
+                    }?.snapshot?.text
+                    findRequest = StudioFindRequest(record.sessionId, query, record.changeId, record.task, liveText)
+                }
+                val find: (() -> Unit)? = displayedRecord?.takeIf {
+                    it.scope == modeScope && (it.run == null || it.run.kind == RunKind.MODEL)
+                }?.let { record -> { findIn(record, "") } }
                 val inputFocus = remember { FocusRequester() }
                 var focusComposer by remember { mutableStateOf(false) }
                 val displayedAttempt = displayedRecord?.run?.attempt
@@ -838,7 +849,7 @@ open class CodingActivity : ComponentActivity() {
                     selectingDirectory || wallpaperFileRequests.isNotEmpty() || wallpaperPermissionPrompt ||
                     exportingApk != null || editFiles || editScript || previewDatabase || reviewingChanges ||
                     removal != null || primaryOnlyReason != null || showConversationHistory || showProjectRoster || secondaryPickerOwner != null ||
-                    showTestsOnly || showArtifactActions || showShizukuFiles || showGradleJobs || showDelivery
+                    showTestsOnly || showArtifactActions || showShizukuFiles || showGradleJobs || showDelivery || findRequest != null
                 val visual = LocalStudioVisuals.current
                 val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
                 val systemWallpaper = LocalStudioSystemWallpaper.current
@@ -859,7 +870,7 @@ open class CodingActivity : ComponentActivity() {
                         StudioDeskFrame(
                             projectName = project.name.takeIf { project.uri != null }, taskTitle = title,
                             target = target, targets = targets, panel = panel, overlays = overlays,
-                            onHistory = history, onReturn = ::closePanel, sessions = recent,
+                            onHistory = history, onFind = find, onReturn = ::closePanel, sessions = recent,
                             selectedId = displayedRecord?.sessionId ?: savedTask?.takeIf {
                                 drafting && it.scope == modeScope
                             }?.sessionId, onSelect = ::selectSession,
@@ -898,7 +909,7 @@ open class CodingActivity : ComponentActivity() {
                             onNew = if ((showRecord && title.isNotBlank()) || task.isNotBlank() || hasAttachments) {
                                 { newConversation() }
                             } else null,
-                            onSettings = ::openSettings, onWorkspaceSize = { photo.measure(landscape, it) },
+                            onFind = find, onSettings = ::openSettings, onWorkspaceSize = { photo.measure(landscape, it) },
                         ) { displayedPage ->
                             if (displayedPage == StudioPage.PROJECTS) {
                                 StudioProjects(project = project, enabled = controlsEnabled, reserved = projectBusy,
@@ -935,9 +946,15 @@ open class CodingActivity : ComponentActivity() {
                         }
                     }
                 }
+                if (modeScope != null) findRequest?.let { request ->
+                    StudioFindDialog(modeScope, taskStore, request) { findRequest = null }
+                }
                 if (showConversationHistory && modeScope != null) {
                     StudioProjectHistoryDialog(modeScope, taskStore, savedTask?.sessionId,
-                        onSelect = ::restoreSession, onNew = {
+                        onSelect = { record, term ->
+                            restoreSession(record)
+                            if (term.isNotEmpty()) findIn(record, term)
+                        }, onNew = {
                             showConversationHistory = false
                             newConversation(mode)
                         }, onClose = { showConversationHistory = false }, onChanged = { historyRevision++ })

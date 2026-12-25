@@ -201,6 +201,7 @@ internal fun StudioShell(
     targets: List<StudioProjectAction>,
     controlsEnabled: Boolean,
     onHistory: (() -> Unit)?,
+    onFind: (() -> Unit)?,
     onNew: (() -> Unit)?,
     onWorkspaceSize: (IntSize) -> Unit,
     onSettings: () -> Unit,
@@ -220,6 +221,7 @@ internal fun StudioShell(
                 ) {
                     if (page == StudioPage.SESSION) {
                         StudioTarget(target, targets, controlsEnabled, Modifier.weight(1f))
+                        if (onFind != null) StudioIconButton(StudioSymbol.Search, "搜索当前对话", onClick = onFind)
                         if (onHistory != null) StudioIconButton(StudioSymbol.History, "历史对话",
                             enabled = controlsEnabled, onClick = onHistory)
                         if (onNew != null) StudioIconButton(StudioSymbol.Edit, "新对话",

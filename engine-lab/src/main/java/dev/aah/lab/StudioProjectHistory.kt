@@ -52,7 +52,7 @@ internal fun StudioProjectHistoryDialog(
     taskScope: StudioTaskScope,
     store: StudioTaskStore,
     selected: String?,
-    onSelect: (StudioTaskRecord) -> Unit,
+    onSelect: (StudioTaskRecord, String) -> Unit,
     onNew: () -> Unit,
     onClose: () -> Unit,
     onChanged: () -> Unit,
@@ -91,14 +91,14 @@ internal fun StudioProjectHistoryDialog(
         }
     }
 
-    fun open(id: String) {
+    fun open(id: String, search: String) {
         if (busy) return
         busy = true
         error = ""
         scope.launch {
             try {
                 val record = withContext(Dispatchers.IO) { store.select(taskScope, id) }
-                if (record == null) error = "该对话已不可用" else onSelect(record)
+                if (record == null) error = "该对话已不可用" else onSelect(record, search)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { error = failure.message ?: "无法打开对话" }
             finally { busy = false }
@@ -150,7 +150,10 @@ internal fun StudioProjectHistoryDialog(
                     }
                 }
                 items(rows, key = { it.sessionId }) { session ->
-                    HistoryRow(session, term, selected == session.sessionId, enabled = !busy, onOpen = { open(session.sessionId) },
+                    HistoryRow(session, term, selected == session.sessionId, enabled = !busy, onOpen = {
+                        // A nickname is not necessarily part of the conversation.
+                        open(session.sessionId, if (session.match != null) term else "")
+                    },
                         onPin = { update(session.sessionId, pin = !session.pinned) },
                         onRename = { editing = session.sessionId })
                 }

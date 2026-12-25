@@ -41,6 +41,7 @@ internal enum class StudioSymbol(val drawable: Int) {
     Stop(R.drawable.studio_symbol_stop),
     Check(R.drawable.studio_symbol_check),
     History(R.drawable.studio_symbol_clock_counter_clockwise),
+    Search(R.drawable.studio_symbol_search),
     Package(R.drawable.studio_symbol_package),
     Download(R.drawable.studio_symbol_download_simple),
     Git(R.drawable.studio_symbol_git_diff),
