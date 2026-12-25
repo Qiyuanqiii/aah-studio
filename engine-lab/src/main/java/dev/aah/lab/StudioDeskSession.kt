@@ -252,7 +252,7 @@ private fun StudioTaskResult(
                 } else {
                     val actions = { onMessage(StudioMessage(visibleReply, fromUser = false)) }
                     if (savedReply != null) {
-                        StudioArchivedMessageText(visibleReply) { visible -> StudioReply(visible, actions) }
+                        StudioArchivedReply(visibleReply, actions)
                     } else StudioReply(visibleReply, actions)
                 }
             }

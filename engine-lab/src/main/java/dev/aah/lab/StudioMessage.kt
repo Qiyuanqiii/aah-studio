@@ -2,7 +2,6 @@ package dev.aah.lab
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -16,7 +15,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -85,13 +83,14 @@ internal fun StudioTextDialog(
     }
 }
 
-internal data class ReplyBlock(val content: String, val code: Boolean)
+internal data class ReplyBlock(val content: String, val code: Boolean, val language: String = "")
 
 // Keep fenced code as literal text. No model-provided markup is run as HTML.
 internal fun replyBlocks(text: String): List<ReplyBlock> = buildList {
     // Match lineSequence()'s CR/LF normalization, but only slice the final blocks.
     val body = if ('\r' in text) text.replace("\r\n", "\n").replace('\r', '\n') else text
     var openingFenceLength = 0
+    var language = ""
     var blockStart = -1
     var blockEnd = 0
     var nonblank = false
@@ -104,7 +103,7 @@ internal fun replyBlocks(text: String): List<ReplyBlock> = buildList {
                 while (start < end && body[start] == '\n') start++
                 while (end > start && body[end - 1] == '\n') end--
             }
-            add(ReplyBlock(body.substring(start, end), code))
+            add(ReplyBlock(body.substring(start, end), code, language))
         }
         blockStart = -1
         nonblank = false
@@ -125,6 +124,8 @@ internal fun replyBlocks(text: String): List<ReplyBlock> = buildList {
                 (fenceLength >= openingFenceLength && fenceEnd == lineEnd))) {
             flush()
             openingFenceLength = if (openingFenceLength == 0) fenceLength else 0
+            language = if (openingFenceLength == 0) "" else
+                body.substring(fenceEnd, minOf(lineEnd, fenceEnd + 64)).trimStart().takeWhile { !it.isWhitespace() }
         } else {
             if (blockStart < 0) blockStart = lineStart
             blockEnd = lineEnd
@@ -184,20 +185,52 @@ internal fun replyStyles(text: String, literal: SpanStyle): AnnotatedString {
     return styles.toAnnotatedString()
 }
 
+// Parse before paging: cutting a fence would turn the next page into prose and copy only a fragment.
+internal fun replyPages(text: String, limit: Int = 8192): List<List<ReplyBlock>> {
+    val pages = mutableListOf<List<ReplyBlock>>()
+    var page = mutableListOf<ReplyBlock>()
+    var used = 0
+    fun append(block: ReplyBlock) {
+        if (page.isNotEmpty() && used + block.content.length > limit) {
+            pages += page
+            page = mutableListOf()
+            used = 0
+        }
+        page += block
+        used += block.content.length + 1
+    }
+    for (block in replyBlocks(text)) {
+        if (block.code || block.content.length <= limit) append(block)
+        else studioArchivedMessageBreaks(block.content, limit).zipWithNext { start, end ->
+            append(ReplyBlock(block.content.substring(start, end), false))
+        }
+    }
+    pages += page
+    return pages
+}
+
+@Composable
+internal fun StudioArchivedReply(text: String, onActions: () -> Unit) {
+    val pages = remember(text) { replyPages(text) }
+    StudioMessagePages(text, pages.size) { section -> StudioReplyBody(pages[section], onActions) }
+}
+
 @Composable
 internal fun StudioReply(text: String, onActions: (() -> Unit)? = null) {
+    StudioReplyBody(remember(text) { replyBlocks(text) }, onActions)
+}
+
+@Composable
+private fun StudioReplyBody(blocks: List<ReplyBlock>, onActions: (() -> Unit)?) {
     val colors = MaterialTheme.colorScheme
     val literal = SpanStyle(fontFamily = FontFamily.Monospace, color = colors.onPrimaryContainer,
         background = colors.primaryContainer.copy(alpha = .62f))
     val content: @Composable () -> Unit = {
         val modifier = if (onActions == null) Modifier else Modifier.messageMenu(onActions)
         Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            for (block in remember(text) { replyBlocks(text) }) {
+            for (block in blocks) {
                 if (block.code) {
-                    Box(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(colors.surfaceContainerLow)) {
-                        Text(block.content, Modifier.horizontalScroll(rememberScrollState()).padding(14.dp),
-                            style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
-                    }
+                    StudioReplyCode(block)
                 } else {
                     val body = remember(block.content, literal) { replyStyles(block.content, literal) }
                     Text(body, style = MaterialTheme.typography.bodyMedium)

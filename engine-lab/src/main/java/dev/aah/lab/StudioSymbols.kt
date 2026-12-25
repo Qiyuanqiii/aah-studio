@@ -61,6 +61,8 @@ internal enum class StudioSymbol(val drawable: Int) {
     Star(R.drawable.studio_symbol_star),
     StarFilled(R.drawable.studio_symbol_star_filled),
     Copy(R.drawable.studio_symbol_copy),
+    Wrap(R.drawable.studio_symbol_wrap),
+    Fullscreen(R.drawable.studio_symbol_fullscreen),
     Quote(R.drawable.studio_symbol_quote),
     Share(R.drawable.studio_symbol_share),
 }

@@ -11,6 +11,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -131,9 +132,7 @@ internal fun StudioHistoricalConversation(
                             verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("AAH", style = MaterialTheme.typography.titleSmall)
                             val answer = remember(reply) { redactTaskText(reply) }
-                            StudioArchivedMessageText(answer) { visible ->
-                                StudioReply(visible) { onMessage(StudioMessage(answer, fromUser = false)) }
-                            }
+                            StudioArchivedReply(answer) { onMessage(StudioMessage(answer, fromUser = false)) }
                         }
                     }
                 }
@@ -146,12 +145,19 @@ internal fun StudioHistoricalConversation(
 @Composable
 internal fun StudioArchivedMessageText(text: String, content: @Composable (String) -> Unit) {
     val breaks = remember(text) { studioArchivedMessageBreaks(text) }
-    var section by remember(text) { mutableStateOf(0) }
-    content(text.substring(breaks[section], breaks[section + 1]))
-    if (breaks.size > 2) {
+    StudioMessagePages(text, breaks.size - 1) { section ->
+        content(text.substring(breaks[section], breaks[section + 1]))
+    }
+}
+
+@Composable
+internal fun StudioMessagePages(text: String, count: Int, content: @Composable (Int) -> Unit) {
+    var section by remember(text) { mutableIntStateOf(0) }
+    key(section) { content(section) }
+    if (count > 1) {
         StudioChroniclePager(
             onEarlier = if (section > 0) { { section-- } } else null,
-            onLater = if (section < breaks.size - 2) { { section++ } } else null,
+            onLater = if (section < count - 1) { { section++ } } else null,
             earlier = stringResource(R.string.studio_public_work_earlier_text),
             later = stringResource(R.string.studio_public_work_later_text),
         )

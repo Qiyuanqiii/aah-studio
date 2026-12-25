@@ -43,10 +43,13 @@ private val markupToken = Regex("""<!--[\s\S]*?-->|"(?:[^"]*)"|'[^']*'|</?[\w:-]
 
 private const val HIGHLIGHT_LIMIT = 65_536
 
-internal fun highlightedCode(content: String, keyword: Color, string: Color, comment: Color, markup: Boolean = false): AnnotatedString {
+internal fun highlightedCode(
+    content: String, keyword: Color, string: Color, comment: Color, markup: Boolean = false,
+    tokens: Regex = if (markup) markupToken else codeToken,
+): AnnotatedString {
     // Keep large, minified documents editable without creating thousands of spans per keystroke.
     if (content.length > HIGHLIGHT_LIMIT) return AnnotatedString(content)
-    val matcher = (if (markup) markupToken else codeToken).toPattern().matcher(content)
+    val matcher = tokens.toPattern().matcher(content)
     if (!matcher.find()) return AnnotatedString(content)
     val keywordStyle = SpanStyle(color = keyword)
     val stringStyle = SpanStyle(color = string)
@@ -55,8 +58,8 @@ internal fun highlightedCode(content: String, keyword: Color, string: Color, com
     do {
         val start = matcher.start()
         val style = when (content[start]) {
-            '/' -> commentStyle
-            '"', '\'' -> stringStyle
+            '/', '#', '-' -> commentStyle
+            '"', '\'', '`' -> stringStyle
             '<' -> if (content.startsWith("<!--", start)) commentStyle else keywordStyle
             else -> keywordStyle
         }

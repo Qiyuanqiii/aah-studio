@@ -1,0 +1,205 @@
+package dev.aah.lab
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.graphics.Paint
+import android.widget.Toast
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
+
+private const val FOLD_AFTER = 16
+private const val PREVIEW_LINES = 7
+
+@Composable
+internal fun StudioReplyCode(block: ReplyBlock) {
+    val language = remember(block) { block.codeLanguage() }
+    val lines = remember(block) { StudioCodeLines(block.content) }
+    val count = lines.lineBreaks + 1
+    // Keep the user's choices as streaming text grows. Never put the source in saved state.
+    var wrap by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    var fullscreen by rememberSaveable { mutableStateOf(false) }
+    val folded = !(expanded ?: (count <= FOLD_AFTER))
+    val colors = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.medium
+    val base = colors.surfaceContainerLow.copy(alpha = 1f)
+    val border = colors.outlineVariant.copy(alpha = .55f)
+
+    @Composable
+    fun header(full: Boolean) {
+        CodeHeader(language, count, block.content, wrap, { wrap = !wrap },
+            folded, if (full) null else ({ expanded = folded }), full, { fullscreen = !full })
+    }
+    Column(Modifier.fillMaxWidth().clip(shape).background(base).border(1.dp, border, shape)) {
+        header(false)
+        if (!folded || count > FOLD_AFTER) {
+            HorizontalDivider(color = border)
+            if (folded) {
+                val preview = remember(block) { block.content.lineSequence().take(PREVIEW_LINES).joinToString("\n") }
+                CodeLines(preview, language, wrap, 1)
+            } else CodePages(lines, language, wrap)
+        }
+        if (count > FOLD_AFTER) {
+            HorizontalDivider(color = border)
+            DisableSelection {
+                TextButton(onClick = { expanded = folded }, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (folded) "展开剩余 " + (count - PREVIEW_LINES) + " 行" else "收起代码")
+                }
+            }
+        }
+    }
+    if (fullscreen) Dialog(onDismissRequest = { fullscreen = false },
+        properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxSize().background(base).safeDrawingPadding()) {
+            header(true)
+            HorizontalDivider(color = border)
+            SelectionContainer(Modifier.fillMaxWidth().weight(1f)) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    CodePages(lines, language, wrap)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CodeHeader(
+    language: String, count: Int, text: String, wrap: Boolean, toggleWrap: () -> Unit,
+    folded: Boolean, toggleFold: (() -> Unit)?, full: Boolean, toggleScreen: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    var copied by remember(text) { mutableStateOf(false) }
+    if (copied) LaunchedEffect(Unit) { delay(1800); copied = false }
+    val copy = {
+        try {
+            check(text.length <= 100_000)
+            context.getSystemService(ClipboardManager::class.java)
+                .setPrimaryClip(ClipData.newPlainText(language, text))
+            copied = true
+        } catch (_: RuntimeException) {
+            Toast.makeText(context, "无法复制整段，请在全屏中选择文本复制", Toast.LENGTH_SHORT).show()
+        }
+    }
+    DisableSelection {
+        BoxWithConstraints(Modifier.fillMaxWidth().background(colors.surfaceContainerHigh)) {
+            val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val wide = maxWidth >= 430.dp * scale
+            val compact = maxWidth < 290.dp
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (toggleFold != null && !compact) {
+                    StudioIconButton(if (folded) StudioSymbol.Chevron else StudioSymbol.Down,
+                        if (folded) "展开代码" else "折叠代码", onClick = toggleFold)
+                } else if (full) Spacer(Modifier.width(14.dp))
+                if (wide) {
+                    StudioMark(StudioSymbol.Code, Modifier.size(20.dp), colors.primary)
+                    Spacer(Modifier.width(8.dp))
+                }
+                val title = if (compact && toggleFold != null)
+                    Modifier.studioControl(MaterialTheme.shapes.small, onClick = toggleFold) else Modifier
+                Row(Modifier.weight(1f).then(title).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (compact && toggleFold != null) StudioMark(
+                        if (folded) StudioSymbol.Chevron else StudioSymbol.Down, Modifier.size(18.dp),
+                        description = if (folded) "展开代码" else "折叠代码")
+                    Text(language, style = MaterialTheme.typography.titleSmall, color = colors.onSurface,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    if (wide) Text("$count 行", Modifier.padding(start = 12.dp),
+                        style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                }
+                val tint = if (wrap) colors.primary else colors.onSurfaceVariant
+                if (wide) TextButton(onClick = toggleWrap, modifier = Modifier.widthIn(min = 112.dp * scale)) {
+                    StudioMark(StudioSymbol.Wrap, Modifier.size(18.dp), tint)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (wrap) "取消换行" else "自动换行", color = tint)
+                } else StudioIconButton(StudioSymbol.Wrap, if (wrap) "取消自动换行" else "自动换行",
+                    tint = tint, fill = if (wrap) colors.primaryContainer else Color.Transparent, onClick = toggleWrap)
+                val symbol = if (copied) StudioSymbol.Check else StudioSymbol.Copy
+                if (wide) TextButton(onClick = copy, modifier = Modifier.widthIn(min = 96.dp * scale)) {
+                    StudioMark(symbol, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (copied) "已复制" else "复制")
+                } else StudioIconButton(symbol, if (copied) "已复制" else "复制代码", onClick = copy)
+                if (!compact) VerticalDivider(Modifier.height(18.dp).padding(horizontal = 4.dp))
+                StudioIconButton(if (full) StudioSymbol.Close else StudioSymbol.Fullscreen,
+                    if (full) "退出全屏" else "全屏查看代码", onClick = toggleScreen)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CodePages(lines: StudioCodeLines, language: String, wrap: Boolean) {
+    val text = lines.text
+    val breaks = remember(text) { studioArchivedMessageBreaks(text) }
+    StudioMessagePages(text, breaks.size - 1) { page ->
+        val start = breaks[page]
+        val first = lines.cursorAt(start).lineBreaks + 1
+        val section = text.substring(start, breaks[page + 1])
+        CodeLines(if (page == breaks.size - 2) section else section.removeSuffix("\n"), language, wrap, first,
+            continues = start > 0 && text[start - 1] != '\n')
+    }
+}
+
+@Composable
+private fun CodeLines(text: String, language: String, wrap: Boolean, first: Int, continues: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.surface.luminance() < .45f
+    val code = remember(text, language, dark) {
+        if (dark) replyCodeText(text, language, Color(0xFFC7ADFF), Color(0xFF89DFBF), Color(0xFF9AA9BC))
+        else replyCodeText(text, language, Color(0xFF6834AF), Color(0xFF00694E), Color(0xFF576679))
+    }
+    val density = LocalDensity.current
+    val paint = remember(density, colors) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = with(density) { 12.sp.toPx() }
+            textAlign = Paint.Align.RIGHT
+            color = colors.onSurfaceVariant.copy(alpha = .78f).toArgb()
+        }
+    }
+    val index = remember(text) { StudioCodeLines(text) }
+    val width = with(density) { paint.measureText((first + index.lineBreaks).toString()).toDp() + 22.dp }
+    var layout by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    Box(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+        val scroll = rememberScrollState()
+        Text(code, Modifier.fillMaxWidth().padding(start = width + 12.dp, end = 12.dp)
+            .then(if (wrap) Modifier else Modifier.horizontalScroll(scroll)),
+            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace,
+                textDirection = TextDirection.Ltr, lineHeight = 22.sp, letterSpacing = 0.sp),
+            color = colors.onSurface, softWrap = wrap, onTextLayout = { layout = it })
+        Canvas(Modifier.matchParentSize()) {
+            val result = layout ?: return@Canvas
+            val x = width.toPx()
+            drawLine(colors.outlineVariant.copy(alpha = .65f), Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
+            forEachStudioGutterLabel(index, result.lineCount, first, 0f, size.height,
+                result::getLineBaseline, result::getLineStart) { line, y ->
+                if (!continues || line != first) {
+                    drawContext.canvas.nativeCanvas.drawText(line.toString(), x - 10.dp.toPx(), y, paint)
+                }
+            }
+        }
+    }
+}
