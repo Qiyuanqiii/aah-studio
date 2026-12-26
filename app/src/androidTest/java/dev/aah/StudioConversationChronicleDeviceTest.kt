@@ -138,22 +138,22 @@ class StudioConversationChronicleDeviceTest : StudioUiFixture() {
     // still moving. A chronicle page can be taller than one screen; act only on a settled
     // node actually on screen and reacquire it again after a screenshot or page transition.
     private fun visibleChronicle(label: String, requireClickable: Boolean = false): AccessibilityNodeInfo {
+        fun ready(node: AccessibilityNodeInfo) = node.isVisibleToUser &&
+            !Rect().also(node::getBoundsInScreen).isEmpty &&
+            (!requireClickable || node.chronicleControl() != null)
         for (direction in listOf(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN,
             AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP)) {
             for (step in 0 until 12) {
                 ui.waitForIdle(240, 5000)
                 val nodes = current()
-                nodes.lastOrNull { node ->
-                    node.matches(label) && node.isVisibleToUser &&
-                        !Rect().also(node::getBoundsInScreen).isEmpty &&
-                        (!requireClickable || node.chronicleControl() != null)
-                }?.let { return it }
+                nodes.lastOrNull { it.matches(label) && ready(it) }?.let { return it }
                 val scroller = nodes.firstOrNull { it.isScrollAwayCandidate(direction) }
                 if (scroller == null || !scroller.performAction(direction.id)) break
                 SystemClock.sleep(260)
             }
         }
-        error("Timed out finding an on-screen chronicle control: $label")
+        // A short list may never scroll. Its history and reply still arrive asynchronously.
+        return find(label, ::ready)
     }
 
     private fun AccessibilityNodeInfo.isScrollAwayCandidate(direction: AccessibilityNodeInfo.AccessibilityAction) =
