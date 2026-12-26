@@ -35,8 +35,13 @@ class StudioReplyCodeTest {
         val lines = StudioCodeLines(body)
         val breaks = studioCodeBreaks(body)
         for (slice in slices) {
-            val fullscreen = studioCodePageAt(breaks, slice.offset)
-            assertTrue(slice.offset in breaks[fullscreen] until breaks[fullscreen + 1])
+            val inline = studioCodeBreaks(slice.content)
+            for (offset in inline.dropLast(1)) {
+                val anchor = slice.offset + offset
+                val fullscreen = studioCodePageAt(breaks, anchor)
+                assertTrue(anchor in breaks[fullscreen] until breaks[fullscreen + 1])
+                assertEquals(offset, inline[studioCodePageAt(inline, anchor - slice.offset)])
+            }
             assertEquals(slice.content, body.substring(slice.offset, slice.offset + slice.content.length))
             assertEquals(body.take(slice.offset).count { it == '\n' }, lines.cursorAt(slice.offset).lineBreaks)
         }
