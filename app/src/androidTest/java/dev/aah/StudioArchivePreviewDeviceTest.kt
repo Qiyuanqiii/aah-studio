@@ -3,10 +3,12 @@ package dev.aah
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inspector.WindowInspector
 import android.webkit.WebView
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -47,6 +49,13 @@ class StudioArchivePreviewDeviceTest : StudioUiFixture() {
                 click("pages")
                 scrollTo("继续加载")
                 click("继续加载")
+                // Wait until the lazy list can scroll into the appended page.
+                val down = AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN
+                val deadline = SystemClock.uptimeMillis() + 12_000
+                while (current().none { it.matches(HTML_NAME) || it.isScrollable && down in it.actionList }) {
+                    check(SystemClock.uptimeMillis() < deadline) { "ZIP directory did not append the next page" }
+                    SystemClock.sleep(80)
+                }
                 scrollTo(HTML_NAME)
                 click(HTML_NAME)
                 find("pages/$HTML_NAME")
@@ -57,6 +66,8 @@ class StudioArchivePreviewDeviceTest : StudioUiFixture() {
                 click("上一页")
                 find("第 1 / 2 页")
                 back()
+                // This entry is on the second directory page. Do not scroll or load it again.
+                find(HTML_NAME) { it.isVisibleToUser }
                 back()
                 find("根目录")
                 back()
@@ -89,7 +100,15 @@ class StudioArchivePreviewDeviceTest : StudioUiFixture() {
                 }
             }
             assertTrue("Expected the system's document picker, got ${ui.rootInActiveWindow?.packageName}", owner != null)
-            back()
+            // DocumentsUI can reopen a nested directory. Back first navigates its parents.
+            // Only dismiss the picker we observed, never a subsequent app window.
+            for (level in 0 until 8) {
+                ui.waitForIdle(400, 5000)
+                if (Build.VERSION.SDK_INT >= 34) ui.clearCache()
+                val window = ui.rootInActiveWindow ?: break
+                if (!window.refresh() || window.packageName?.toString() != owner) break
+                back()
+            }
             find("任务指令")
             assertTrue(StudioOfflinePreviewFixture.project(app) == null)
             assertTrue(current().none { it.matches("ZIP 预览") || it.matches(ZIP_NAME) })
