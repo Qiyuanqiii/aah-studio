@@ -142,7 +142,13 @@ DeepSeek 官方端点默认使用「高」思考强度和 256,000 个单次输�
 
 每次推送都会触发 [Android CI](https://github.com/Qiyuanqiii/aah-studio/actions/workflows/android.yml)。在成功运行的 **Artifacts** 中下载 `AAH-Studio-arm64-v8a-debug`，解压可得 APK 和 SHA-256 校验文件。产物保留 7 天。每台临时构建机生成独立的调试签名，签名不同的 APK 无法覆盖安装。需要保留设备数据时，请用原签名构建。
 
-CI 运行 Python 和各模块的 JVM 单元测试，编译主应用及仪器测试 APK，检查 ARM64 架构、APK 签名、16 KiB ZIP 和 ELF 对齐。设备交互与真实模型验收另行执行。
+合入 `main` 需要提交 PR，更新到最新主分支，并通过 **CI Gate**。分支推送只验证该分支，不能代替 PR 合并结果的检查。修改已有 PR 后会重新运行，旧结果不能沿用。
+
+- 每次推送执行工作流检查、带 SDK 的 Python 测试、JVM 回归，构建 ARM64 主包和仪器包，核对签名、16 KiB ZIP 和 ELF 对齐。
+- PR、合并队列、主分支和手动运行还会在 Android 15 x86_64 模拟器上验证双引擎权限边界、读文件、Java 和 Kotlin 编译测试。模型响应使用本地协议夹具，不需要密钥。ARM64 实机和云端模型另行验收。
+- CodeQL 分析 Kotlin、Java、Python 和 Actions。Reviewdog 在 PR 新增行反馈 detekt 发现的问题，外部 Fork 使用检查注释。分析任务执行失败会阻止合并，审查建议不要求另一个账号批准。
+
+本地复现时把 JDK 和 SDK Build Tools 36.0.0 放入 PATH，设置 `ANDROID_HOME`，执行 `python tools/verify_ci_results.py --python`。完成下方准备步骤后运行 `./gradlew -PlabAbi=arm64-v8a testDebugUnitTest` 和 `python tools/verify_ci_results.py`。
 
 ### 在电脑上构建编程助手
 

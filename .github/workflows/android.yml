@@ -2,77 +2,53 @@ name: Android CI
 
 on:
   push:
+  pull_request:
+  merge_group:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A push and the PR merge ref are different inputs. Never let one cancel the other.
+concurrency:
+  group: android-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
   android:
     name: Tests and ARM64 debug APK
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    defaults:
-      run:
-        shell: bash
-    env:
-      BUILD_TOOLS: 36.0.0
-      NDK_VERSION: 27.3.13750724
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: ./.github/actions/android-setup
         with:
-          python-version: "3.12"
+          abi: arm64-v8a
 
-      - name: Run Python tests
-        run: python -m unittest discover -s tools -p 'test_*.py' -v
+      - name: Run Python tests including SDK signing fixtures
+        run: python tools/verify_ci_results.py --python | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      - name: Trace the real Kotlin and Java build for CodeQL
+        if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          distribution: temurin
-          java-version: "17"
+          languages: java-kotlin
+          build-mode: manual
 
-      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
-
-      - name: Prepare Android SDK and NDK
-        run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "platforms;android-36" "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
-          echo "$ANDROID_HOME/build-tools/$BUILD_TOOLS" >> "$GITHUB_PATH"
-
-      - name: Cache pinned Android toolchain downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cache/aah-engine
-            ~/.cache/aah-kotlin-runtime
-            ~/.cache/aah-aapt2
-          key: termux-arm64-v8a-${{ hashFiles('engine-lab/tools/prepare_codex.py', 'tools/kotlin-runtime/prepare_jre.py', 'tools/apk-pack/prepare_aapt2.py', 'tools/apk-pack/termux-packages.json') }}
-
-      - name: Prepare Codex and OpenSSL
-        run: python engine-lab/tools/prepare_codex.py --abi arm64-v8a
-
-      - name: Run JVM tests
+      - name: Run JVM regressions and require complete reports
         id: jvm
         run: |
           ./gradlew --max-workers=3 --stacktrace -PlabAbi=arm64-v8a testDebugUnitTest
-          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
-          from pathlib import Path
-          import xml.etree.ElementTree as ET
-
-          for module in ("engine-lab", "lab-compiler", "apk-pack", "gradle-worker"):
-              reports = Path(module, "build/test-results/testDebugUnitTest")
-              suites = [ET.parse(path).getroot() for path in reports.glob("TEST-*.xml")]
-              tests = sum(int(s.attrib["tests"]) for s in suites)
-              skipped = sum(int(s.attrib["skipped"]) for s in suites)
-              if tests == skipped:
-                  raise SystemExit(f"No JVM tests ran for {module}")
-              print(f"- {module} · {tests - skipped} JVM tests ran, {skipped} skipped")
-          PY
+          python tools/verify_ci_results.py | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload JVM test reports
         if: ${{ !cancelled() && steps.jvm.outcome != 'skipped' }}
@@ -88,12 +64,18 @@ jobs:
       - name: Build ARM64 app and instrumentation test APKs
         run: ./gradlew --max-workers=3 --stacktrace -PlabAbi=arm64-v8a :app:assembleDebug :app:assembleDebugAndroidTest
 
-      - name: Verify ARM64, signature and 16 KiB alignment
+      - name: Verify ARM64, matching signatures and 16 KiB alignment
         run: |
           apk=app/build/outputs/apk/debug/app-debug.apk
+          tests=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           aapt dump badging "$apk" | grep -Fx "native-code: 'arm64-v8a'"
-          apksigner verify --verbose --print-certs "$apk"
-          zipalign -c -P 16 4 "$apk"
+          for file in "$apk" "$tests"; do
+            apksigner verify --verbose --print-certs "$file" | tee "$file.signers"
+            zipalign -c -P 16 4 "$file"
+          done
+          grep -E '^Signer #1 certificate SHA-256 digest: [0-9a-f]{64}$' "$apk.signers" > app.cert
+          grep -E '^Signer #1 certificate SHA-256 digest: [0-9a-f]{64}$' "$tests.signers" > test.cert
+          cmp app.cert test.cert
           python tools/verify_android_elf.py "$apk"
           mkdir -p output/apk
           cp "$apk" output/apk/AAH-Studio-arm64-v8a-debug.apk
@@ -109,3 +91,148 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+      - name: Publish Kotlin and Java security review
+        if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:java-kotlin
+
+  emulator:
+    name: Android 15 · AAH and Codex offline regressions
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/android-setup
+        with:
+          abi: x86_64
+      - name: Assemble emulator APKs
+        run: ./gradlew --max-workers=3 --stacktrace -PlabAbi=x86_64 :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Allow this runner to use KVM
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+      - name: Exercise both engines with local protocol fixtures
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          ram-size: 4096M
+          disk-size: 4096M
+          disable-animations: true
+          script: bash tools/ci_emulator.sh
+      - name: Save raw instrumentation output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: offline-device-results
+          path: output/device/*.log
+          if-no-files-found: warn
+          retention-days: 7
+
+  static:
+    name: Workflows, Python and Kotlin review
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate GitHub Actions with actionlint
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' | sha256sum -c -
+          tar xzf actionlint.tar.gz actionlint
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/actionlint" -color
+
+      - if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: actions,python
+      - if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+
+      - name: Analyze Kotlin for reviewdog
+        if: github.event_name == 'pull_request'
+        run: |
+          jar="$RUNNER_TEMP/detekt.jar"
+          curl -fsSL --retry 3 -o "$jar" https://repo.maven.apache.org/maven2/io/gitlab/arturbosch/detekt/detekt-cli/1.23.8/detekt-cli-1.23.8-all.jar
+          echo "3afe89a11120303c73c9bdda3d8fe558dd9070a6937d27819ddc04b275381245  $jar" | sha256sum -c -
+          # Exit 2 means findings. Tool and configuration errors must still fail this job.
+          result=0
+          java -jar "$jar" --parallel --config .github/detekt.yml --base-path "$PWD" \
+            --input app/src,engine-lab/src,apk-pack/src,kotlin-host/src,lab-compiler/src,gradle-worker/src \
+            --includes '**/*.kt' --report "xml:$RUNNER_TEMP/detekt.xml" || result=$?
+          [[ "$result" == 0 || "$result" == 2 ]]
+          test -s "$RUNNER_TEMP/detekt.xml"
+      - if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: detekt-report
+          path: ${{ runner.temp }}/detekt.xml
+          if-no-files-found: error
+          retention-days: 3
+
+  review:
+    name: Reviewdog · Kotlin diff
+    if: github.event_name == 'pull_request'
+    needs: static
+    permissions:
+      contents: read
+      pull-requests: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # This job receives a report only. Do not check out or execute PR code with a write token.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: detekt-report
+          path: ${{ runner.temp }}/reports
+      - name: Verify reviewdog
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o reviewdog.tar.gz https://github.com/reviewdog/reviewdog/releases/download/v0.21.3/reviewdog_0.21.3_Linux_x86_64.tar.gz
+          echo '7029c2faf54e1237454cae8f1adf876c965b3d13d054f1a392206459091af4a1  reviewdog.tar.gz' | sha256sum -c -
+          tar xzf reviewdog.tar.gz reviewdog
+      - name: Report findings on added lines only
+        env:
+          REVIEWDOG_GITHUB_API_TOKEN: ${{ github.token }}
+          REPORTER: ${{ (github.event.pull_request.head.repo.fork || github.actor == 'dependabot[bot]') && 'github-pr-annotations' || 'github-pr-review' }}
+        run: |
+          "$RUNNER_TEMP/reviewdog" -f=checkstyle -name=detekt -reporter="$REPORTER" \
+            -filter-mode=added -fail-level=none < "$RUNNER_TEMP/reports/detekt.xml"
+
+  gate:
+    # Only a merge-ref build can produce the required name. A branch push cannot substitute for it.
+    name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'CI Gate' || 'Build summary' }}
+    if: always()
+    needs: [android, emulator, static, review]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Require every applicable job to succeed
+        env:
+          ANDROID: ${{ needs.android.result }}
+          STATIC: ${{ needs.static.result }}
+          EMULATOR: ${{ needs.emulator.result }}
+          REVIEW: ${{ needs.review.result }}
+        run: |
+          echo "Android=$ANDROID static=$STATIC emulator=$EMULATOR review=$REVIEW" | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ "$ANDROID" == success && "$STATIC" == success ]]
+          if [[ "$GITHUB_EVENT_NAME" != push || "$GITHUB_REF" == refs/heads/main ]]; then
+            [[ "$EMULATOR" == success ]]
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            [[ "$REVIEW" == success ]]
+          fi

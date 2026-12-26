@@ -80,6 +80,35 @@ class StudioConversationHistoryTest {
         assertTrue(db.searchConversations(scope, rows, "missing").isEmpty())
     }
 
+    @Test fun reopenedSearchKeepsPrivateContextAndOtherProjectsOutOfResults() = runBlocking {
+        val a = scope.copy(mode = TaskMode.PROJECT, target = "content://test/tree/first")
+        val b = a.copy(target = "content://test/tree/second")
+        val first = StudioTaskRecord(a, "shared title", memory = StudioConversationMemory(
+            summary = "internal-only", pending = listOf("model-only")
+        )).complete("first-visible", a)
+        store().save(first)
+        store().updateConversation(a, first.sessionId, pinned = true, title = "pinned-A")
+        val second = store().save(StudioTaskRecord(b, "shared title").complete("second-visible", b))
+
+        val reopened = store()
+        val rows = reopened.recent(a)
+        assertEquals(first.sessionId, rows.single().sessionId)
+        assertEquals("first-visible", reopened.searchConversations(a, rows, "visible").single().match)
+        for (hidden in listOf("internal-only", "model-only", "second-visible")) {
+            assertTrue(hidden, reopened.searchConversations(a, rows, hidden).isEmpty())
+        }
+        assertTrue(reopened.searchConversations(b, reopened.recent(b), "pinned-A").isEmpty())
+        assertEquals(second, reopened.load())
+    }
+
+    @Test fun searchSnippetDoesNotSplitEmojiAtEitherWindowEdge() = runBlocking {
+        val reply = "😄" + "a".repeat(17) + "needle" + "b".repeat(53) + "😄"
+        add("search", reply)
+        val db = store()
+        val match = db.searchConversations(scope, db.recent(scope), "needle").single().match
+        assertEquals("…" + "a".repeat(17) + "needle" + "b".repeat(53) + "…", match)
+    }
+
     @Test fun groupsRespectLocalMidnightAndDaylightSaving() {
         val zone = ZoneId.of("America/New_York")
         val today = LocalDate.of(2026, 3, 9)
