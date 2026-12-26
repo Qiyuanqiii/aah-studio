@@ -1,15 +1,19 @@
 package dev.aah.lab
 
+import org.eclipse.jgit.dircache.DirCache
 import org.eclipse.jgit.dircache.DirCacheEntry
 import org.eclipse.jgit.dircache.DirCacheIterator
+import org.eclipse.jgit.diff.DiffEntry
 import org.eclipse.jgit.diff.DiffFormatter
 import org.eclipse.jgit.errors.ConfigInvalidException
+import org.eclipse.jgit.lib.AbbreviatedObjectId
 import org.eclipse.jgit.lib.Config
 import org.eclipse.jgit.lib.Constants
 import org.eclipse.jgit.lib.CoreConfig
 import org.eclipse.jgit.lib.FileMode
 import org.eclipse.jgit.lib.IndexDiff
 import org.eclipse.jgit.lib.ObjectId
+import org.eclipse.jgit.lib.ObjectInserter
 import org.eclipse.jgit.lib.ObjectReader
 import org.eclipse.jgit.lib.Repository
 import org.eclipse.jgit.revwalk.RevWalk
@@ -19,9 +23,10 @@ import org.eclipse.jgit.treewalk.CanonicalTreeParser
 import org.eclipse.jgit.treewalk.EmptyTreeIterator
 import org.eclipse.jgit.treewalk.TreeWalk
 import org.eclipse.jgit.treewalk.WorkingTreeIterator
-import org.eclipse.jgit.treewalk.WorkingTreeOptions
+import org.eclipse.jgit.treewalk.filter.PathFilterGroup
 import org.eclipse.jgit.treewalk.filter.TreeFilter
 import org.eclipse.jgit.util.FS
+import org.eclipse.jgit.util.io.EolStreamTypeUtil
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FilterInputStream
@@ -74,41 +79,83 @@ internal class ProjectGitStatus(
 
     fun read(root: GitStatusEntry, includeIgnored: Boolean): String = withRepository(root, "状态") { repository, rootChildren ->
         val index = repository.readDirCache()
-        val intentToAdd = mutableSetOf<String>()
+        val intentToAdd = mutableMapOf<String, DirCacheEntry>()
         for (position in 0 until index.entryCount) {
             checkCancelled()
             val entry = index.getEntry(position)
             if (entry.fileMode == FileMode.SYMLINK || entry.fileMode == FileMode.GITLINK) {
                 throw ProjectAccessException("Git 状态无法通过所选文件提供程序核实符号链接或子模块 ${entry.pathString}")
             }
-            if (entry.isIntentToAdd) intentToAdd += entry.pathString
+            if (entry.isIntentToAdd) intentToAdd[entry.pathString] = entry
         }
-        val workTree = ProviderTreeIterator(repository, entries(rootChildren, "", setOf(root.id)))
+        val workTree = ProviderTreeIterator(repository, entries(rootChildren, "", setOf(root.id)), patchContents = null)
         val diff = IndexDiff(repository, Constants.HEAD, workTree)
         diff.diff()
-        shortStatus(diff, intentToAdd, includeIgnored)
+        // IndexDiff suppresses assumed/skip-worktree entries and compares the physical
+        // placeholder, so it cannot tell whether the logical staged side deleted HEAD.
+        val intentInHead = mutableSetOf<String>()
+        if (intentToAdd.isNotEmpty()) {
+            repository.resolve("${Constants.HEAD}^{tree}")?.let { head ->
+                TreeWalk(repository).use { walk ->
+                    walk.addTree(head)
+                    walk.isRecursive = true
+                    walk.filter = PathFilterGroup.createFromStrings(intentToAdd.keys)
+                    while (walk.next()) {
+                        checkCancelled()
+                        if (walk.pathString in intentToAdd) intentInHead += walk.pathString
+                    }
+                }
+            }
+        }
+        shortStatus(diff, intentToAdd, intentInHead, includeIgnored)
     }
 
     fun diff(root: GitStatusEntry, staged: Boolean, path: String, offset: Int): ProjectGitDiffPage {
         require(offset in 0..MAX_DIFF_CHARS) { "Git 差异续页位置无效" }
         return withRepository(root, "差异") { repository, rootChildren ->
             val paths = DiffPaths(path, staged)
+            val executablePaths = mutableSetOf<String>()
             val index = repository.readDirCache()
+            val intents = mutableMapOf<String, ObjectId>()
             for (position in 0 until index.entryCount) {
                 checkCancelled()
                 val entry = index.getEntry(position)
                 if (!paths.allows(entry.pathString, directory = false)) continue
+                // SAF exposes bytes, not POSIX permissions. For unstaged patches, use the
+                // index's execute bit instead of inventing a mode change for a content edit.
+                if (!staged && entry.fileMode == FileMode.EXECUTABLE_FILE) executablePaths += entry.pathString
                 if (entry.stage != 0) throw ProjectAccessException("Git 索引中有未合并的文件 ${displayPath(entry.pathString)}，请使用 git_status 查看")
                 if (!staged && (entry.fileMode == FileMode.SYMLINK || entry.fileMode == FileMode.GITLINK)) {
                     throw ProjectAccessException("Git 无法通过所选文件提供程序核实符号链接或子模块 ${displayPath(entry.pathString)}")
                 }
+                if (entry.isIntentToAdd) {
+                    intents[entry.pathString] = entry.objectId
+                    // Distinguish even an empty working file from its empty placeholder during
+                    // the scan. Only this in-memory index changes; never format this sentinel.
+                    if (!staged) {
+                        if (entry.isSkipWorkTree) entry.isAssumeValid = true // IndexDiffFilter honors this flag.
+                        else entry.setObjectId(ObjectId.zeroId())
+                    }
+                }
             }
-            val indexTree = DirCacheIterator(index)
+            val indexTree = DirCacheIterator(if (staged && intents.isNotEmpty()) {
+                // The logical index has no staged content at an intent-to-add path, even if
+                // HEAD still has a blob there (git rm --cached, followed by git add -N).
+                DirCache.newInCore().apply {
+                    val builder = builder()
+                    for (position in 0 until index.entryCount) {
+                        checkCancelled()
+                        val entry = index.getEntry(position)
+                        if (!entry.isIntentToAdd) builder.add(entry)
+                    }
+                    builder.finish()
+                }
+            } else index)
             val patch = ByteArrayOutputStream()
-            DiffFormatter(patch).use { formatter ->
+            WorkingPreviewFormatter(patch).use { formatter ->
                 formatter.setRepository(repository)
                 formatter.setDetectRenames(false)
-                formatter.setBinaryFileThreshold(512 * 1024)
+                formatter.setBinaryFileThreshold(MAX_PATCH_BLOB_BYTES)
                 formatter.setQuotePaths(true)
                 formatter.pathFilter = paths
                 val entries = if (staged) {
@@ -118,30 +165,55 @@ internal class ProjectGitStatus(
                         formatter.scan(headTree, indexTree)
                     }
                 } else {
-                    formatter.scan(indexTree, ProviderTreeIterator(repository, entries(rootChildren, "", setOf(root.id))))
+                    val documents = entries(rootChildren, "", setOf(root.id), executablePaths)
+                    formatter.scan(indexTree, ProviderTreeIterator(repository, documents))
                 }
 
                 val text = StringBuilder()
                 val readLimit = minOf(MAX_DIFF_CHARS, offset + DIFF_PAGE_CHARS + 2)
                 var truncated = false
-                for (entry in entries) {
-                    checkCancelled()
-                    patch.reset()
-                    formatter.format(entry)
-                    val pathForDisplay = if (entry.newPath == "/dev/null") entry.oldPath else entry.newPath
-                    val content = decodeDiff(patch) ?: "[Non-UTF-8 diff omitted for ${displayPath(pathForDisplay)}]\n"
+                fun appendContent(content: String): Boolean {
                     val left = readLimit - text.length
                     if (content.length > left) {
                         val end = if (content[left].isLowSurrogate()) left - 1 else left
                         text.append(content, 0, end)
-                        truncated = readLimit == MAX_DIFF_CHARS
-                        break
+                        truncated = true
+                        return false
                     }
                     text.append(content)
+                    return true
+                }
+                for (entry in entries) {
+                    checkCancelled()
+                    patch.reset()
+                    val intentId = if (staged) null else intents[entry.oldPath]
+                    formatter.format(if (intentId != null) WorkingIntentDiff(entry, intentId) else entry)
+                    val pathForDisplay = if (entry.newPath == "/dev/null") entry.oldPath else entry.newPath
+                    val content = decodeDiff(patch) ?: "[Non-UTF-8 diff omitted for ${displayPath(pathForDisplay)}]\n"
+                    if (!appendContent(content)) break
+                }
+                if (!truncated) for (pathForDisplay in formatter.omittedPaths) {
+                    checkCancelled()
+                    if (!appendContent("[Working-tree diff omitted for ${displayPath(pathForDisplay)}: automatic line-ending conversion could not be verified]\n")) break
                 }
                 val page = readGitStatusPage(text.toString(), offset, DIFF_PAGE_CHARS)
-                ProjectGitDiffPage(page.text, page.nextOffset, truncated && page.nextOffset == null)
+                ProjectGitDiffPage(page.text, page.nextOffset, truncated && readLimit == MAX_DIFF_CHARS && page.nextOffset == null)
             }
+        }
+    }
+
+    /** Native Git shows a present intent as a new file and a missing intent as a deleted empty file. */
+    private class WorkingIntentDiff(entry: DiffEntry, placeholderId: ObjectId) : DiffEntry() {
+        init {
+            val missing = entry.newMode == FileMode.MISSING
+            changeType = if (missing) ChangeType.DELETE else ChangeType.ADD
+            oldPath = if (missing) entry.oldPath else DEV_NULL
+            oldMode = if (missing) entry.oldMode else FileMode.MISSING
+            oldId = AbbreviatedObjectId.fromObjectId(if (missing) placeholderId else ObjectId.zeroId())
+            newPath = entry.newPath
+            newMode = entry.newMode
+            newId = entry.newId
+            diffAttribute = entry.diffAttribute
         }
     }
 
@@ -351,11 +423,16 @@ internal class ProjectGitStatus(
         }
     }
 
-    private fun entries(documents: Map<String, GitStatusEntry>, prefix: String, ancestors: Set<String>): Array<WorkingTreeIterator.Entry> =
+    private fun entries(
+        documents: Map<String, GitStatusEntry>,
+        prefix: String,
+        ancestors: Set<String>,
+        executablePaths: Set<String> = emptySet(),
+    ): Array<WorkingTreeIterator.Entry> =
         documents.values.filterNot { it.name == Constants.DOT_GIT }.map { document ->
             val path = prefix + document.name
             if (document.directory) directoryPaths += path
-            ProviderFile(document, path, ancestors)
+            ProviderFile(document, path, ancestors, executablePaths)
         }.toTypedArray()
 
     private fun stream(document: GitStatusEntry, path: String): InputStream {
@@ -395,6 +472,7 @@ internal class ProjectGitStatus(
         val document: GitStatusEntry,
         val path: String,
         val ancestors: Set<String>,
+        val executablePaths: Set<String>,
     ) : WorkingTreeIterator.Entry() {
         private val size by lazy {
             document.size ?: propagateReadError {
@@ -412,28 +490,58 @@ internal class ProjectGitStatus(
         }
 
         override fun getName(): String = document.name
-        override fun getMode(): FileMode = if (document.directory) FileMode.TREE else FileMode.REGULAR_FILE
+        override fun getMode(): FileMode = when {
+            document.directory -> FileMode.TREE
+            path in executablePaths -> FileMode.EXECUTABLE_FILE
+            else -> FileMode.REGULAR_FILE
+        }
         override fun getLength(): Long = if (document.directory) 0 else size
         override fun getLastModifiedInstant(): Instant = Instant.EPOCH
+
+        // Watch JGit's existing reads; do not reopen every tracked file or buffer its body.
+        var watchLength: Long? = null
+        var rawBinaryId: ObjectId? = null
 
         // JGit otherwise turns blob read failures into object ID zero and reports a modification.
         override fun openInputStream(): InputStream = propagateReadError {
             object : FilterInputStream(stream(document, path)) {
-                override fun read(): Int = propagateReadError { super.read() }
-                override fun read(bytes: ByteArray, offset: Int, length: Int): Int = propagateReadError { super.read(bytes, offset, length) }
+                private val witness = watchLength?.let { length -> GitAutoPreviewWitness(length) { rawBinaryId = it } }
+                override fun read(): Int = propagateReadError {
+                    super.read().also { if (it >= 0) witness?.read(it) }
+                }
+                override fun read(bytes: ByteArray, offset: Int, length: Int): Int = propagateReadError {
+                    super.read(bytes, offset, length).also { if (it > 0) witness?.read(bytes, offset, it) }
+                }
                 override fun skip(count: Long): Long = propagateReadError { super.skip(count) }
             }
         }
     }
 
-    private inner class ProviderTreeIterator : WorkingTreeIterator {
-        constructor(repository: Repository, entries: Array<Entry>) : super(repository.config.get(WorkingTreeOptions.KEY)) {
-            init(entries)
-            initRootIterator(repository)
+    private data class PatchContent(val type: CoreConfig.EolStreamType, val length: Long, val id: ObjectId)
+
+    /** Omission evidence is local to one scan, including paths JGit incorrectly called clean. */
+    private inner class WorkingPreviewFormatter(output: ByteArrayOutputStream) : DiffFormatter(output) {
+        val omittedPaths = sortedSetOf<String>()
+
+        override fun scan(a: AbstractTreeIterator, b: AbstractTreeIterator) =
+            if (b !is ProviderTreeIterator) super.scan(a, b) else {
+                b.omitted = omittedPaths
+                super.scan(a, b).filterNot { it.newPath in omittedPaths }
+            }
+    }
+
+    private inner class ProviderTreeIterator : GitCheckinIterator {
+        private val patchContents: MutableMap<String, PatchContent>?
+        var omitted: MutableSet<String>? = null
+
+        constructor(repository: Repository, entries: Array<Entry>, patchContents: MutableMap<String, PatchContent>? = mutableMapOf()) :
+            super(repository, entries) {
+            this.patchContents = patchContents
         }
 
-        constructor(parent: ProviderTreeIterator, entries: Array<Entry>) : super(parent) {
-            init(entries)
+        constructor(parent: ProviderTreeIterator, entries: Array<Entry>) : super(parent, entries) {
+            patchContents = parent.patchContents
+            omitted = parent.omitted
         }
 
         override fun createSubtreeIterator(reader: ObjectReader?): AbstractTreeIterator {
@@ -442,25 +550,81 @@ internal class ProjectGitStatus(
             if (entry.document.id in entry.ancestors || entry.ancestors.size >= 80) {
                 throw ProjectAccessException("Git 工作区目录包含循环引用或层级过深：${entry.path}")
             }
-            return ProviderTreeIterator(this, entries(children(entry.document), entry.path + "/", entry.ancestors + entry.document.id))
+            return ProviderTreeIterator(this, entries(
+                children(entry.document), entry.path + "/", entry.ancestors + entry.document.id, entry.executablePaths,
+            ))
         }
 
-        override fun compareMetadata(entry: DirCacheEntry): MetadataDiff = when {
-            entry.isAssumeValid -> MetadataDiff.EQUAL
-            (entry.rawMode and FileMode.TYPE_MASK) != (entryRawMode and FileMode.TYPE_MASK) -> MetadataDiff.DIFFER_BY_METADATA
-            else -> MetadataDiff.DIFFER_BY_TIMESTAMP // SAF metadata cannot be compared to the repository's stat cache.
-        }
-
-        override fun getCleanFilterCommand(): String? {
-            if (super.getCleanFilterCommand() != null) {
-                throw UncheckedIOException(ProjectAccessException("Git 工作区文件 ${entryPathString} 需要运行外部内容过滤器"))
+        // DiffFormatter compares with an index/attribute-aware walk, then reopens each
+        // changed path with a worktree-only walk. Keep the check-in conversion and byte
+        // length from the comparison, not the checkout bytes or a global newline rule.
+        override fun isModified(entry: DirCacheEntry?, forceContentCheck: Boolean, reader: ObjectReader?): Boolean {
+            val file = current() as? ProviderFile
+            // A status walk has no formatter, but the same complete stream can prove that an
+            // automatic text guess missed a real modification. Do not open the file again.
+            val statusOnly = patchContents == null
+            if (file != null && entry != null && !entry.isAssumeValid && !entry.isSkipWorkTree &&
+                entryFileMode != FileMode.TREE && eolStreamType == CoreConfig.EolStreamType.AUTO_LF) {
+                file.watchLength = entryLength
             }
-            return null
+            val modified = super.isModified(entry, forceContentCheck, reader)
+            if (modified && patchContents != null && entry != null && entryFileMode != FileMode.TREE) {
+                getCleanFilterCommand() // refuse any external clean filter before remembering the built-in conversion
+                val length = super.getEntryContentLength()
+                // Check-in EOL conversion only removes CR bytes. An unchanged length
+                // also covers JGit preserving the original bytes for binary input.
+                val type = if (length == entryLength) CoreConfig.EolStreamType.DIRECT else eolStreamType
+                patchContents[entryPathString] = PatchContent(type, length, entryObjectId)
+            }
+            val rawId = file?.rawBinaryId
+            if (rawId != null && entry != null && eolStreamType == CoreConfig.EolStreamType.AUTO_LF) {
+                // With NUL or a lone CR Git keeps the complete raw blob. If the index already
+                // holds those exact bytes, avoid even an ambiguous-file notice for a clean file.
+                // Do not publish a speculative ID when the prefix-based conversion disagrees.
+                if (rawId == entry.objectId) return false
+                if (statusOnly) return true // The complete unconverted bytes differ from the index.
+                // A small binary file classified correctly by JGit can use the normal preview.
+                if (modified && rawId == patchContents[entryPathString]?.id) return true
+                omitted?.add(entryPathString)
+            }
+            return modified
+        }
+
+        override fun getEntryContentLength(): Long =
+            patchContents?.get(entryPathString)?.length ?: super.getEntryContentLength()
+
+        override fun openEntryStream(): InputStream {
+            val content = patchContents?.get(entryPathString) ?: return super.openEntryStream()
+            // SAF can hand back different bytes on the second open. Do not let the
+            // formatter truncate a longer stream to the old length, or label new bytes
+            // with an obsolete blob ID. JGit omits blobs over the display threshold.
+            check(content.length in 0L..MAX_PATCH_BLOB_BYTES.toLong())
+            val bytes = ByteArray(content.length.toInt())
+            EolStreamTypeUtil.wrapInputStream(current().openInputStream(), content.type).use { input ->
+                var used = 0
+                while (used < bytes.size) {
+                    val count = input.read(bytes, used, bytes.size - used)
+                    if (count < 1) changedPatch()
+                    used += count
+                }
+                if (input.read() != -1) changedPatch()
+            }
+            if (ObjectInserter.Formatter().use { it.idFor(Constants.OBJ_BLOB, bytes) } != content.id) changedPatch()
+            return bytes.inputStream()
+        }
+
+        private fun changedPatch(): Nothing {
+            throw ProjectAccessException("读取期间 Git 工作区文件发生变化：$entryPathString，请重新读取差异")
         }
     }
 
-    private fun shortStatus(diff: IndexDiff, intentToAdd: Set<String>, includeIgnored: Boolean): String = buildList {
-        val tracked = diff.added + diff.changed + diff.removed + diff.modified + diff.missing + diff.conflicting
+    private fun shortStatus(
+        diff: IndexDiff,
+        intentToAdd: Map<String, DirCacheEntry>,
+        intentInHead: Set<String>,
+        includeIgnored: Boolean,
+    ): String = buildList {
+        val tracked = diff.added + diff.changed + diff.removed + diff.modified + diff.missing + diff.conflicting + intentToAdd.keys
         for (path in tracked.sorted()) {
             val conflict = when (diff.conflictingStageStates[path]) {
                 IndexDiff.StageState.BOTH_DELETED -> "DD"
@@ -473,19 +637,21 @@ internal class ProjectGitStatus(
                 null -> null
             }
             val staged = when {
-                path in intentToAdd -> ' '
+                path in intentToAdd -> if (path in intentInHead) 'D' else ' '
                 path in diff.added -> 'A'
                 path in diff.changed -> 'M'
                 path in diff.removed -> 'D'
                 else -> ' '
             }
+            val intent = intentToAdd[path]
             val unstaged = when {
+                intent != null && (intent.isAssumeValid || intent.isSkipWorkTree) -> ' '
                 path in diff.missing -> 'D'
                 path in intentToAdd -> 'A'
                 path in diff.modified -> 'M'
                 else -> ' '
             }
-            add("${conflict ?: "$staged$unstaged"} ${displayPath(path)}")
+            if (conflict != null || staged != ' ' || unstaged != ' ') add("${conflict ?: "$staged$unstaged"} ${displayPath(path)}")
         }
         for (path in (diff.untracked - diff.ignoredNotInIndex).sorted()) add("?? ${displayPath(path)}")
         if (includeIgnored) for (path in diff.ignoredNotInIndex.sorted()) {
@@ -494,6 +660,7 @@ internal class ProjectGitStatus(
     }.joinToString("\n")
 
     private companion object {
+        const val MAX_PATCH_BLOB_BYTES = 512 * 1024
         const val MAX_DIFF_CHARS = 1_000_000
         const val DIFF_PAGE_CHARS = 6_000
         const val MAX_LOG_COMMITS = 10_000
