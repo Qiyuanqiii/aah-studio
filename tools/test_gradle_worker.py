@@ -4,6 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -38,10 +39,12 @@ class OfflineCacheTest(unittest.TestCase):
         with ZipFile(self.result) as archive:
             self.assertNotIn("gradle.properties", archive.namelist())
 
-    def test_epoch_dated_cache_exports_and_checks_from_cli(self):
+    def test_out_of_range_cache_timestamps_export_and_check_from_cli(self):
         self.artifact.write_bytes(b"library")
         self.index.write_bytes(b"index")
         os.utime(self.artifact, (0, 0))
+        future = 4417977600  # 2110, beyond the last year representable in ZIP.
+        os.utime(self.index, (future, future))
         cli = [sys.executable, str(TOOLS / "gradle-worker" / "package_dependencies.py")]
         subprocess.run([*cli, "--gradle-user-home", str(self.home), "--output", str(self.result)],
                        check=True, capture_output=True)
@@ -50,7 +53,11 @@ class OfflineCacheTest(unittest.TestCase):
         with ZipFile(self.result) as archive:
             self.assertEqual(1980, archive.getinfo(name).date_time[0])
             self.assertEqual(b"library", archive.read(name))
+            index = self.index.relative_to(self.home / "caches").as_posix()
+            self.assertEqual(2107, archive.getinfo(index).date_time[0])
+            self.assertEqual(b"index", archive.read(index))
         self.assertEqual(0, self.artifact.stat().st_mtime)
+        self.assertEqual(future, self.index.stat().st_mtime)
 
     def test_invalid_input_never_replaces_a_previous_export(self):
         self.result.write_bytes(b"original")
