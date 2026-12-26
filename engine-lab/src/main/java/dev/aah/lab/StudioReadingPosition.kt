@@ -1,0 +1,70 @@
+package dev.aah.lab
+
+import kotlinx.serialization.json.*
+import kotlin.math.roundToInt
+
+/** The vertical offset is relative to one turn. No message, title or model text is stored. */
+internal data class StudioReadingPosition(
+    val turn: String,
+    val offset: Int,
+    val height: Int,
+    val width: Int,
+    val atEnd: Boolean,
+    val seen: String,
+    val pendingReply: Boolean,
+    val cursors: List<String> = emptyList(),
+    val section: Int = 0,
+) {
+    fun target(turnTop: Int, turnHeight: Int, newWidth: Int, end: Int, latest: String): Int {
+        if (atEnd && latest == seen && !pendingReply) return end
+        // A growing answer should not move the reader. Only scale when the text reflows.
+        val delta = if (newWidth == width) offset else (offset.toDouble() * turnHeight / height).roundToInt()
+        return (turnTop.toLong() + delta.coerceIn(0, turnHeight)).coerceIn(0, end.toLong()).toInt()
+    }
+
+    fun firstUnread(history: List<String>, latest: String, olderPage: Boolean = false): String? {
+        if (seen == latest) return null
+        val index = history.indexOf(seen)
+        // A manually selected older page can predate the entire unread range.
+        if (index < 0 && olderPage) return latest
+        return history.getOrNull(index + 1) ?: latest
+    }
+
+    fun encode() = buildJsonObject {
+        put("turn", turn)
+        put("offset", offset)
+        put("height", height)
+        put("width", width)
+        put("atEnd", atEnd)
+        put("seen", seen)
+        put("pendingReply", pendingReply)
+        put("cursors", JsonArray(cursors.map { JsonPrimitive(it) }))
+        put("section", section)
+    }.toString()
+
+    companion object {
+        fun decode(raw: String?): StudioReadingPosition? {
+            if (raw == null) return null
+            return runCatching {
+                val data = Json.parseToJsonElement(raw).jsonObject
+                fun field(key: String) = data.getValue(key).jsonPrimitive
+                StudioReadingPosition(
+                    field("turn").content, field("offset").int, field("height").int, field("width").int,
+                    field("atEnd").boolean, field("seen").content, field("pendingReply").boolean,
+                    data.getValue("cursors").jsonArray.map { it.jsonPrimitive.content }, field("section").int,
+                ).takeIf { it.turn.isNotBlank() && it.seen.isNotBlank() && it.height > 0 &&
+                    it.width > 0 && it.offset in 0..it.height && it.section >= 0 }
+            }.getOrNull()
+        }
+    }
+}
+
+internal data class ReadingSample(
+    val y: Int, val end: Int, val scrolling: Boolean, val running: Boolean,
+    val sections: Map<String, Int>,
+) {
+    // Resizing can clamp the position to the new end, even to zero. Preserve the
+    // original anchor until the reader actually moves in the new viewport.
+    fun movedSince(previous: ReadingSample?) = previous != null && end > 0 &&
+        y != previous.y && (scrolling || previous.scrolling || end == previous.end)
+}

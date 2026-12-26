@@ -126,8 +126,10 @@ internal fun StudioSession(
     var retry by remember(historySource) { mutableIntStateOf(0) }
     val replyLoad = StudioSavedConversationReply(historySource, record?.status == StudioTaskStatus.COMPLETED, retry)
     val savedReply = replyLoad?.page
-    var readingArchive by remember(historySource) { mutableStateOf(false) }
-    StudioFollowConversation(scroll, running && liveSnapshot != null && !workExpanded && !readingArchive)
+    val reader = rememberStudioReader(historySource, draftKey)
+    var readingArchive by remember(historySource) { mutableStateOf(!reader?.cursors.isNullOrEmpty()) }
+    StudioFollowConversation(scroll, running && liveSnapshot != null && !workExpanded && !readingArchive &&
+        reader?.restoring != true)
     var selected by rememberSaveable(projectUri, record?.changeId, title) { mutableStateOf<String?>(null) }
     var closed by rememberSaveable(projectUri, record?.changeId, title) { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -151,6 +153,7 @@ internal fun StudioSession(
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 StudioConversationViewport(
                     modifier = Modifier.fillMaxWidth().weight(1f), scroll = scroll, blank = blank,
+                    reader = reader,
                     update = if (running) StudioReplyUpdate(true, liveSnapshot?.text.orEmpty(), liveSnapshot?.requestId)
                     else StudioReplyUpdate(false, savedReply ?: reply, awaitingSavedReply = historySource != null &&
                         record?.status == StudioTaskStatus.COMPLETED && savedReply == null),
@@ -160,19 +163,22 @@ internal fun StudioSession(
                         StudioStart(mode, project, controlsEnabled, compact, wide,
                             onCreate, onOpen, onFiles = { onSource(null) }, onBuild, onWorkspace)
                     }
-                    if (!blank && historySource != null) StudioHistoricalConversation(historySource, showMessage) { readingArchive = true }
+                    if (!blank && historySource != null && reader != null) {
+                        StudioHistoricalConversation(historySource, reader, showMessage) { readingArchive = true }
+                        if (reader.unreadTurn == reader.latest) StudioUnreadDivider()
+                    }
                     if (title.isNotBlank()) key(title, record?.changeId) {
                         val question = remember(title, record?.task) {
                             studioActionMessage(title, fromUser = true, fullText = record?.task)
                         }
-                        StudioPrompt(title, question, showMessage)
+                        Box(reader?.anchor(reader.latest) ?: Modifier) { StudioPrompt(title, question, showMessage) }
                     }
                     StudioTestsOnlyStatus(record?.run)
                     StudioTaskProjectSummary(record)
                     key(record?.changeId, record?.run?.attempt, title) {
                         StudioTaskResult(title, output, reply, running, record, liveSnapshot, workExpanded,
                             { workExpanded = it }, workReader, savedReply = savedReply,
-                            awaitingRecord = replyLoad != null, onMessage = showMessage)
+                            awaitingRecord = replyLoad != null, reader = reader, onMessage = showMessage)
                         if (replyLoad?.unavailable == true) {
                             TextButton(onClick = { retry++ }) { Text("完整回复读取失败，重试") }
                         } else if (replyLoad != null && savedReply == null) {
@@ -223,6 +229,7 @@ private fun StudioTaskResult(
     readWorkPage: StudioWorkPageReader? = null,
     savedReply: String? = null,
     awaitingRecord: Boolean,
+    reader: StudioConversationReader?,
     onMessage: (StudioMessage) -> Unit,
 ) {
     val trace = remember(output, title, reply) {
@@ -254,6 +261,9 @@ private fun StudioTaskResult(
         key(record?.changeId, record?.run?.attempt, live?.requestId) { studioBatchedReply(incoming) }
     } else savedReply ?: response
     if (visibleReply.isNotBlank()) {
+        if (reader?.initial?.pendingReply == true && reader.initial.seen == reader.latest && !running) {
+            StudioUnreadDivider()
+        }
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Top,
@@ -269,7 +279,7 @@ private fun StudioTaskResult(
                     val message = remember(response, savedReply, awaitingRecord) {
                         studioActionMessage(response, fromUser = false, fullText = savedReply, awaitingRecord = awaitingRecord)
                     }
-                    StudioArchivedReply(visibleReply, message?.let { { onMessage(it) } })
+                    StudioArchivedReply(visibleReply, reader, record?.changeId, message?.let { { onMessage(it) } })
                 }
             }
         }
