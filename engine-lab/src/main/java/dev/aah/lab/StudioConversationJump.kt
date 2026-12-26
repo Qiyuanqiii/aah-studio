@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal fun studioAwayFromTail(end: Int, position: Int, margin: Int) =
@@ -63,18 +64,21 @@ internal fun StudioConversationViewport(
     modifier: Modifier,
     scroll: ScrollState,
     blank: Boolean,
+    reader: StudioConversationReader?,
     update: StudioReplyUpdate,
     onReturnToLatest: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Box(modifier) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(scroll).padding(vertical = 10.dp, horizontal = 2.dp),
+            Modifier.fillMaxSize().verticalScroll(scroll).then(reader?.contentModifier() ?: Modifier)
+                .padding(vertical = 10.dp, horizontal = 2.dp),
             verticalArrangement = if (blank) Arrangement.Center else Arrangement.spacedBy(16.dp),
             content = content,
         )
         if (!blank && LocalStudioActive.current) key(scroll) {
-            ConversationJump(scroll, update, onReturnToLatest,
+            if (reader != null) StudioReadingTracking(reader, scroll, update)
+            ConversationJump(scroll, reader, update, onReturnToLatest,
                 Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp))
         }
     }
@@ -82,7 +86,8 @@ internal fun StudioConversationViewport(
 
 @Composable
 private fun ConversationJump(
-    scroll: ScrollState, update: StudioReplyUpdate, onReturnToLatest: () -> Unit, modifier: Modifier,
+    scroll: ScrollState, reader: StudioConversationReader?, update: StudioReplyUpdate,
+    onReturnToLatest: () -> Unit, modifier: Modifier,
 ) {
     val margin = with(LocalDensity.current) { StudioTailMargin.roundToPx() }
     val away by remember(scroll, margin) {
@@ -98,32 +103,71 @@ private fun ConversationJump(
     }
     // Keep this scope alive after the button fades, but cancel the jump when changing sessions.
     val scope = rememberCoroutineScope()
-    AnimatedVisibility(away, modifier, enter = fadeIn(tween(150)), exit = fadeOut(tween(100))) {
-        val colors = MaterialTheme.colorScheme
-        val ink = if (unread) colors.onPrimary else colors.onSurface
-        Surface(
-            modifier = Modifier.testTag("studio-conversation-jump"),
-            shape = CircleShape, color = if (unread) colors.primary else colors.surfaceContainerHigh.copy(alpha = 1f),
-            contentColor = ink, shadowElevation = 4.dp,
-            border = BorderStroke(1.dp, if (unread) ink.copy(alpha = .22f) else colors.outlineVariant),
-        ) {
-            Row(
-                Modifier.studioControl(CircleShape, enabled = away) {
-                    scope.launch {
-                        scroll.animateScrollTo(scroll.maxValue, tween(250))
-                        // New chunks may have landed during the animation. A user drag cancels both steps.
-                        scroll.scrollTo(scroll.maxValue)
-                        onReturnToLatest()
+    val canResume by remember(reader, scroll, margin) {
+        derivedStateOf {
+            val target = reader?.resumeAt ?: -1
+            target >= 0 && target <= scroll.maxValue && kotlin.math.abs(scroll.value - target) > margin
+        }
+    }
+    // Let the final lines become unobstructed once the return shortcut has been offered.
+    LaunchedEffect(reader, canResume, away) {
+        if (reader != null && canResume && !away) {
+            delay(6500)
+            reader.resumeAt = -1
+        }
+    }
+    val colors = MaterialTheme.colorScheme
+    val ink = if (unread) colors.onPrimary else colors.onSurface
+    BoxWithConstraints(modifier) {
+        val roomForBoth = maxWidth >= 282.dp * LocalDensity.current.fontScale
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (reader != null && (!away || roomForBoth) && (canResume || (away && reader.restored && !unread))) {
+                Surface(shape = CircleShape, color = colors.surfaceContainerHigh.copy(alpha = 1f),
+                    contentColor = colors.primary, shadowElevation = 3.dp,
+                    border = BorderStroke(1.dp, colors.outlineVariant)) {
+                    val action = if (!canResume) Modifier else Modifier.studioControl(CircleShape) {
+                        scope.launch {
+                            scroll.animateScrollTo(reader.resumeAt.coerceIn(0, scroll.maxValue), tween(250))
+                            reader.restored = true
+                        }
                     }
-                }.heightIn(min = 48.dp).padding(horizontal = 16.dp)
-                    .semantics { liveRegion = LiveRegionMode.Polite },
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (unread) Spacer(Modifier.size(6.dp).background(ink, CircleShape))
-                Text(if (unread) "有新回复" else "回到底部", style = MaterialTheme.typography.labelLarge)
-                val angle = if (LocalLayoutDirection.current == LayoutDirection.Ltr) -90f else 90f
-                StudioMark(StudioSymbol.Back, Modifier.size(18.dp).rotate(angle), tint = ink)
+                    Row(action.heightIn(min = 48.dp).padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        StudioMark(if (canResume) StudioSymbol.History else StudioSymbol.Check, Modifier.size(17.dp), colors.primary)
+                        Text(if (canResume) "上次阅读" else "已恢复进度", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+            AnimatedVisibility(away, enter = fadeIn(tween(150)), exit = fadeOut(tween(100))) {
+                Surface(
+                    modifier = Modifier.testTag("studio-conversation-jump"),
+                    shape = CircleShape, color = if (unread) colors.primary else colors.surfaceContainerHigh.copy(alpha = 1f),
+                    contentColor = ink, shadowElevation = 4.dp,
+                    border = BorderStroke(1.dp, if (unread) ink.copy(alpha = .22f) else colors.outlineVariant),
+                ) {
+                    Row(
+                        Modifier.studioControl(CircleShape, enabled = away) {
+                            scope.launch {
+                                if (reader != null) {
+                                    reader.resumeAt = scroll.value
+                                    reader.restored = false
+                                }
+                                scroll.animateScrollTo(scroll.maxValue, tween(250))
+                                // New chunks may have landed during the animation. A user drag cancels both steps.
+                                scroll.scrollTo(scroll.maxValue)
+                                onReturnToLatest()
+                            }
+                        }.heightIn(min = 48.dp).padding(horizontal = 16.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (unread) Spacer(Modifier.size(6.dp).background(ink, CircleShape))
+                        Text(if (unread) "有新回复" else "回到底部", style = MaterialTheme.typography.labelLarge)
+                        val angle = if (LocalLayoutDirection.current == LayoutDirection.Ltr) -90f else 90f
+                        StudioMark(StudioSymbol.Back, Modifier.size(18.dp).rotate(angle), tint = ink)
+                    }
+                }
             }
         }
     }
