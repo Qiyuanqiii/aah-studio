@@ -125,7 +125,7 @@ internal fun StudioHistoricalConversation(source: StudioConversationSource, onRe
                         Column(Modifier.weight(1f).studioPhotoBacking(12.dp, 10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("AAH", style = MaterialTheme.typography.titleSmall)
-                            StudioArchivedMessageText(redactTaskText(reply)) { visible -> StudioReply(visible) }
+                            StudioArchivedReply(redactTaskText(reply))
                         }
                     }
                 }
@@ -138,40 +138,32 @@ internal fun StudioHistoricalConversation(source: StudioConversationSource, onRe
 @Composable
 internal fun StudioArchivedMessageText(text: String, content: @Composable (String) -> Unit) {
     val breaks = remember(text) { studioArchivedMessageBreaks(text) }
+    StudioMessageSections(text, breaks.lastIndex) { section ->
+        content(text.substring(breaks[section], breaks[section + 1]))
+    }
+}
+
+@Composable
+internal fun StudioArchivedReply(text: String) {
+    val pages = remember(text) { studioArchivedReplyPages(text) }
+    StudioMessageSections(text, pages.size) { section ->
+        // A new page's horizontal code scroller must not inherit the previous page's offset.
+        key(section) { StudioReply(pages[section]) }
+    }
+}
+
+@Composable
+private fun StudioMessageSections(text: String, count: Int, content: @Composable (Int) -> Unit) {
     var section by remember(text) { mutableStateOf(0) }
-    content(text.substring(breaks[section], breaks[section + 1]))
-    if (breaks.size > 2) {
+    content(section)
+    if (count > 1) {
         StudioChroniclePager(
             onEarlier = if (section > 0) { { section-- } } else null,
-            onLater = if (section < breaks.size - 2) { { section++ } } else null,
+            onLater = if (section + 1 < count) { { section++ } } else null,
             earlier = stringResource(R.string.studio_public_work_earlier_text),
             later = stringResource(R.string.studio_public_work_later_text),
         )
     }
-}
-
-internal fun studioArchivedMessageBreaks(text: String, segmentChars: Int = 8192): List<Int> {
-    require(segmentChars >= 4)
-    val result = arrayListOf(0)
-    var from = 0
-    while (from < text.length) {
-        val remaining = text.length - from
-        val max = from + minOf(remaining, segmentChars)
-        if (max == text.length) {
-            result.add(max)
-            break
-        }
-        val line = text.lastIndexOf('\n', max - 1) + 1
-        val end = when {
-            line > from + segmentChars / 2 -> line
-            text[max - 1].isHighSurrogate() && text[max].isLowSurrogate() -> max - 1
-            else -> max
-        }
-        result.add(end)
-        from = end
-    }
-    if (result.size == 1) result.add(0)
-    return result
 }
 
 /** Rows may be durable before the activity-level recent preview checkpoint has been written. */

@@ -1,0 +1,120 @@
+package dev.aah.lab
+
+private const val ARCHIVED_SECTION_CHARS = 8192
+// StudioReply's Column renders every block in the current section eagerly. Character
+// count alone does not bound layout work for short prose alternating with code fences.
+private const val ARCHIVED_SECTION_BLOCKS = 96
+
+internal data class ReplyBlock(val content: String, val code: Boolean)
+
+// Keep fenced code as literal text. No model-provided markup is run as HTML.
+internal fun replyBlocks(text: String): List<ReplyBlock> = buildList {
+    // Match lineSequence()'s CR/LF normalization, but only slice the final blocks.
+    val body = if ('\r' in text) text.replace("\r\n", "\n").replace('\r', '\n') else text
+    var openingFenceLength = 0
+    var blockStart = -1
+    var blockEnd = 0
+    var nonblank = false
+    fun flush() {
+        val code = openingFenceLength > 0
+        if (blockStart >= 0 && (code || nonblank)) {
+            var start = blockStart
+            var end = blockEnd
+            if (!code) {
+                while (start < end && body[start] == '\n') start++
+                while (end > start && body[end - 1] == '\n') end--
+            }
+            add(ReplyBlock(body.substring(start, end), code))
+        }
+        blockStart = -1
+        nonblank = false
+    }
+    var lineStart = 0
+    while (true) {
+        val lineEnd = body.indexOf('\n', lineStart).let { if (it < 0) body.length else it }
+        var first = lineStart
+        while (first < lineEnd && body[first].isWhitespace()) first++
+        var fenceEnd = first
+        while (fenceEnd < lineEnd && body[fenceEnd] == '`') fenceEnd++
+        val fenceLength = fenceEnd - first
+        // Only a fence at least as long as the opener, with no trailing text, closes code.
+        if (openingFenceLength > 0 && fenceLength >= openingFenceLength) {
+            while (fenceEnd < lineEnd && body[fenceEnd].isWhitespace()) fenceEnd++
+        }
+        if (fenceLength >= 3 && (openingFenceLength == 0 ||
+                (fenceLength >= openingFenceLength && fenceEnd == lineEnd))) {
+            flush()
+            openingFenceLength = if (openingFenceLength == 0) fenceLength else 0
+        } else {
+            if (blockStart < 0) blockStart = lineStart
+            blockEnd = lineEnd
+            nonblank = nonblank || first < lineEnd
+        }
+        if (lineEnd == body.length) break
+        lineStart = lineEnd + 1
+    }
+    flush()
+}
+
+private fun studioArchivedMessageEnd(text: String, from: Int, segmentChars: Int): Int {
+    val max = from + minOf(text.length - from, segmentChars)
+    if (max == text.length) return max
+    // Only a newline in the latter half of this section is a usable break.
+    val midpoint = from + segmentChars / 2
+    var line = max
+    while (line > midpoint && text[line - 1] != '\n') line--
+    return when {
+        line > midpoint -> line
+        text[max - 1].isHighSurrogate() && text[max].isLowSurrogate() -> max - 1
+        else -> max
+    }
+}
+
+internal fun studioArchivedMessageBreaks(text: String, segmentChars: Int = ARCHIVED_SECTION_CHARS): List<Int> {
+    require(segmentChars >= 4)
+    val result = arrayListOf(0)
+    var from = 0
+    while (from < text.length) {
+        from = studioArchivedMessageEnd(text, from, segmentChars)
+        result.add(from)
+    }
+    if (result.size == 1) result.add(0)
+    return result
+}
+
+/** Resolve fences once, before splitting: a continuation page must not reinterpret code as Markdown. */
+internal fun studioArchivedReplyPages(text: String, segmentChars: Int = ARCHIVED_SECTION_CHARS): List<List<ReplyBlock>> {
+    require(segmentChars >= 4)
+    val pages = mutableListOf<List<ReplyBlock>>()
+    var page = mutableListOf<ReplyBlock>()
+    var available = segmentChars
+    fun nextPage() {
+        pages.add(page)
+        page = mutableListOf()
+        available = segmentChars
+    }
+    for (block in replyBlocks(text)) {
+        val body = block.content
+        val size = body.length.coerceAtLeast(1)
+        // Don't split a block that would fit on a new page; for genuinely long blocks,
+        // use a substantial remainder of the current page rather than strand a tiny introduction.
+        if (page.size == ARCHIVED_SECTION_BLOCKS ||
+            (size > available && (size <= segmentChars || available < 4 || available < segmentChars / 2))
+        ) nextPage()
+        if (size <= available) {
+            page.add(block)
+            available -= size
+        } else {
+            var from = 0
+            while (from < body.length) {
+                val end = studioArchivedMessageEnd(body, from, available)
+                page.add(ReplyBlock(body.substring(from, end), block.code))
+                available -= end - from
+                from = end
+                if (from < body.length) nextPage()
+            }
+        }
+    }
+    pages.add(page) // Even an empty reply has a safe, empty first section.
+    return pages
+}
