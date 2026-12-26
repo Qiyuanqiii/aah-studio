@@ -227,6 +227,54 @@ class StudioDevelopmentTest {
         assertEquals(listOf("current"), lookups)
     }
 
+    @Test fun listingTasksCannotReplaceTheCurrentBuildOrTestOutcome() = runBlocking {
+        val task = execution(run)
+        val uri = requireNotNull(scope.target)
+        val statuses = mutableMapOf<String, GradleOutcomeStatus>()
+        suspend fun outcome() = task.record.selectGradleOutcome(uri, statuses::get)
+        val test = GradleOutcomeStatus("test", listOf(":core:test"), "", "succeeded", "成功", "4 项测试", "")
+        val list = GradleOutcomeStatus("list", emptyList(), "", "succeeded", "成功", null, "")
+        fun append(id: String, status: GradleOutcomeStatus) {
+            statuses[id] = status
+            task.recordGradleJob(id, uri)
+        }
+        append("listing-only", list)
+        assertEquals("已列出 Gradle 任务", outcome())
+        append("tests", test)
+        append("latest-list", list)
+        for ((state, label) in mapOf("failed" to "失败", "running" to "运行中", "cancelled" to "已取消")) {
+            statuses["tests"] = test.copy(state = state, label = label)
+            val hold = runCatching { outcome() }.exceptionOrNull()
+            assertTrue(hold is TaskHold && hold.phase == RunPhase.REVIEW && ":core:test · $label" in hold.message.orEmpty())
+        }
+        statuses["tests"] = test
+        assertEquals(":core:test · 成功 · 4 项测试", outcome())
+    }
+
+    @Test fun onlyARetryOfTheSameSelectionSupersedesAFailedCheck() = runBlocking {
+        val task = execution(run)
+        val uri = requireNotNull(scope.target)
+        val statuses = mutableMapOf<String, GradleOutcomeStatus>()
+        suspend fun outcome() = task.record.selectGradleOutcome(uri, statuses::get)
+        val test = GradleOutcomeStatus("test", listOf(":core:test"), "", "succeeded", "成功", "4 项测试", "")
+        fun append(id: String, status: GradleOutcomeStatus) {
+            statuses[id] = status
+            task.recordGradleJob(id, uri)
+        }
+        append("failed", test.copy(state = "failed", label = "失败"))
+        for ((id, different) in listOf("module" to test.copy(tasks = listOf(":ui:test")),
+            "filter" to test.copy(testFilter = "demo.One"), "operation" to test.copy(operation = "task"))) {
+            append(id, different)
+            assertTrue(runCatching { outcome() }.exceptionOrNull() is TaskHold)
+        }
+        append("retry", test)
+        assertFalse(outcome().orEmpty().contains("失败"))
+        assertTrue(outcome().orEmpty().contains(":ui:test"))
+        task.invalidateSourceEvidence()
+        append("after-edit", test.copy(tasks = listOf(":new:test")))
+        assertEquals(":new:test · 成功 · 4 项测试", outcome())
+    }
+
     @Test fun uiFailuresRequireRebuildReinstallAndRetest() {
         val task = execution(run.withFacts("goal" to "verify", "version" to "old", "installed" to "old"))
         val dev = StudioDevelopment(task)

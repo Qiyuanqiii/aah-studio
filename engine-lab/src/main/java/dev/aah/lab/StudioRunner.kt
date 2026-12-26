@@ -722,6 +722,7 @@ internal class StudioRunner(
                         crossProjectFact(root.id, "version") to null,
                         crossProjectFact(root.id, "apk") to null,
                         crossProjectFact(root.id, "lastJobBeforeEdit") to last,
+                        gradleHistoryGapKey(root) to run.fact(gradleHistoryGapKey(root)).takeUnless { confirmed },
                         crossProjectFact(root.id, "revision") to if (confirmed) (revision + 1L).toString() else revision.toString(),
                     )
                 }
@@ -914,22 +915,17 @@ internal class StudioRunner(
                 val test = state.currentCrossProjectTests(root.id)?.let(::projectTestReceipt)
                 test?.let { facts += it.headline }
                 if (state.fact(crossProjectFact(root.id, "apk")) != null) facts += "已归档 APK"
-                val pending = execution.record.gradleJobs.lastOrNull {
-                    it.belongsTo(root) && execution.record.crossProjectJobIsCurrent(root, it.jobId)
-                }
-                pending?.let { ref ->
+                val gradleOutcome = execution.record.crossProjectGradleOutcome(root, { id ->
                     verify(root)
-                    val actual = gradleWorker.jobStatus(ref.jobId)
-                    if (actual == null) facts += "Gradle 作业已提交，状态待确认"
-                    else {
-                        // The worker may finish after the last model poll.
-                        if (actual.operation == "test" && actual.state == "failed") {
-                            development.crossProjectResult(root, "gradle_job_status", true, actual.asToolResult(ref.jobId), ::safe)
-                            throw TaskHold(RunPhase.REVIEW, "${label(root)} · Gradle 测试失败，请核对日志后继续")
-                        }
-                        facts += "Gradle 作业${actual.label}" + (actual.counts?.let { " · $it" } ?: "")
+                    gradleWorker.jobStatus(id)
+                }, GradleJobStatus::toOutcome, ::safe) { id, actual ->
+                    // A test can fail after the last model poll. Preserve retry bookkeeping for that exact job.
+                    if (actual.operation == "test" && actual.state == "failed") {
+                        development.crossProjectResult(root, "gradle_job_status", true, actual.asToolResult(id), ::safe,
+                            finalGradleFailure = true)
                     }
                 }
+                gradleOutcome?.let { facts += it }
                 facts.takeIf { it.isNotEmpty() }?.let { "${root.name} · ${root.id.takeLast(8)}：${it.joinToString("；")}" }
             }
             val suffix = if (receipts.isEmpty()) "" else "\n\n按工程核对的结果：\n" + receipts.joinToString("\n")
@@ -1451,12 +1447,12 @@ internal class StudioToolLedger(
         if (response.approvalString("state") != "submitted") return null
         val job = response.approvalString("job_id") ?: return null
         val record = execution.record
-        val submitted = record.gradleJobs.indexOfFirst {
+        val submitted = record.gradleJobs.any {
             it.jobId == job && it.project == record.target && it.changeId == record.changeId
         }
-        if (submitted < 0) return null
-        val previous = state.fact("before:$id") ?: return job
-        return job.takeIf { record.gradleJobs.indexOfFirst { it.jobId == previous } in 0 until submitted }
+        if (!submitted) return null
+        val previous = state.fact("before:$id") ?: return null
+        return job.takeUnless { it in previous.split(',') }
     }
 
     suspend fun before(name: String, args: JsonObject, stamp: String, replacement: String?,
@@ -1481,7 +1477,9 @@ internal class StudioToolLedger(
         val evidence = if (path != null && content != null) "$name ${studioDigest(content)} $path" else name
         execution.checkpoint {
             val next = when {
-                name == "gradle_start_job" -> it.withFacts("before:$id" to execution.record.gradleJobs.lastOrNull()?.jobId)
+                // The previous tail can be a listing evicted by this very submission. Snapshot
+                // all retained UUIDs (at most eight) so a stale reply cannot stand in for a new job.
+                name == "gradle_start_job" -> it.withFacts("before:$id" to execution.record.gradleJobs.joinToString(",") { job -> job.jobId })
                 content != null -> it.withFacts("before:$id" to stamp)
                 else -> it
             }
