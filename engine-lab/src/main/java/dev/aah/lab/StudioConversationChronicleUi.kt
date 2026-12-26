@@ -9,6 +9,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -43,6 +44,10 @@ internal class StudioConversationSource(
         store.conversationReply(scope, sessionId, changeId)
     }
 
+    suspend fun bookmarks(items: Set<StudioBookmark>) = withContext(Dispatchers.IO) {
+        store.bookmarkRows(scope, sessionId, changeId, items)
+    }
+
     fun workReader(id: String): StudioWorkPageReader = { before ->
         withContext(Dispatchers.IO) { store.publicWorkPage(scope, sessionId, id, before = before) }
     }
@@ -75,10 +80,11 @@ internal fun StudioSavedConversationReply(
 
 @Composable
 internal fun StudioHistoricalConversation(
-    source: StudioConversationSource, onMessage: (StudioMessage) -> Unit, onReadingArchive: () -> Unit,
+    source: StudioConversationSource, reader: StudioConversationReader,
+    onMessage: (String?, StudioMessage) -> Unit, onReadingArchive: () -> Unit,
 ) {
-    var cursors by remember(source) { mutableStateOf(listOf<String?>(null)) }
-    val cursor = cursors.last()
+    val cursors = reader.cursors
+    val cursor = cursors.lastOrNull()
     // Keys inside produceState only restart its coroutine; they do not reset its remembered value.
     // Recreate the State itself on a new conversation/page before composing any archived text.
     val request by key(source, cursor) {
@@ -93,18 +99,30 @@ internal fun StudioHistoricalConversation(
         }
     }
     val page = request.page
+    val unread = remember(reader, page, cursor) {
+        page?.let {
+            reader.initial?.firstUnread(it.turns.map { turn -> turn.changeId }, reader.latest, olderPage = cursor != null)
+        }
+    }
+    SideEffect {
+        reader.historyReady = page != null
+        reader.unreadTurn = unread
+    }
     if (request.unavailable) {
         Text(stringResource(R.string.studio_public_work_history_unavailable), style = MaterialTheme.typography.bodySmall)
     }
-    if (cursors.size == 1 && page?.turns.orEmpty().isEmpty()) return
+    if (cursors.isEmpty() && page?.turns.orEmpty().isEmpty()) return
 
     Column(
         Modifier.fillMaxWidth().testTag("studio-conversation-chronicle"),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         StudioChroniclePager(
-            onEarlier = page?.before?.takeIf { it != cursor }?.let { older -> { onReadingArchive(); cursors = cursors + older } },
-            onLater = if (cursors.size > 1) { { cursors = cursors.dropLast(1) } } else null,
+            onEarlier = page?.before?.takeIf { it != cursor }?.let { older -> {
+                onReadingArchive()
+                reader.cursors = cursors + older
+            } },
+            onLater = if (cursors.isNotEmpty()) { { reader.cursors = cursors.dropLast(1) } } else null,
             earlier = stringResource(R.string.studio_public_work_earlier_turns),
             later = stringResource(R.string.studio_public_work_later_turns),
         )
@@ -112,11 +130,14 @@ internal fun StudioHistoricalConversation(
             Text(stringResource(R.string.studio_public_work_loading), style = MaterialTheme.typography.bodySmall)
         }
         for (turn in page?.turns.orEmpty()) key(turn.changeId) {
-            Column(Modifier.fillMaxWidth().testTag("studio-history-turn-" + turn.changeId),
+            if (unread == turn.changeId) StudioUnreadDivider()
+            Column(Modifier.fillMaxWidth().then(reader.anchor(turn.changeId)).testTag("studio-history-turn-" + turn.changeId),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val question = remember(turn.task) { redactTaskText(turn.task) }
                 StudioArchivedMessageText(question) { pageText ->
-                    StudioPrompt(pageText, StudioMessage(question, fromUser = true), onMessage)
+                    StudioPrompt(pageText, StudioMessage(question, fromUser = true), reader, turn.changeId) {
+                        onMessage(turn.changeId, it)
+                    }
                 }
                 if (turn.hasWork) {
                     var open by remember { mutableStateOf(false) }
@@ -131,11 +152,13 @@ internal fun StudioHistoricalConversation(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         DeskBrandMark(24.dp)
-                        Column(Modifier.weight(1f).studioPhotoBacking(12.dp, 10.dp),
+                        Column(Modifier.weight(1f).bookmarkTarget(reader, turn.changeId, false).studioPhotoBacking(12.dp, 10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("AAH", style = MaterialTheme.typography.titleSmall)
+                            StudioReplyAuthor(reader, turn.changeId)
                             val answer = remember(reply) { redactTaskText(reply) }
-                            StudioArchivedReply(answer) { onMessage(StudioMessage(answer, fromUser = false)) }
+                            StudioArchivedReply(answer, reader, turn.changeId) {
+                                onMessage(turn.changeId, StudioMessage(answer, fromUser = false))
+                            }
                         }
                     }
                 }
@@ -154,9 +177,13 @@ internal fun StudioArchivedMessageText(text: String, content: @Composable (Strin
 }
 
 @Composable
-internal fun StudioArchivedReply(text: String, onActions: (() -> Unit)? = null) {
+internal fun StudioArchivedReply(
+    text: String, reader: StudioConversationReader?, turn: String?, onActions: (() -> Unit)? = null,
+) {
     val pages = remember(text) { studioArchivedReplyPages(text) }
-    StudioMessageSections(text, pages.size) { section ->
+    val initial = if (reader != null && turn != null) reader.section(turn) else 0
+    StudioMessageSections(text, pages.size, initialPage = initial) { section ->
+        if (reader != null && turn != null && pages.size > 1) SideEffect { reader.sections[turn] = section }
         StudioReply(pages[section], onActions, allowCodeCopy = onActions != null)
     }
 }
