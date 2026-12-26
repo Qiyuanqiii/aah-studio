@@ -54,13 +54,17 @@ internal fun StudioProjectHistoryDialog(
     taskScope: StudioTaskScope,
     store: StudioTaskStore,
     selected: String?,
-    hasDraft: (String?) -> Boolean,
+    drafts: StudioDrafts,
+    onResumeCurrent: () -> Unit,
     onSelect: (StudioTaskRecord, String) -> Unit,
     onNew: () -> Unit,
     onClose: () -> Unit,
     onChanged: () -> Unit,
 ) = key(taskScope) {
     var sessions by remember { mutableStateOf<List<StudioTaskSummary>?>(null) }
+    val namespace = remember(taskScope) { taskScope.draftNamespace() }
+    fun hasDraft(id: String?) = drafts.has(draftKey(namespace, id))
+    var showDrafts by rememberSaveable { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var refresh by remember { mutableIntStateOf(0) }
     var busy by remember { mutableStateOf(false) }
@@ -109,6 +113,7 @@ internal fun StudioProjectHistoryDialog(
         }
     }
 
+    val available = sessions
     val term = query.trim()
     val results by key(sessions, term, refresh) {
         produceState<List<StudioTaskSummary>?>(if (term.isEmpty()) sessions else null) {
@@ -123,7 +128,17 @@ internal fun StudioProjectHistoryDialog(
     }
     val groups = rememberConversationGroups(results.orEmpty())
     LaunchedEffect(error, term) { list.requestScrollToItem(0) }
-    ToolDialogFrame(if (taskScope.mode == TaskMode.CODE) "本机对话" else "工程对话", StudioSymbol.History, onClose,
+    if (showDrafts && available != null) {
+        StudioDraftBoxDialog(drafts, namespace, available, selected, busy, error,
+            onBack = { showDrafts = false; error = "" }, onClose = onClose,
+            onContinue = { id ->
+                when {
+                    id == selected -> onResumeCurrent()
+                    id == null -> onNew()
+                    else -> open(id, "")
+                }
+            })
+    } else ToolDialogFrame(if (taskScope.mode == TaskMode.CODE) "本机对话" else "工程对话", StudioSymbol.History, onClose,
         busy = busy || (results == null && error.isEmpty()), dismissEnabled = !busy,
         onRequestDismiss = { if (!busy) onClose() }) {
         val focus = LocalFocusManager.current
@@ -136,6 +151,12 @@ internal fun StudioProjectHistoryDialog(
                 trailingIcon = if (query.isEmpty()) null else ({
                     StudioIconButton(StudioSymbol.Close, "清空搜索", onClick = { query = "" })
                 }))
+            val count = sessions.orEmpty().count { hasDraft(it.sessionId) } + if (hasDraft(null)) 1 else 0
+            DraftBoxAction(count, enabled = !busy && available != null) {
+                focus.clearFocus()
+                error = ""
+                showDrafts = true
+            }
             StudioToolAction(StudioSymbol.Plus, if (hasDraft(null)) "继续草稿" else "新对话", enabled = !busy, action = onNew)
         }
         LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 10.dp)) {
