@@ -1,0 +1,50 @@
+package dev.aah
+
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.aah.StudioPublicWorkRecordFixture.ISOLATED
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Opt in on a fresh isolated phone only. The fixture uses an offline, completed conversation. */
+@RunWith(AndroidJUnit4::class)
+class StudioReplyCodeDeviceTest : StudioUiFixture() {
+    @Test fun fullScreenReturnsToTheFoldedBlockAndMessageActionsStillWork() {
+        assumeTrue(args.getString("studioUi") == "true" && args.getString("studioReplyCode") == "true")
+        assumeTrue(app.resources.configuration.screenWidthDp in 360..420)
+        val code = (1..1000).joinToString("\n") { "val example$it = $it" }
+        StudioPublicWorkRecordFixture.createChronicle(app, "```kotlin\n$code\n```")
+        withStudio(phone = true) {
+            click("历史对话")
+            click(ISOLATED)
+            find("任务指令")
+            scrollTo("全屏查看代码")
+            find("复制代码")
+            click("全屏查看代码")
+            find("退出全屏")
+            click("下一段代码")
+            find("上一段代码")
+            click("自动换行")
+            find("取消自动换行")
+            back()
+            find("全屏查看代码")
+            find("取消自动换行")
+            assertFalse(current().any { it.matches("上一段代码") || it.matches("退出全屏") })
+            click("全屏查看代码")
+            find("退出全屏")
+            assertFalse(current().any { it.matches("上一段代码") })
+            click("退出全屏")
+            scrollTo(ISOLATED)
+            val prompt = find(ISOLATED) { it.isLongClickable }
+            assertTrue(prompt.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
+            find("复制全文")
+            click("引用回复")
+            find("移除引用")
+            click("移除引用")
+            assertFalse(current().any { it.matches("移除引用") })
+        }
+    }
+}

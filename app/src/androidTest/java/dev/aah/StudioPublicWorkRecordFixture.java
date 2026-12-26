@@ -109,6 +109,10 @@ final class StudioPublicWorkRecordFixture {
     }
 
     static File createChronicle(Context context) throws Exception {
+        return createChronicle(context, ISOLATED_REPLY);
+    }
+
+    static File createChronicle(Context context, String isolatedReply) throws Exception {
         File file = new File(context.getFilesDir(), "studio-task.json");
         ModelVault vault = new ModelVault(context);
         if (file.exists() || new File(context.getFilesDir(), "task-history").exists()
@@ -155,7 +159,7 @@ final class StudioPublicWorkRecordFixture {
         StudioTaskExecution isolated = start(context, store, ISOLATED);
         StudioTaskTimeline isolatedSteps = new StudioTaskTimeline();
         observed(isolatedSteps, "read_skill", true, SECRET);
-        finish(isolated, isolatedSteps, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED, ISOLATED_REPLY);
+        finish(isolated, isolatedSteps, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED, isolatedReply);
         vault.save(new ProviderSettings(ENDPOINT, MODEL, "synthetic-no-real-key", ModelReasoningEffort.DEFAULT, null));
         return file;
     }
