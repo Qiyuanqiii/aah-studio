@@ -68,8 +68,8 @@ public final class SqliteFixtureActivity extends Activity {
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != EXPORT || resultCode != RESULT_OK || data == null) return;
-        Uri destination = data.getData();
-        if (!canExportTo(this, destination)) {
+        Uri destination = exportDocument(this, data.getData());
+        if (destination == null) {
             status.setText("Export failed: select a writable document");
             return;
         }
@@ -83,10 +83,15 @@ public final class SqliteFixtureActivity extends Activity {
         }
     }
 
-    static boolean canExportTo(Context context, Uri uri) {
-        return uri != null && ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())
-            && DocumentsContract.isDocumentUri(context, uri)
-            && context.checkUriPermission(uri, Process.myPid(), Process.myUid(),
-                Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED;
+    static Uri exportDocument(Context context, Uri uri) {
+        if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())
+                || uri.getAuthority() == null || !DocumentsContract.isDocumentUri(context, uri)) return null;
+        // ACTION_CREATE_DOCUMENT grants a single document. Never accept a tree or extra URI options.
+        String id = DocumentsContract.getDocumentId(uri);
+        if (id.isEmpty()) return null;
+        Uri document = DocumentsContract.buildDocumentUri(uri.getAuthority(), id);
+        if (!document.equals(uri)) return null;
+        return context.checkUriPermission(document, Process.myPid(), Process.myUid(),
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED ? document : null;
     }
 }

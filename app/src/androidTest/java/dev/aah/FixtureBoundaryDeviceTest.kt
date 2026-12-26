@@ -7,7 +7,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.IOException
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,8 +45,13 @@ class FixtureBoundaryDeviceTest {
         val ungranted = DocumentsContract.buildDocumentUri(
             "com.android.externalstorage.documents", "primary:Download/aah-no-grant.sqlite",
         )
-        for (uri in listOf(null, Uri.fromFile(app.cacheDir), Uri.parse("content://example.invalid/entry"), ungranted)) {
-            assertFalse(SqliteFixtureActivity.canExportTo(app, uri))
+        val tree = DocumentsContract.buildTreeDocumentUri(ungranted.authority!!, "primary:Download")
+        for (uri in listOf(
+            null, Uri.fromFile(app.cacheDir), Uri.parse("content://example.invalid/entry"), ungranted,
+            ungranted.buildUpon().fragment("extra").build(),
+            DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getDocumentId(ungranted)),
+        )) {
+            assertNull(SqliteFixtureActivity.exportDocument(app, uri))
         }
     }
 }
