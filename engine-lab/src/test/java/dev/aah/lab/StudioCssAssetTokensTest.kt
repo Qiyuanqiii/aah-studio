@@ -1,11 +1,45 @@
 package dev.aah.lab
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class StudioCssAssetTokensTest {
     private val svg = """<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>"""
+
+    @Test fun leadingBomDoesNotHideFirstImportInLinkedOrNestedStylesheets() {
+        val html = """<link rel="preload STYLESHEET" href="styles/a&amp;b.css">"""
+        val outer = "\uFEFF@import \"theme.css\";/* url(comment.svg) */".toByteArray()
+        val inner = "\uFEFF@import 'colors.css';p{content:'\\'url(quoted.svg)';background:url(logo.svg)}".toByteArray()
+        val seen = mutableListOf<String>()
+        val result = loadStudioWebAssets("index.html", html) { name, _ ->
+            seen += name
+            when (name) {
+                "styles/a&b.css" -> outer
+                "styles/theme.css" -> inner
+                "styles/colors.css" -> "body{}".toByteArray()
+                "styles/logo.svg" -> svg.toByteArray()
+                else -> null
+            }
+        }
+        assertEquals(listOf("styles/a&b.css", "styles/theme.css", "styles/colors.css", "styles/logo.svg"), seen)
+        assertFalse(result.incomplete)
+        assertArrayEquals(outer, result.assets.asset("styles/a&b.css")?.open()?.readBytes())
+        assertArrayEquals(inner, result.assets.asset("styles/theme.css")?.open()?.readBytes())
+    }
+
+    @Test fun embeddedOrRepeatedBomRemainsPartOfACssName() {
+        val html = "<link rel=stylesheet href='site.css'><style>\uFEFF@import 'inline.css';</style>" +
+            "<i style='\uFEFFurl(attribute.svg)'></i>"
+        val seen = mutableListOf<String>()
+        val result = loadStudioWebAssets("index.html", html) { name, _ ->
+            seen += name
+            "\uFEFF\uFEFF@import 'second.css';p{background:\uFEFFurl(embedded.svg)}".toByteArray()
+        }
+        assertEquals(listOf("site.css"), seen)
+        assertFalse(result.incomplete)
+    }
 
     @Test fun readsOnlyActualCssReferencesAcrossAllThreeStyleSources() {
         val css = """

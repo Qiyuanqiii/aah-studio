@@ -94,7 +94,8 @@ internal fun loadStudioWebAssets(
         if (kind.mime.substringBefore(';') == "text/css") {
             val css = try { Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString() }
             catch (_: CharacterCodingException) { incomplete = true; continue }
-            cssResources(css) { nested -> add(nested, relative) }
+            // Only a standalone sheet has a UTF-8 signature. Keep its stored bytes intact.
+            cssResources(css.removePrefix("\uFEFF")) { nested -> add(nested, relative) }
         }
     }
     return StudioWebAssetLoad(builder.build(), incomplete)
