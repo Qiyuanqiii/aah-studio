@@ -1,9 +1,15 @@
 package dev.aah;
 
 import android.app.Activity;
+import android.content.ContentResolver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.sqlite.SQLiteDatabase;
+import android.net.Uri;
 import android.os.Bundle;
+import android.os.Process;
+import android.provider.DocumentsContract;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -61,14 +67,26 @@ public final class SqliteFixtureActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != EXPORT || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if (requestCode != EXPORT || resultCode != RESULT_OK || data == null) return;
+        Uri destination = data.getData();
+        if (!canExportTo(this, destination)) {
+            status.setText("Export failed: select a writable document");
+            return;
+        }
         File source = getDatabasePath(DATABASE);
-        try (OutputStream output = getContentResolver().openOutputStream(data.getData(), "wt")) {
+        try (OutputStream output = getContentResolver().openOutputStream(destination, "wt")) {
             if (output == null) throw new IOException("Android did not open the selected destination");
             Files.copy(source.toPath(), output);
             status.setText("Exported " + DATABASE);
-        } catch (IOException failure) {
+        } catch (IOException | SecurityException failure) {
             status.setText("Export failed: " + failure.getMessage());
         }
+    }
+
+    static boolean canExportTo(Context context, Uri uri) {
+        return uri != null && ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())
+            && DocumentsContract.isDocumentUri(context, uri)
+            && context.checkUriPermission(uri, Process.myPid(), Process.myUid(),
+                Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == PackageManager.PERMISSION_GRANTED;
     }
 }
