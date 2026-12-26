@@ -504,10 +504,7 @@ open class CodingActivity : ComponentActivity() {
                         snackbar.currentSnackbarData?.dismiss()
                         val result = snackbar.showSnackbar("已清空草稿", actionLabel = "撤销",
                             duration = SnackbarDuration.Long)
-                        if (result == SnackbarResult.ActionPerformed && !drafts.has(inputKey)) {
-                            drafts[inputKey] = previous
-                            drafts.flush()
-                        }
+                        if (result == SnackbarResult.ActionPerformed) drafts.restoreIfEmpty(inputKey, previous)
                     }
                 }
                 fun leaveDraft() {
@@ -993,7 +990,11 @@ open class CodingActivity : ComponentActivity() {
                     } else SideEffect { findRequest = null }
                 }
                 if (showConversationHistory && modeScope != null) {
-                    StudioProjectHistoryDialog(modeScope, taskStore, displayedRecord?.sessionId, hasDraft = ::hasDraft,
+                    StudioProjectHistoryDialog(modeScope, taskStore, displayedRecord?.sessionId, drafts,
+                        onResumeCurrent = {
+                            showConversationHistory = false
+                            showMode(mode)
+                        },
                         onSelect = { record, term ->
                             restoreSession(record)
                             if (term.isNotEmpty()) findIn(record, term)
