@@ -1,6 +1,9 @@
 package dev.aah.lab
 
 import org.eclipse.jgit.api.Git
+import org.eclipse.jgit.dircache.DirCacheEditor
+import org.eclipse.jgit.dircache.DirCacheEntry
+import org.eclipse.jgit.lib.FileMode
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -292,6 +295,36 @@ class ProjectGitStatusTest {
             assertFalse("untracked" in working.text)
             assertEquals("", reader().diff(project.entry(), staged = false, path = "src-extra", offset = 0).text)
             assertEquals(working, reader().diff(project.entry(), staged = false, path = "src", offset = 0))
+        }
+    }
+
+    @Test fun aProviderContentEditPreservesTheExecutableModeFromTheIndex() {
+        val project = temporary.newFolder()
+        val path = "app/gradlew"
+        val wrapper = project.resolve("app").apply { mkdir() }.resolve("gradlew")
+        Git.init().setDirectory(project).call().use { git ->
+            wrapper.writeText("build\n")
+            git.add().addFilepattern(path).call()
+            git.commit().setMessage("initial").setAuthor("Test", "test@example.com")
+                .setCommitter("Test", "test@example.com").call()
+
+            // Stage the executable bit in the index, even on a non-POSIX test host.
+            val editor = git.repository.lockDirCache().editor()
+            editor.add(object : DirCacheEditor.PathEdit(path) {
+                override fun apply(entry: DirCacheEntry) { entry.fileMode = FileMode.EXECUTABLE_FILE }
+            })
+            assertTrue(editor.commit())
+            wrapper.appendText("test\n")
+            val indexBytes = project.resolve(".git/index").readBytes()
+            val staged = reader().diff(project.entry(), staged = true, path = path, offset = 0).text
+            assertTrue(staged, "old mode 100644\nnew mode 100755" in staged)
+            val working = reader().diff(project.entry(), staged = false, path = path, offset = 0).text
+            assertTrue(working, working.lineSequence().any { it.startsWith("index ") && it.endsWith(" 100755") })
+            assertFalse(working, "old mode " in working || "new mode " in working)
+            assertTrue(working, "+test\n" in working)
+            assertEquals("MM $path", readStatus(project))
+            assertEquals("build\ntest\n", wrapper.readText())
+            assertArrayEquals(indexBytes, project.resolve(".git/index").readBytes())
         }
     }
 

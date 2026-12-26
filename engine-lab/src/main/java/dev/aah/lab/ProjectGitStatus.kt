@@ -95,11 +95,15 @@ internal class ProjectGitStatus(
         require(offset in 0..MAX_DIFF_CHARS) { "Git 差异续页位置无效" }
         return withRepository(root, "差异") { repository, rootChildren ->
             val paths = DiffPaths(path, staged)
+            val executablePaths = mutableSetOf<String>()
             val index = repository.readDirCache()
             for (position in 0 until index.entryCount) {
                 checkCancelled()
                 val entry = index.getEntry(position)
                 if (!paths.allows(entry.pathString, directory = false)) continue
+                // SAF exposes bytes, not POSIX permissions. For unstaged patches, use the
+                // index's execute bit instead of inventing a mode change for a content edit.
+                if (!staged && entry.fileMode == FileMode.EXECUTABLE_FILE) executablePaths += entry.pathString
                 if (entry.stage != 0) throw ProjectAccessException("Git 索引中有未合并的文件 ${displayPath(entry.pathString)}，请使用 git_status 查看")
                 if (!staged && (entry.fileMode == FileMode.SYMLINK || entry.fileMode == FileMode.GITLINK)) {
                     throw ProjectAccessException("Git 无法通过所选文件提供程序核实符号链接或子模块 ${displayPath(entry.pathString)}")
@@ -120,7 +124,8 @@ internal class ProjectGitStatus(
                         formatter.scan(headTree, indexTree)
                     }
                 } else {
-                    formatter.scan(indexTree, ProviderTreeIterator(repository, entries(rootChildren, "", setOf(root.id))))
+                    val documents = entries(rootChildren, "", setOf(root.id), executablePaths)
+                    formatter.scan(indexTree, ProviderTreeIterator(repository, documents))
                 }
 
                 val text = StringBuilder()
@@ -361,11 +366,16 @@ internal class ProjectGitStatus(
         }
     }
 
-    private fun entries(documents: Map<String, GitStatusEntry>, prefix: String, ancestors: Set<String>): Array<WorkingTreeIterator.Entry> =
+    private fun entries(
+        documents: Map<String, GitStatusEntry>,
+        prefix: String,
+        ancestors: Set<String>,
+        executablePaths: Set<String> = emptySet(),
+    ): Array<WorkingTreeIterator.Entry> =
         documents.values.filterNot { it.name == Constants.DOT_GIT }.map { document ->
             val path = prefix + document.name
             if (document.directory) directoryPaths += path
-            ProviderFile(document, path, ancestors)
+            ProviderFile(document, path, ancestors, executablePaths)
         }.toTypedArray()
 
     private fun stream(document: GitStatusEntry, path: String): InputStream {
@@ -405,6 +415,7 @@ internal class ProjectGitStatus(
         val document: GitStatusEntry,
         val path: String,
         val ancestors: Set<String>,
+        val executablePaths: Set<String>,
     ) : WorkingTreeIterator.Entry() {
         private val size by lazy {
             document.size ?: propagateReadError {
@@ -422,7 +433,11 @@ internal class ProjectGitStatus(
         }
 
         override fun getName(): String = document.name
-        override fun getMode(): FileMode = if (document.directory) FileMode.TREE else FileMode.REGULAR_FILE
+        override fun getMode(): FileMode = when {
+            document.directory -> FileMode.TREE
+            path in executablePaths -> FileMode.EXECUTABLE_FILE
+            else -> FileMode.REGULAR_FILE
+        }
         override fun getLength(): Long = if (document.directory) 0 else size
         override fun getLastModifiedInstant(): Instant = Instant.EPOCH
 
@@ -481,7 +496,9 @@ internal class ProjectGitStatus(
             if (entry.document.id in entry.ancestors || entry.ancestors.size >= 80) {
                 throw ProjectAccessException("Git 工作区目录包含循环引用或层级过深：${entry.path}")
             }
-            return ProviderTreeIterator(this, entries(children(entry.document), entry.path + "/", entry.ancestors + entry.document.id))
+            return ProviderTreeIterator(this, entries(
+                children(entry.document), entry.path + "/", entry.ancestors + entry.document.id, entry.executablePaths,
+            ))
         }
 
         override fun compareMetadata(entry: DirCacheEntry): MetadataDiff = when {
