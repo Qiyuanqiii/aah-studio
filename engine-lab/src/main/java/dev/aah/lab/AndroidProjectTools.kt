@@ -195,10 +195,14 @@ internal class AndroidProjectTools(
         }
     }
 
-    override fun readFile(path: String): String = buildString {
-        val page = tree.readRepositoryPage(path, ProjectTextPosition(), 12_000, Int.MAX_VALUE)
-        append(page.content)
-        page.next?.let { append("\n[Continues. Use read_project_lines with first_line=${it.line} and first_column=${it.column}]") }
+    override fun readFile(path: String): String = fileReceipt(path, workflow = false)
+
+    override fun readWorkflowFile(path: String): String = fileReceipt(path, workflow = true)
+
+    private fun fileReceipt(path: String, workflow: Boolean): String {
+        val first = ProjectTextPosition()
+        return tree.readRepositoryPage(path, first, 12_000, Int.MAX_VALUE)
+            .projectTextReceipt(first, numbered = false, workflow = workflow)
     }
 
     override fun readProjectLines(path: String, firstLine: Int): String = readProjectLines(path, firstLine, 1)
@@ -206,19 +210,17 @@ internal class AndroidProjectTools(
     override fun readProjectLines(path: String, firstLine: Int, firstColumn: Int): String =
         readProjectLines(path, firstLine, firstColumn, PROJECT_PAGE_LINES, PROJECT_PAGE_CHARS)
 
-    override fun readProjectLines(path: String, firstLine: Int, firstColumn: Int, maxLines: Int, maxChars: Int): String = buildString {
+    override fun readProjectLines(path: String, firstLine: Int, firstColumn: Int, maxLines: Int, maxChars: Int): String =
+        linesReceipt(path, firstLine, firstColumn, maxLines, maxChars, workflow = false)
+
+    override fun readWorkflowLines(path: String, firstLine: Int, firstColumn: Int, maxLines: Int, maxChars: Int): String =
+        linesReceipt(path, firstLine, firstColumn, maxLines, maxChars, workflow = true)
+
+    private fun linesReceipt(path: String, firstLine: Int, firstColumn: Int, maxLines: Int, maxChars: Int, workflow: Boolean): String {
         checkProjectPageLimits(maxLines, maxChars)
-        val page = tree.readRepositoryPage(path, ProjectTextPosition(firstLine, firstColumn), maxChars, maxLines)
-        if (page.content.isNotEmpty()) {
-            val lines = page.content.lines()
-            val trailingNewline = page.content.last() in "\r\n"
-            for (index in 0 until if (trailingNewline) lines.lastIndex else lines.size) {
-                append(firstLine + index)
-                if (index == 0 && firstColumn != 1) append(':').append(firstColumn)
-                append(' ').appendLine(lines[index])
-            }
-        }
-        page.next?.let { append("[Continues. Use first_line=${it.line} and first_column=${it.column}]") }
+        val first = ProjectTextPosition(firstLine, firstColumn)
+        return tree.readRepositoryPage(path, first, maxChars, maxLines)
+            .projectTextReceipt(first, numbered = true, workflow = workflow)
     }
 
     override fun writeFile(path: String, content: String): String {

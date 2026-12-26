@@ -38,6 +38,10 @@ interface SampleTools {
     fun compileTest(): String = throw UnsupportedOperationException()
     fun listFiles(): String = throw UnsupportedOperationException()
     fun readFile(path: String): String = throw UnsupportedOperationException()
+    // Nested workflow receipts have a smaller JSON-encoded byte budget than direct tools.
+    fun readWorkflowFile(path: String): String = readFile(path)
+    fun readWorkflowLines(path: String, firstLine: Int, firstColumn: Int, maxLines: Int, maxChars: Int): String =
+        readProjectLines(path, firstLine, firstColumn, maxLines, maxChars)
     fun writeFile(path: String, content: String): String = throw UnsupportedOperationException()
     suspend fun runScript(script: String, path: String): String = throw UnsupportedOperationException()
     fun readProjectLines(path: String, firstLine: Int): String = throw UnsupportedOperationException()
@@ -1218,7 +1222,12 @@ class EngineSession @JvmOverloads constructor(
             toolStarted: ((String) -> (JsonObject?) -> Unit)? = null,
             authorize: suspend (String, JsonObject) -> Unit,
         ): suspend (String, JsonObject) -> String {
-            val dispatch = projectWorkflowDispatch(mode, tools, enableProjectScripts, enableGradleJobs,
+            val nestedTools = object : SampleTools by tools {
+                override fun readFile(path: String) = tools.readWorkflowFile(path)
+                override fun readProjectLines(path: String, firstLine: Int, firstColumn: Int, maxLines: Int, maxChars: Int) =
+                    tools.readWorkflowLines(path, firstLine, firstColumn, maxLines, maxChars)
+            }
+            val dispatch = projectWorkflowDispatch(mode, nestedTools, enableProjectScripts, enableGradleJobs,
                 extensionTools, gate, log, onToolResult, admitTool, toolStarted = toolStarted, authorize = authorize)
             return { name, args ->
                 val result = dispatch(name, args)
