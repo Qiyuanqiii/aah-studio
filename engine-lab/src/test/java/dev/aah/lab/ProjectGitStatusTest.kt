@@ -86,6 +86,75 @@ class ProjectGitStatusTest {
         }
     }
 
+    @Test fun intentToAddIsAWorkingAdditionNotStagedContent() {
+        val project = temporary.newFolder()
+        val path = "nested/feature.txt"
+        val file = project.resolve("nested").apply { mkdir() }.resolve("feature.txt")
+        val index = project.resolve(".git/index")
+        // Git 2.56: git init; mkdir nested; touch nested/feature.txt; git add -N nested/feature.txt.
+        // JGit reads extended index flags but exposes no public setter for intent-to-add.
+        val intentIndex = java.util.Base64.getDecoder().decode(
+            "RElSQwAAAAMAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACBpAAAAAAAAAAAAAAAAOad4puy0dZD" +
+                "S4sprnda2MLkjFORQBIgAG5lc3RlZC9mZWF0dXJlLnR4dAAAAAAAAEk2YqleM6OGjRdCBV8z4GjMoIAh",
+        )
+        // Same index after git update-index --skip-worktree nested/feature.txt.
+        val skippedIntentIndex = java.util.Base64.getDecoder().decode(
+            "RElSQwAAAAMAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACBpAAAAAAAAAAAAAAAAOad4puy0dZD" +
+                "S4sprnda2MLkjFORQBJgAG5lc3RlZC9mZWF0dXJlLnR4dAAAAAAAAMgSzH2KCFuyX9NLL8/pTDBnhc+V",
+        )
+        Git.init().setDirectory(project).call().use { git ->
+            fun patch(staged: Boolean, selected: String = "") =
+                reader().diff(project.entry(), staged = staged, path = selected, offset = 0).text
+            // A regular empty tracked entry has the same object ID, but is not a placeholder.
+            file.writeText("")
+            git.add().addFilepattern(path).call()
+            assertTrue("new file mode" in patch(true))
+            assertEquals("", patch(false))
+
+            index.writeBytes(skippedIntentIndex)
+            assertEquals("", readStatus(project))
+            assertEquals("", patch(false))
+            assertEquals("", patch(true))
+            index.writeBytes(intentIndex)
+            assertEquals(" A $path", readStatus(project))
+            assertEquals("", patch(true))
+            assertTrue("new file mode" in patch(false))
+            file.writeText("first line\n")
+            project.resolve("nested/untracked.txt").writeText("not part of the patch\n")
+            val working = patch(false)
+            assertTrue(working, "--- /dev/null\n+++ b/$path" in working && "+first line" in working)
+            assertFalse(working, "untracked" in working)
+            assertEquals(working, patch(false, "nested"))
+            assertEquals("", patch(false, "nested/untracked.txt"))
+            assertArrayEquals(intentIndex, index.readBytes())
+
+            assertTrue(file.delete())
+            assertEquals("", patch(true))
+            assertTrue("deleted file mode" in patch(false))
+            assertArrayEquals(intentIndex, index.readBytes())
+
+            // Former HEAD content is staged for deletion if re-added with intent only.
+            file.writeText("old body\n")
+            git.add().addFilepattern(path).call()
+            git.commit().setMessage("track file").setAuthor("Test", "test@example.com")
+                .setCommitter("Test", "test@example.com").call()
+            index.writeBytes(intentIndex)
+            val status = readStatus(project)
+            val stagedDeletion = patch(true)
+            val workingAddition = patch(false)
+            assertTrue(status, "DA $path" in status.lines())
+            assertTrue(stagedDeletion, "deleted file mode" in stagedDeletion && "-old body" in stagedDeletion)
+            assertTrue(workingAddition, "new file mode" in workingAddition && "+old body" in workingAddition)
+            assertArrayEquals(intentIndex, index.readBytes())
+
+            index.writeBytes(skippedIntentIndex)
+            assertTrue("D  $path" in readStatus(project).lines())
+            assertEquals(stagedDeletion, patch(true))
+            assertEquals("", patch(false))
+            assertArrayEquals(skippedIntentIndex, index.readBytes())
+        }
+    }
+
     @Test fun pagesLargeStatusWithoutLosingEntries() {
         val status = (1..2_000).joinToString("\n") { "?? src/new-file-$it.kt" }
         val text = buildString {
