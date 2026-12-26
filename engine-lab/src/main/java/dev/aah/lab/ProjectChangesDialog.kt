@@ -21,9 +21,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
-import org.eclipse.jgit.diff.HistogramDiff
-import org.eclipse.jgit.diff.RawText
-import org.eclipse.jgit.diff.RawTextComparator
 import java.text.DateFormat
 import java.util.Date
 
@@ -281,19 +278,11 @@ internal fun FileChangeDiff(change: ProjectChangeJournal.Change) = key(change) {
     }
 }
 
-private class LineDiff(old: String, new: String) {
-    val before = RawText(old.toByteArray())
-    val after = RawText(new.toByteArray())
-    val edits = HistogramDiff().apply { setFallbackAlgorithm(null) }.diff(RawTextComparator.DEFAULT, before, after)
-}
-
 @Composable
-private fun DiffLine(source: RawText, index: Int, added: Boolean) {
+private fun DiffLine(source: ProjectDiffLines, index: Int, added: Boolean) {
     val visual = LocalStudioVisuals.current
     val marker = if (added) visual.onDiffAdded else visual.onDiffRemoved
-    val line = remember(source, index) {
-        source.getString(index).replace("\r", "␍") + if (index == source.size() - 1 && source.isMissingNewlineAtEnd) " ⟨无行尾换行⟩" else ""
-    }
+    val line = remember(source, index) { source.displayLine(index) }
     val label = remember(index, line, marker, added) {
         buildAnnotatedString {
             append((index + 1).toString().padStart(4))
