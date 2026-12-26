@@ -87,57 +87,6 @@ internal fun StudioTextDialog(
     }
 }
 
-internal data class ReplyBlock(val content: String, val code: Boolean)
-
-// Keep fenced code as literal text. No model-provided markup is run as HTML.
-internal fun replyBlocks(text: String): List<ReplyBlock> = buildList {
-    // Match lineSequence()'s CR/LF normalization, but only slice the final blocks.
-    val body = if ('\r' in text) text.replace("\r\n", "\n").replace('\r', '\n') else text
-    var openingFenceLength = 0
-    var blockStart = -1
-    var blockEnd = 0
-    var nonblank = false
-    fun flush() {
-        val code = openingFenceLength > 0
-        if (blockStart >= 0 && (code || nonblank)) {
-            var start = blockStart
-            var end = blockEnd
-            if (!code) {
-                while (start < end && body[start] == '\n') start++
-                while (end > start && body[end - 1] == '\n') end--
-            }
-            add(ReplyBlock(body.substring(start, end), code))
-        }
-        blockStart = -1
-        nonblank = false
-    }
-    var lineStart = 0
-    while (true) {
-        val lineEnd = body.indexOf('\n', lineStart).let { if (it < 0) body.length else it }
-        var first = lineStart
-        while (first < lineEnd && body[first].isWhitespace()) first++
-        var fenceEnd = first
-        while (fenceEnd < lineEnd && body[fenceEnd] == '`') fenceEnd++
-        val fenceLength = fenceEnd - first
-        // Only a fence at least as long as the opener, with no trailing text, closes code.
-        if (openingFenceLength > 0 && fenceLength >= openingFenceLength) {
-            while (fenceEnd < lineEnd && body[fenceEnd].isWhitespace()) fenceEnd++
-        }
-        if (fenceLength >= 3 && (openingFenceLength == 0 ||
-                (fenceLength >= openingFenceLength && fenceEnd == lineEnd))) {
-            flush()
-            openingFenceLength = if (openingFenceLength == 0) fenceLength else 0
-        } else {
-            if (blockStart < 0) blockStart = lineStart
-            blockEnd = lineEnd
-            nonblank = nonblank || first < lineEnd
-        }
-        if (lineEnd == body.length) break
-        lineStart = lineEnd + 1
-    }
-    flush()
-}
-
 private val inline = Regex("`[^`\\n]+`|\\*\\*[^*\\n]+\\*\\*|(?<![\\w./-])(?:[\\w.-]++/)+[\\w.-]+\\.[a-zA-Z0-9]+").toPattern()
 private val listStart = Regex("^(\\s*)[-*] ").toPattern()
 private val boldReply = SpanStyle(fontWeight = FontWeight.Bold)
@@ -187,13 +136,16 @@ internal fun replyStyles(text: String, literal: SpanStyle): AnnotatedString {
 }
 
 @Composable
-internal fun StudioReply(text: String) {
+internal fun StudioReply(text: String) = StudioReply(remember(text) { replyBlocks(text) })
+
+@Composable
+internal fun StudioReply(blocks: List<ReplyBlock>) {
     val colors = MaterialTheme.colorScheme
     val literal = SpanStyle(fontFamily = FontFamily.Monospace, color = colors.onPrimaryContainer,
         background = colors.primaryContainer.copy(alpha = .62f))
     SelectionContainer {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            for (block in remember(text) { replyBlocks(text) }) {
+            for (block in blocks) {
                 if (block.code) {
                     Box(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(colors.surfaceContainerLow)) {
                         Text(block.content, Modifier.horizontalScroll(rememberScrollState()).padding(14.dp),

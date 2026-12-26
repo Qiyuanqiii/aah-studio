@@ -213,7 +213,7 @@ private fun StudioTaskResult(
                 if (isLiveReply) {
                     key(record?.changeId, record?.run?.attempt, live?.requestId) { StudioLiveReply(visibleReply) }
                 } else if (savedReply != null) {
-                    StudioArchivedMessageText(visibleReply) { visible -> StudioReply(visible) }
+                    StudioArchivedReply(visibleReply)
                 } else StudioReply(visibleReply)
             }
         }
