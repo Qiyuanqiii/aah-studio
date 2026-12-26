@@ -34,6 +34,36 @@ class StudioCodeFieldTest {
             indentCode(TextFieldValue(text, TextRange(4, 11)), remove = true))
     }
 
+    @Test fun outdentCannotJoinSeparateCrAndLfAcrossABlankLine() {
+        for (indent in listOf(" ", "    ", "\t")) {
+            val text = "a\r$indent\nb"
+            val expected = "a\r\r\nb"
+            val next = text.indexOf('b')
+            val ranges = listOf(
+                TextRange(2, next) to TextRange(2, 4),
+                TextRange(next, 2) to TextRange(4, 2),
+                TextRange(2, next - 1) to TextRange(2),
+                TextRange(0, next - 1) to TextRange(0, 2),
+                TextRange(next - 1) to TextRange(2),
+            )
+            for ((before, after) in ranges) {
+                val source = TextFieldValue(text, before)
+                val edited = indentCode(source, remove = true)
+                assertEquals(TextFieldValue(expected, after), edited)
+                assertEquals(StudioCodePosition(2, 1), StudioCodeLines(edited.text).cursorAt(4))
+                assertEquals(edited, indentCode(edited, remove = true))
+            }
+        }
+    }
+
+    @Test fun outdentCountsEachProtectedBreakAndLeavesOtherDelimitersAlone() {
+        val text = "a\r\r    \n\nb\r\t\n    c\r\n    \n"
+        val expected = "a\r\r\r\n\nb\r\r\nc\r\n\n"
+        val edited = indentCode(TextFieldValue(text, TextRange(text.length, 0)), remove = true)
+        assertEquals(TextFieldValue(expected, TextRange(expected.length, 0)), edited)
+        assertEquals(StudioCodeLines(text).lineBreaks, StudioCodeLines(edited.text).lineBreaks)
+    }
+
     @Test fun sparseIndexPreservesUtf16PositionsAtBlockAndNewlineBoundaries() {
         val testTexts = listOf("", "字🚀\r\n\r\n\n\tmore\r",
             ("x".repeat(511) + "\n").repeat(4), "x".repeat(510) + "🚀\r\n" + "\n".repeat(1024),
