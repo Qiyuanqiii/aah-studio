@@ -44,6 +44,10 @@ internal class StudioConversationSource(
         store.conversationReply(scope, sessionId, changeId)
     }
 
+    suspend fun bookmarks(items: Set<StudioBookmark>) = withContext(Dispatchers.IO) {
+        store.bookmarkRows(scope, sessionId, changeId, items)
+    }
+
     fun workReader(id: String): StudioWorkPageReader = { before ->
         withContext(Dispatchers.IO) { store.publicWorkPage(scope, sessionId, id, before = before) }
     }
@@ -77,7 +81,7 @@ internal fun StudioSavedConversationReply(
 @Composable
 internal fun StudioHistoricalConversation(
     source: StudioConversationSource, reader: StudioConversationReader,
-    onMessage: (StudioMessage) -> Unit, onReadingArchive: () -> Unit,
+    onMessage: (String?, StudioMessage) -> Unit, onReadingArchive: () -> Unit,
 ) {
     val cursors = reader.cursors
     val cursor = cursors.lastOrNull()
@@ -131,7 +135,9 @@ internal fun StudioHistoricalConversation(
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val question = remember(turn.task) { redactTaskText(turn.task) }
                 StudioArchivedMessageText(question) { pageText ->
-                    StudioPrompt(pageText, StudioMessage(question, fromUser = true), onMessage)
+                    StudioPrompt(pageText, StudioMessage(question, fromUser = true), reader, turn.changeId) {
+                        onMessage(turn.changeId, it)
+                    }
                 }
                 if (turn.hasWork) {
                     var open by remember { mutableStateOf(false) }
@@ -146,11 +152,13 @@ internal fun StudioHistoricalConversation(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         DeskBrandMark(24.dp)
-                        Column(Modifier.weight(1f).studioPhotoBacking(12.dp, 10.dp),
+                        Column(Modifier.weight(1f).bookmarkTarget(reader, turn.changeId, false).studioPhotoBacking(12.dp, 10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("AAH", style = MaterialTheme.typography.titleSmall)
+                            StudioReplyAuthor(reader, turn.changeId)
                             val answer = remember(reply) { redactTaskText(reply) }
-                            StudioArchivedReply(answer, reader, turn.changeId) { onMessage(StudioMessage(answer, fromUser = false)) }
+                            StudioArchivedReply(answer, reader, turn.changeId) {
+                                onMessage(turn.changeId, StudioMessage(answer, fromUser = false))
+                            }
                         }
                     }
                 }
