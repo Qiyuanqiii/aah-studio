@@ -76,6 +76,7 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
             }
         }
         var before = sample(tabs.first())
+        capture("conversation")
         for (tab in tabs.drop(1) + tabs.first()) {
             tap(tab)
             val after = sample(tab)
@@ -99,8 +100,11 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
         val firstUse = args.getString("studioUiEmpty") == "true"
         if (firstUse) {
             click("输入任务")
-            // Focus is reported before the keyboard moves the draft and hides the phone tabs.
-            settledBounds(draft) { it.isFocused }
+            // On CI the soft keyboard is forced on. Focus alone can precede its first frame.
+            val expectKeyboard = args.containsKey("studioCiProfile")
+            settledBounds(draft) { field ->
+                field.isFocused && (!expectKeyboard || current().none { it.matches("作品") })
+            }
             if (current().none { it.matches("作品") && it.refresh() && it.isVisibleToUser }) back()
         }
         tap("作品")
