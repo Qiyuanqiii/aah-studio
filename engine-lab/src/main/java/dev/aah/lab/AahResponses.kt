@@ -5,7 +5,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.*
 
 internal data class AahCall(val id: String, val name: String, val arguments: JsonObject)
-internal data class AahBatch(val calls: Collection<AahCall>, val answer: String?)
+internal data class AahBatch(val calls: Collection<AahCall>, val answer: String?, val refusal: String? = null)
 
 /** In-memory Responses history for one run. Only completed batches enter the history. */
 internal class AahResponses(private val turn: AgentTurn) {
@@ -108,6 +108,7 @@ internal class AahResponses(private val turn: AgentTurn) {
         val calls = linkedMapOf<String, AahCall>()
         var hasCalls = false
         val answer = StringBuilder()
+        var refusal: StringBuilder? = null
         for (value in output) {
             val item = value as? JsonObject ?: invalid()
             val status = item["status"]
@@ -131,16 +132,25 @@ internal class AahResponses(private val turn: AgentTurn) {
                 }
                 "message" -> {
                     if (item.string("role") != "assistant") invalid()
-                    val content = item.textParts("content", "output_text")
+                    val phase = item["phase"]
+                    val final = when (phase) {
+                        null, JsonNull, JsonPrimitive("final_answer") -> true
+                        JsonPrimitive("commentary"), JsonPrimitive("partial_answer") -> false
+                        else -> invalid()
+                    }
+                    val content = if (final) item.textParts("content", "output_text", "refusal")
+                        else item.textParts("content", "output_text")
                     replay["role"] = JsonPrimitive("assistant")
                     replay["content"] = content
-                    val phase = item["phase"]
                     if (phase != null && phase != JsonNull) replay["phase"] = phase
-                    when (phase) {
-                        null, JsonNull, JsonPrimitive("final_answer") ->
-                            content.forEach { answer.append(it.jsonObject.string("text")) }
-                        JsonPrimitive("commentary"), JsonPrimitive("partial_answer") -> Unit
-                        else -> invalid()
+                    if (final) for (part in content) {
+                        val fields = part.jsonObject
+                        if (fields["type"] == JsonPrimitive("refusal")) {
+                            val reason = refusal ?: StringBuilder().also { refusal = it }
+                            reason.append(fields.string("refusal"))
+                        } else {
+                            answer.append(fields.string("text"))
+                        }
                     }
                 }
                 "function_call" -> {
@@ -165,6 +175,8 @@ internal class AahResponses(private val turn: AgentTurn) {
             }
             items.add(JsonObject(replay))
         }
+        // A validated refusal is terminal for the entire batch: no history, tool calls or repair.
+        refusal?.let { return AahBatch(emptyList(), null, it.toString().ifBlank { "模型拒绝了本次请求" }) }
         if (!hasCalls && answer.isBlank()) throw IOException("模型未返回有效的最终答复")
         history.batch(items, calls.values)
         checkpoints?.commit(items.firstOrNull())
@@ -203,7 +215,8 @@ internal class AahResponses(private val turn: AgentTurn) {
             if (type !in allowed) invalid()
             buildJsonObject {
                 put("type", type)
-                put("text", part.string("text"))
+                val field = if (type == "refusal") "refusal" else "text"
+                put(field, part.string(field))
                 if (type == "output_text") (part["annotations"] as? JsonArray)?.let { put("annotations", it) }
             }
         })
