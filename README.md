@@ -10,15 +10,15 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 
 ## 快速开始
 
-**公开安装包 v0.1.0 Beta** · [下载 ARM64 APK](https://github.com/Qiyuanqiii/aah-studio/releases/download/v0.1.0-beta.1/AAH-Studio-v0.1.0-beta.1-arm64-v8a.apk) · [更新说明与校验文件](https://github.com/Qiyuanqiii/aah-studio/releases/tag/v0.1.0-beta.1)
+**公开安装包 v0.1.2 Beta** · [下载 ARM64 APK](https://github.com/Qiyuanqiii/aah-studio/releases/download/v0.1.2-beta.1/AAH-Studio-v0.1.2-beta.1-arm64-v8a.apk) · [更新说明与校验文件](https://github.com/Qiyuanqiii/aah-studio/releases/tag/v0.1.2-beta.1)
 
-主线源码为 [v0.1.2 Beta](docs/STUDIO_0_1_2_SPEC.md)。内置工程重复构建会复用未变化的编译结果和依赖资源，每次仍执行 JUnit。任务详情可查看模型输入缓存命中率、统计覆盖和平均首段等待时间。[双引擎实测](docs/STUDIO_PERFORMANCE_012.md)
+本版支持[多工程任务和 Git 逐文件审批](docs/STUDIO_0_1_1_SPEC.md)。[内置构建器](docs/STUDIO_0_1_2_SPEC.md)会复用未变化的编译结果和依赖资源，每次仍执行所选 JUnit 测试。任务详情可查看模型输入缓存命中率、统计覆盖和平均首段等待时间。[双引擎实测](docs/STUDIO_PERFORMANCE_012.md)
 
 支持 Android 11 及以上的 ARM64 手机和平板。安装后打开「AAH 编程助手」，点「连接模型」，输入自己的 API Key 并保存。也可以直接打开 [Compose 计数器](samples/compose-counter)或 [Pocket Snake 示例](samples/pocket-snake)，离线构建并安装调试 APK。
 
 本地调试可单独启用 [ChatGPT 方案连接实验](docs/CHATGPT_LOCAL.md)，与 API Key 分开保存、手动切换。默认关闭，尚未完成真实账户和设备验收。
 
-这是首个提供安装包的公开 Beta，版本号从 0.1.0 开始。此前自行编译或从 Actions 下载的调试包与 Beta 签名不同，无法直接覆盖安装。卸载会清除应用私有数据，请先导出所需工程和文件。
+**从 v0.1.0 公开版升级**　直接安装新版 APK 即可。自行编译或从 Actions 下载的调试包与公开版签名不同，无法直接覆盖安装。卸载会清除应用私有数据，请先导出所需工程和文件。
 
 在「设置 → 新任务引擎」选择 **AAH** 或 **Codex**。选择立即保存，切换引擎无需重新填写 API Key。默认使用 Codex。已排队、暂停和重试的任务沿用提交时的引擎，可以在任务详情中核对。两个引擎使用同一套模型设置、工具审批和端侧编译器。
 
@@ -57,6 +57,8 @@ AAH Studio 在 Android 设备上提供可切换的 **AAH 原生 Kotlin 引擎**�
 - 最近一次任务日志及工作区保存在应用私有目录。联网运行时会把任务和所调用工具的回执发送至所配置的模型服务。
 
 ### 在提示词中使用变量
+
+此功能在 v0.1.2 Beta 发布标签之后[合入主线](https://github.com/Qiyuanqiii/aah-studio/pull/102)，目前需从主线源码构建。
 
 在「提示词 → 新建」里点「添加变量」，或直接输入 `请用 {{编程语言|Kotlin}} 实现{{功能名称}}，并为{{功能名称}}编写测试。` 空白编辑页也可点「填入模板示例」试用。
 
