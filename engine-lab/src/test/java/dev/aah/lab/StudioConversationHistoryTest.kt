@@ -1,0 +1,122 @@
+package dev.aah.lab
+
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class StudioConversationHistoryTest {
+    @get:Rule val root = TemporaryFolder()
+    private val scope = StudioTaskScope(TaskMode.CODE, null, "https://example.test/responses", "model")
+    private fun store() = StudioTaskStore(root.root.resolve("studio-task.json"))
+
+    private fun add(title: String, reply: String = "ok") =
+        store().save(StudioTaskRecord(scope, title).complete(reply, scope))
+
+    @Test fun preferencesSurviveReopenAndLaterTurnsWithoutEditingMessagesOrChangingSelection() {
+        val original = add("first request")
+        val current = add("second request")
+        val id = original.sessionId
+        store().updateConversation(scope, id, pinned = true, title = "  新标题  ")
+        assertEquals(current, store().load())
+        assertEquals(original, store().load(scope, id))
+        assertEquals(original.updatedAtMillis, store().recent(scope).first().updatedAtMillis)
+        store().save(original.forNext("another request", scope, false).complete("reply", scope))
+        val row = store().recent(scope).first()
+        assertEquals("新标题", row.task)
+        assertEquals("first request", row.originalTitle)
+        assertTrue(row.pinned)
+        store().updateConversation(scope, id, pinned = false, title = row.originalTitle)
+        assertFalse(store().recent(scope).first().pinned)
+        assertEquals("first request", store().recent(scope).first().task)
+    }
+
+    @Test fun refusesWrongScopeAndInvalidNames() {
+        val id = add("private").sessionId
+        for (other in listOf(scope.copy(model = "other"), scope.copy(target = "other"), scope.copy(planProfile = "other"))) {
+            assertThrows(IllegalStateException::class.java) { store().updateConversation(other, id, true) }
+            assertTrue(store().recent(other).isEmpty())
+        }
+        for (invalid in listOf(" ", "a\nb", "😄".repeat(121))) {
+            assertThrows(IllegalArgumentException::class.java) { store().updateConversation(scope, id, title = invalid) }
+        }
+        store().updateConversation(scope, id, title = "😄".repeat(120))
+        assertEquals("😄".repeat(120), store().recent(scope).single().task)
+        store().updateConversation(scope, id, title = "标题 sk-example123")
+        assertFalse(store().recent(scope).single().task.contains("sk-example123"))
+    }
+
+    @Test fun pinnedConversationStaysAccessibleOutsideRecentWindow() {
+        val original = add("keep")
+        store().updateConversation(scope, original.sessionId, true)
+        repeat(26) { add("task $it") }
+        val rows = store().recent(scope)
+        assertEquals(25, rows.size)
+        assertEquals(original.sessionId, rows.first().sessionId)
+        assertEquals(original, store().select(scope, original.sessionId))
+        store().updateConversation(scope, original.sessionId, false)
+        add("next")
+        assertEquals(24, store().recent(scope).size)
+        assertNotNull(store().load(scope, original.sessionId))
+        assertEquals(28, store().tasks().size)
+    }
+
+    @Test fun searchesDisplayHistoryAcrossPagesAndRetainsOriginalTitle() = runBlocking {
+        val db = store()
+        var first = add("first title", "the oldest Gradle reply")
+        repeat(10) { i ->
+            first = db.save(first.forNext("turn $i", scope, false).complete("response $i", scope))
+        }
+        add("other")
+        val rows = db.updateConversation(scope, first.sessionId, title = "新名称")
+        assertEquals(rows, db.searchConversations(scope, rows, "   "))
+        assertEquals("新名称", db.searchConversations(scope, rows, " FIRST ").single().task)
+        assertEquals("新名称", db.searchConversations(scope, rows, "名称").single().task)
+        assertEquals("the oldest Gradle reply", db.searchConversations(scope, rows, "gradle").single().match)
+        assertEquals("turn 7", db.searchConversations(scope, rows, "turn 7").single().match)
+        assertTrue(db.searchConversations(scope, rows, "missing").isEmpty())
+    }
+
+    @Test fun reopenedSearchKeepsPrivateContextAndOtherProjectsOutOfResults() = runBlocking {
+        val a = scope.copy(mode = TaskMode.PROJECT, target = "content://test/tree/first")
+        val b = a.copy(target = "content://test/tree/second")
+        val first = StudioTaskRecord(a, "shared title", memory = StudioConversationMemory(
+            summary = "internal-only", pending = listOf("model-only")
+        )).complete("first-visible", a)
+        store().save(first)
+        store().updateConversation(a, first.sessionId, pinned = true, title = "pinned-A")
+        val second = store().save(StudioTaskRecord(b, "shared title").complete("second-visible", b))
+
+        val reopened = store()
+        val rows = reopened.recent(a)
+        assertEquals(first.sessionId, rows.single().sessionId)
+        assertEquals("first-visible", reopened.searchConversations(a, rows, "visible").single().match)
+        for (hidden in listOf("internal-only", "model-only", "second-visible")) {
+            assertTrue(hidden, reopened.searchConversations(a, rows, hidden).isEmpty())
+        }
+        assertTrue(reopened.searchConversations(b, reopened.recent(b), "pinned-A").isEmpty())
+        assertEquals(second, reopened.load())
+    }
+
+    @Test fun searchSnippetDoesNotSplitEmojiAtEitherWindowEdge() = runBlocking {
+        val reply = "😄" + "a".repeat(17) + "needle" + "b".repeat(53) + "😄"
+        add("search", reply)
+        val db = store()
+        val match = db.searchConversations(scope, db.recent(scope), "needle").single().match
+        assertEquals("…" + "a".repeat(17) + "needle" + "b".repeat(53) + "…", match)
+    }
+
+    @Test fun groupsRespectLocalMidnightAndDaylightSaving() {
+        val zone = ZoneId.of("America/New_York")
+        val today = LocalDate.of(2026, 3, 9)
+        fun row(age: Long, pinned: Boolean = false) = StudioTaskSummary("id-$age", "text", StudioTaskStatus.COMPLETED,
+            today.minusDays(age).atTime(23, 59).atZone(zone).toInstant().toEpochMilli(), pinned)
+        val groups = conversationGroups(listOf(row(7), row(6), row(1), row(0), row(2), row(9, true)), today, zone)
+        assertEquals(listOf("已置顶", "今天", "昨天", "近 7 天", "更早"), groups.keys.toList())
+        assertEquals(listOf(row(2), row(6)), groups["近 7 天"])
+        assertEquals(listOf(row(7)), groups["更早"])
+    }
+}

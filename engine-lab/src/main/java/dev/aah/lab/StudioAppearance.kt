@@ -33,6 +33,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -112,6 +114,7 @@ internal fun StudioThemePicker() {
             }
         }
     }
+    StudioWallpaperControls(current.mode, current.highContrast, mist.opacity)
     if (current.mode == StudioThemeMode.MIST) StudioMistControls(mist, current.highContrast)
 }
 
@@ -149,7 +152,7 @@ private fun StudioMistControls(appearance: StudioMistAppearance, highContrast: B
                     onCommit = { if (draft != appearance) save(draft) })
                 TextButton(
                     onClick = {
-                        val defaults = StudioMistAppearance(useSystemWallpaper = appearance.useSystemWallpaper)
+                        val defaults = StudioMistAppearance()
                         draft = defaults
                         save(defaults)
                     },
@@ -171,40 +174,55 @@ private fun StudioMistControls(appearance: StudioMistAppearance, highContrast: B
                 }
             }
         }
-        StudioWallpaperToggle(
-            checked = appearance.useSystemWallpaper,
-            highContrast = highContrast, chinese = chinese,
-        ) { save(appearance.copy(useSystemWallpaper = it)) }
     }
 }
 
 @Composable
-private fun StudioWallpaperToggle(
-    checked: Boolean,
-    highContrast: Boolean,
-    chinese: Boolean,
-    onChange: (Boolean) -> Unit,
-) {
+private fun StudioWallpaperControls(mode: StudioThemeMode, highContrast: Boolean, mistOpacity: Int) {
+    val context = LocalContext.current.applicationContext
+    val wallpaper = LocalStudioSystemWallpaper.current
+    val checked = wallpaper.enabled
+    val chinese = LocalConfiguration.current.locales[0]?.language == "zh"
     val supported = Build.VERSION.SDK_INT >= 34
     val enabled = supported && !highContrast
     val label = if (chinese) "使用系统壁纸" else "Use system wallpaper"
     val hint = when {
         !supported -> if (chinese) "需要 Android 14 或更新版本。" else "Requires Android 14 or later."
         highContrast -> if (chinese) "系统高对比度开启时不会使用壁纸。" else "Unavailable while system high contrast is on."
-        chinese -> "仅在支持的前台全屏工作台显示，并保留深色衬底。应用不读取壁纸，也不向壁纸转发触摸。"
-        else -> "Shows with a dark tint in the supported full-screen workspace. Studio does not read the wallpaper or forward touches to it."
+        checked && mode == StudioThemeMode.MIST && mistOpacity == 100 ->
+            stringResource(R.string.wallpaper_opaque_hint)
+        else -> stringResource(R.string.wallpaper_theme_hint)
     }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
             .semantics { text = AnnotatedString(label) }
-            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch) {
+                wallpaper.copy(enabled = it).save(context, mode)
+            },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(label, Modifier.weight(1f).clearAndSetSemantics {}, style = MaterialTheme.typography.labelLarge)
         Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
-    Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (checked && enabled) {
+            var brightness by remember(mode, wallpaper) { mutableStateOf(wallpaper.brightness) }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f)) {
+                    StudioPercentSlider(stringResource(R.string.wallpaper_brightness), brightness, true,
+                        onChange = { brightness = it },
+                        onCommit = { wallpaper.copy(brightness = brightness).save(context, mode) })
+                }
+                TextButton(enabled = brightness != mode.defaultWallpaperBrightness, onClick = {
+                    brightness = mode.defaultWallpaperBrightness
+                    wallpaper.copy(brightness = brightness).save(context, mode)
+                }) { Text(stringResource(R.string.wallpaper_reset_brightness)) }
+            }
+        }
+    }
 }
 
 /** Preview while dragging; commit once when the pointer, keyboard, or accessibility adjustment ends. */

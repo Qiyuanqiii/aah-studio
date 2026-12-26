@@ -36,7 +36,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -392,6 +394,21 @@ private fun StudioComposer(
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val canSend = controlsEnabled && !running && task.isNotBlank()
+    var field by remember { mutableStateOf(TextFieldValue(task, TextRange(task.length))) }
+    val promptEnabled = controlsEnabled && LocalStudioActive.current
+    var showPrompts by rememberSaveable(promptEnabled, mode) { mutableStateOf(false) }
+    val openPrompts = {
+        focus.clearFocus()
+        keyboard?.hide()
+        showPrompts = true
+    }
+    if (showPrompts && promptEnabled) {
+        StudioPromptLibraryDialog(task, onDismiss = { showPrompts = false }) { next ->
+            field = TextFieldValue(next, TextRange(next.length))
+            changeTask(next)
+            showPrompts = false
+        }
+    }
     var focused by remember { mutableStateOf(false) }
     val stroke by animateColorAsState(if (focused) visual.composerFocus else visual.composerBorder,
         tween(150), label = "composer outline")
@@ -447,6 +464,10 @@ private fun StudioComposer(
                 maxWidth, maxHeight, actions.isNotEmpty(), hasChangeRequirements = directChange != null,
             ) else null
             val width = maxWidth / LocalDensity.current.fontScale
+            val directPrompts = !short && width >= 300.dp && directChange == null
+            // Keep this choice available if closing the keyboard expands the toolbar.
+            val additions = resources +
+                StudioProjectAction(StudioSymbol.Bookmark, "提示词收藏夹", startsGroup = true, run = openPrompts)
             val toolbarHeight = if (short) 0.dp else 48.dp
             val attachmentScroll = rememberScrollState()
             Column {
@@ -456,8 +477,11 @@ private fun StudioComposer(
                         if (short) Spacer(Modifier.width(48.dp))
                         if (inline != null) Row(Modifier.widthIn(max = inline).horizontalScroll(attachmentScroll)) { attachments() }
                         BasicTextField(
-                            value = task,
-                            onValueChange = changeTask,
+                            value = if (field.text == task) field else TextFieldValue(task, TextRange(task.length)),
+                            onValueChange = {
+                                field = it
+                                if (it.text != task) changeTask(it.text)
+                            },
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(inputFocus).onFocusChanged { focused = it.hasFocus }
                                 .semantics { contentDescription = "任务指令" },
                             enabled = controlsEnabled,
@@ -488,7 +512,7 @@ private fun StudioComposer(
                     // Both menu anchors stay attached when opening a sheet dismisses the IME.
                     val anchor = if (short) Alignment.Center else Alignment.BottomCenter
                     Row(Modifier.fillMaxWidth().align(anchor), verticalAlignment = Alignment.CenterVertically) {
-                        StudioActionMenu(resources, controlsEnabled) { state, open ->
+                        StudioActionMenu(additions, controlsEnabled) { state, open ->
                             StudioIconButton(StudioSymbol.Plus, "添加附件", tint = visual.composerMuted,
                                 onClick = open, enabled = controlsEnabled, modifier = state)
                         }
@@ -517,6 +541,12 @@ private fun StudioComposer(
                                 Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, color = tint,
                                     style = MaterialTheme.typography.labelLarge)
                             }
+                        }
+                        if (directPrompts) {
+                            if (width >= 420.dp) StudioToolAction(StudioSymbol.Bookmark, "提示词",
+                                enabled = promptEnabled, action = openPrompts)
+                            else StudioIconButton(StudioSymbol.Bookmark, "提示词收藏夹", tint = visual.composerMuted,
+                                enabled = promptEnabled, onClick = openPrompts)
                         }
                         if (actions.isNotEmpty()) StudioActionMenu(actions, controlsEnabled) { state, open ->
                             if (!short && width > 298.dp) {
