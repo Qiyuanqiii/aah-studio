@@ -159,12 +159,15 @@ private fun offlineHtmlHead(source: String, origin: OfflinePreviewOrigin?): Stri
             val attrs = previewTagAttributes(source, tag.range.last + 1, end)
             if (attrs != null) {
                 if (tag.groupValues[1].equals("link", ignoreCase = true)) {
-                    val style = if (attrs["rel"]?.equals("stylesheet", ignoreCase = true) == true &&
-                        "disabled" !in attrs) origin?.approvedStylesheet(attrs["href"]?.let(::decodePreviewAttributeAmpersands)) else null
+                    val style = if (attrs.isPreviewStylesheetLink()) {
+                        origin?.approvedStylesheet(attrs["href"]?.let(::decodePreviewAttributeAmpersands))
+                    } else null
                     if (style != null) {
                         append("""<link rel="stylesheet" href="${escapePreviewAttribute(style)}"""")
-                        attrs["media"]?.takeIf { it.length <= 256 }?.let {
-                            append(""" media="${escapePreviewAttribute(it)}"""")
+                        // Keep the original stylesheet group and media/type restrictions. These
+                        // values are raw HTML attributes; preserve their character references.
+                        for (name in listOf("title", "media", "type")) attrs[name]?.let {
+                            append(""" $name="${escapePreviewAttribute(it, preserveReferences = true)}"""")
                         }
                         append('>')
                     }
@@ -236,9 +239,9 @@ private fun previewTagAttributes(text: String, start: Int, end: Int): Map<String
     return result
 }
 
-private fun escapePreviewAttribute(value: String) = buildString(value.length + 64) {
+private fun escapePreviewAttribute(value: String, preserveReferences: Boolean = false) = buildString(value.length + 64) {
     for (ch in value) when (ch) {
-        '&' -> append("&amp;")
+        '&' -> append(if (preserveReferences) "&" else "&amp;")
         '"' -> append("&quot;")
         '<' -> append("&lt;")
         '>' -> append("&gt;")

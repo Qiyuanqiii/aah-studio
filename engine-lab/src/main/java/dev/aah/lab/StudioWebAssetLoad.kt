@@ -30,6 +30,20 @@ private val htmlAmpersand = Regex("""&(?:amp|AMP)(?:;|(?![A-Za-z0-9=]))|&#(?:0*3
 internal fun decodePreviewAttributeAmpersands(value: String): String =
     if ('&' in value) htmlAmpersand.replace(value, "&") else value
 
+/** Both collection and rewriting must agree on which authored links are active stylesheets. */
+internal fun Map<String, String>.isPreviewStylesheetLink(): Boolean {
+    val rel = this["rel"] ?: return false
+    // Do not interpret character references in a relation keyword or activate an alternate sheet.
+    if ("disabled" in this || '&' in rel || get("media").orEmpty().length > 256) return false
+    val type = this["type"].orEmpty()
+    if (type.isNotEmpty() && !type.substringBefore(';').trim(' ', '\t', '\n', '\r').equals("text/css", ignoreCase = true)) return false
+    val tokens = rel.split(' ', '\t', '\n', '\r', '\u000c')
+    fun has(keyword: String) = tokens.any { token ->
+        token.all { it.code < 128 } && token.equals(keyword, ignoreCase = true)
+    }
+    return has("stylesheet") && !has("alternate")
+}
+
 /** Collect only references actually present in supported HTML/CSS syntax. No directory scan. */
 internal fun loadStudioWebAssets(
     path: String,
@@ -45,9 +59,10 @@ internal fun loadStudioWebAssets(
     val seen = mutableSetOf<String>()
     val references = ArrayDeque<String>()
     var incomplete = false
-    fun add(reference: String, owner: String = "") {
+    fun add(reference: String, owner: String = "", requiredKind: OfflinePreviewAssetKind? = null) {
         val relative = localPreviewReference(reference, owner) ?: return
-        if (OfflinePreviewAssetKind.fromPath(relative) == null || relative in seen) return
+        val kind = OfflinePreviewAssetKind.fromPath(relative) ?: return
+        if ((requiredKind != null && kind != requiredKind) || relative in seen) return
         if (seen.size >= MAX_REFERENCES) {
             incomplete = true
             return
@@ -56,7 +71,7 @@ internal fun loadStudioWebAssets(
         references.add(relative)
     }
 
-    htmlResources(html) { reference -> add(reference) }
+    htmlResources(html, stylesheet = { add(it, requiredKind = OfflinePreviewAssetKind.CSS) }) { add(it) }
     while (references.isNotEmpty()) {
         checkAssetInterrupt()
         val relative = references.removeFirst()
@@ -111,9 +126,9 @@ private fun localPreviewReference(raw: String, owner: String): String? {
     return base.joinToString("/").takeIf { it.isNotEmpty() }
 }
 
-private fun htmlResources(html: String, consume: (String) -> Unit) {
-    fun assetAttribute(raw: String?) {
-        if (raw != null) consume(decodePreviewAttributeAmpersands(raw))
+private fun htmlResources(html: String, stylesheet: (String) -> Unit, consume: (String) -> Unit) {
+    fun assetAttribute(raw: String?, emit: (String) -> Unit = consume) {
+        if (raw != null) emit(decodePreviewAttributeAmpersands(raw))
     }
     var cursor = 0
     while (cursor < html.length) {
@@ -144,9 +159,7 @@ private fun htmlResources(html: String, consume: (String) -> Unit) {
                 }
             } else emptyMap()
             when (tag) {
-                "link" -> if (attrs["rel"]?.equals("stylesheet", ignoreCase = true) == true && "disabled" !in attrs) {
-                    assetAttribute(attrs["href"])
-                }
+                "link" -> if (attrs.isPreviewStylesheetLink()) assetAttribute(attrs["href"], stylesheet)
                 "img" -> assetAttribute(attrs["src"])
                 "image" -> assetAttribute(attrs["href"] ?: attrs["xlink:href"])
             }

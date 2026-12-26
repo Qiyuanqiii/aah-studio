@@ -93,6 +93,47 @@ class StudioWebAssetLoadTest {
         }
     }
 
+    @Test fun collectsAndRendersOnlyActiveLocalStylesheetRelations() {
+        val css = "p { color: teal }".toByteArray()
+        val attributes = linkedMapOf(
+            "space.css" to "rel='  stylesHeet '",
+            "combined.css" to "rel='preload\tSTYLESHEET\n' as='style' media='screen' title='Day &amp; Night'",
+            "repeated.css" to "rel='stylesheet\r\u000cstylesheet'",
+            "alternate.css" to "rel='STYLESHEET\tAlTeRnAtE' title='Other'",
+            "disabled.css" to "rel='stylesheet preload' disabled",
+            "only-preload.css" to "rel='preload' as='style'",
+            "similar.css" to "rel='x-stylesheet'",
+            "nbsp.css" to "rel='preload\u00a0stylesheet'",
+            "unicode.css" to "rel='\u017ftylesheet'",
+            "other-type.css" to "rel='stylesheet preload' type='text/plain'",
+            "encoded.css" to "rel='stylesheet altern&#97;te'",
+            "overlong-media.css" to "rel='stylesheet preload' media='${"print,".repeat(50)} print'",
+            "logo.svg" to "rel='stylesheet icon'",
+        )
+        val html = "<!doctype html>" + attributes.entries.joinToString("") { (file, attrs) ->
+            "<link $attrs href='$file'>"
+        }
+        val accepted = listOf("space.css", "combined.css", "repeated.css")
+        val reads = mutableListOf<String>()
+        val loaded = loadStudioWebAssets("site/index.html", html) { path, _ -> reads += path; css }
+        assertFalse(loaded.incomplete)
+        assertEquals(accepted.map { "site/$it" }, reads)
+
+        // Even if the same files were legitimately loaded elsewhere on the page, discarded
+        // link relations must not be rewritten into active stylesheets.
+        val all = OfflinePreviewAssets.Builder().apply {
+            attributes.keys.filter { it.endsWith(".css") }.forEach { assertTrue(add(it, css)) }
+        }.build()
+        for (assets in listOf(loaded.assets, all)) {
+            val origin = OfflinePreviewOrigin(assets)
+            val rendered = (prepareOfflinePreview("site/index.html", html, origin) as OfflinePreviewDocument.Ready).markup
+            for (file in attributes.keys) assertEquals(file, file in accepted, "/$file" in rendered)
+            assertTrue("media=&quot;screen&quot;" in rendered)
+            assertTrue("title=&quot;Day &amp;amp; Night&quot;" in rendered)
+            assertFalse("preload" in rendered)
+        }
+    }
+
     @Test fun boundsReadsAndDoesNotPretendThatAMissingAssetWasLoaded() {
         val refs = (1..40).joinToString("") { "<link rel=stylesheet href='style$it.css'>" }
         var reads = 0
