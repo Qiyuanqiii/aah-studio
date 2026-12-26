@@ -4,7 +4,7 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 
-internal data class ExecutedSuite(val tests: Long, val failed: Long, val skipped: Long) {
+internal data class ExecutedSuite(val tests: Long, val failed: Long, val skipped: Long, val reportPath: String) {
     fun matches(suite: JUnitSummary) = tests == suite.tests && failed == suite.failures + suite.errors && skipped == suite.skipped
 }
 
@@ -13,16 +13,23 @@ internal fun readAggregateSuites(file: File, requested: Set<String>): Map<String
     if (!Files.exists(file.toPath(), NOFOLLOW_LINKS)) return emptyMap()
     if (!Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) || file.length() > 65_536L) return null
     val found = mutableMapOf<String, ExecutedSuite>()
+    val directories = mutableSetOf<String>()
     return try {
         file.bufferedReader().useLines { lines ->
             for (line in lines) {
                 val fields = line.split('\t')
-                if (fields.size != 4) return null
+                if (fields.size != 5) return null
                 val task = fields[0]
-                if (!belongsToAggregate(task, requested)) return null
-                val counts = fields.drop(1).map { it.toLongOrNull()?.takeIf { n -> n >= 0 } ?: return null }
+                if (task !in requested && !belongsToAggregate(task, requested)) return null
+                val path = fields[4]
+                // Relative to this fresh job's project. Two tasks writing the same directory
+                // cannot be attributed independently after Gradle finishes.
+                if (path.split('/').any { it.isEmpty() || it == "." || it == ".." } ||
+                    path.any { it.isISOControl() } || !directories.add(path)) return null
+                val counts = fields.subList(1, 4).map { it.toLongOrNull()?.takeIf { n -> n >= 0 } ?: return null }
                 val (tests, failed, skipped) = counts
-                if (failed > tests || skipped > tests - failed || found.put(task, ExecutedSuite(tests, failed, skipped)) != null) return null
+                if (tests == 0L || failed > tests || skipped > tests - failed) return null
+                if (found.put(task, ExecutedSuite(tests, failed, skipped, path)) != null) return null
             }
         }
         found
@@ -40,6 +47,3 @@ internal fun belongsToAggregate(task: String, requested: Set<String>): Boolean {
     return task.startsWith(':') && task.substringBeforeLast(':') + ":test" in requested &&
         (name == "test" || variantTask(name))
 }
-
-internal fun selectedTestReports(requested: List<String>, aggregates: Set<String>, observed: Set<String>): Set<String> =
-    requested.filterNot { belongsToAggregate(it, aggregates) }.toMutableSet().apply { addAll(observed) }

@@ -1,10 +1,14 @@
-// Only record Gradle Test tasks that actually delivered a suite for a requested :test lifecycle.
+// Record only selected Gradle Test tasks (or leaves of a requested :test lifecycle) that delivered a suite.
 // Reports, not console messages, supply the final failure/error split.
 import org.gradle.api.tasks.testing.Test
 
 def job = initscript.sourceFile.parentFile
 def evidence = new File(job, 'aah-test-suites.tsv')
-def requested = gradle.startParameter.taskNames.findAll { it.endsWith(':test') }.toSet()
+def selected = gradle.startParameter.taskNames.findAll { name ->
+    name.startsWith(':') && name.tokenize(':').last().startsWith('test')
+}.toSet()
+if (new File(job, 'aah-legacy-apk').isFile()) selected.add(':app:testDebugUnitTest')
+def requested = selected.findAll { it.endsWith(':test') }.toSet()
 gradle.taskGraph.whenReady { graph ->
     if (gradle.parent != null || gradle.rootProject.projectDir.canonicalFile != new File(job, 'project').canonicalFile) return
     def leaves = [] as Set
@@ -26,24 +30,21 @@ gradle.taskGraph.whenReady { graph ->
             remaining.addAll(graph.getDependencies(task))
         }
     }
-    // A caller may request both an aggregate and a concrete variant not in its dependency graph.
-    planned.findAll { task ->
-        task instanceof Test && gradle.startParameter.taskNames.contains(task.path) &&
-            requested.contains(task.project.path == ':' ? ':test' : task.project.path + ':test') &&
-            task.name ==~ /test[A-Za-z0-9_]+UnitTest/
-    }.each { leaves.add(it) }
+    planned.findAll { it instanceof Test && selected.contains(it.path) }.each { leaves.add(it) }
     leaves.each { task ->
-        def relative = task.path.substring(1).split(':') as List
-        def module = new File(gradle.rootProject.projectDir, relative.dropRight(1).join('/'))
-        def expected = new File(module, 'build/test-results/' + task.name)
-        def xml = task.reports.junitXml
-        def standard = task.project.projectDir.canonicalFile == module.canonicalFile && xml.required.get() &&
-            xml.outputLocation.get().asFile.canonicalFile == expected.canonicalFile
         task.afterSuite { suite, result ->
             if (suite.parent == null && result.testCount > 0) {
+                def xml = task.reports.junitXml
+                def destination = xml.required.getOrElse(false) ? xml.outputLocation.orNull?.asFile : null
+                def root = gradle.rootProject.projectDir.canonicalFile.toPath()
+                def dir = destination?.toPath()?.toAbsolutePath()?.normalize()
+                def inProject = task.project.projectDir.canonicalFile.toPath().startsWith(root)
+                def relative = inProject && dir != null && dir != root && dir.startsWith(root) &&
+                    dir.toFile().canonicalFile.toPath() == dir ? root.relativize(dir).toString() : null
+                def valid = relative != null && !relative.any { Character.isISOControl(it.charAt(0)) }
                 synchronized (evidence) {
-                    evidence.append(standard ? [task.path, result.testCount, result.failedTestCount,
-                        result.skippedTestCount].join('\t') + '\n' : 'unsupported\n', 'UTF-8')
+                    evidence.append(valid ? [task.path, result.testCount, result.failedTestCount,
+                        result.skippedTestCount, relative].join('\t') + '\n' : 'unsupported\n', 'UTF-8')
                 }
             }
         }
