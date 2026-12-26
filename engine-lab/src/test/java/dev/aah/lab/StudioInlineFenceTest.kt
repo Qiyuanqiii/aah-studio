@@ -32,7 +32,7 @@ class StudioInlineFenceTest {
     @Test fun aRealFencedExampleStillDisplaysBacktickSpansAsLiteralCode() {
         val reply = "````md\n```echo hi```\n````\n```   ```"
         val blocks = replyBlocks(reply)
-        assertEquals(listOf(ReplyBlock("```echo hi```", true), ReplyBlock("```   ```", false)), blocks)
+        assertEquals(listOf(ReplyBlock("```echo hi```", true, "md"), ReplyBlock("```   ```", false)), blocks)
         assertEquals("   ", replyStyles(blocks.last().content, literal).text)
     }
 }
