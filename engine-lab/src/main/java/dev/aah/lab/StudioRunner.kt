@@ -610,7 +610,7 @@ internal class StudioRunner(
                     toolOutcomes["install_project_apk"] == false || toolOutcomes["verify_project_ui"] == false ||
                         state.fact("installOutcome") in setOf("unknown", "unverified") -> "安装或界面验收未核验"
                     toolOutcomes["apply_project_patch"] == false -> "补丁未完整应用"
-                    else -> gradleTools?.currentJobsOutcome() ?: "任务完成"
+                    else -> gradleTools?.currentJobsOutcome(::safe) ?: "任务完成"
                 }
                 line("$outcome · 主任务模型请求 " + provider.requestCount + " 次")
                 return StudioRunCompletion(safe(result.message), outcome)
@@ -790,7 +790,7 @@ internal class StudioRunner(
                     settleWorker()
                     // The worker reserves -1 for setup/IPC failures before a real Gradle exit.
                     if (failed.exitCode < 0) throw TaskHold(RunPhase.REVIEW,
-                        "${label(root)} · 请检查 Gradle 构建器和依赖 · ${safe(failed.message.orEmpty()).take(200)}")
+                        "${label(root)} · 请检查 Gradle 构建器和依赖 · ${safe(failed.message.orEmpty()).take(200)}", failed)
                     throw failed
                 }
             }
@@ -1012,7 +1012,7 @@ internal class StudioRunner(
                         throw cancelled
                     } catch (failure: Exception) {
                         if (step != null) timeline?.finish(step, StudioTimelineState.UNCONFIRMED, "未确认有实际完成的测试")
-                        throw TaskHold(RunPhase.REVIEW, "测试未完成 · " + safe(failure.message.orEmpty()).take(220))
+                        throw TaskHold(RunPhase.REVIEW, "测试未完成 · " + safe(failure.message.orEmpty()).take(220), failure)
                     }
                 if (step != null) {
                     val (status, detail, junit) = studioProjectTestTimelineOutcome(output)

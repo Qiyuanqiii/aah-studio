@@ -60,7 +60,8 @@ internal class ProjectGradleTools(
         return checkNotNull(worker.cancelJob(id)) { "构建器未找到此作业" }.asToolResult(id)
     }
 
-    suspend fun currentJobsOutcome(): String? = execution.record.currentGradleOutcome(uri) { worker.jobStatus(it) }
+    suspend fun currentJobsOutcome(redact: (String) -> String): String? =
+        execution.record.currentGradleOutcome(uri, redact) { worker.jobStatus(it) }
 
     private fun owns(ref: StudioGradleJobRef) = root?.let(ref::belongsTo) ?: (ref.project == uri && ref.projectId == null)
 
@@ -80,11 +81,11 @@ internal data class GradleOutcomeStatus(
 internal fun GradleJobStatus.toOutcome() = GradleOutcomeStatus(operation, tasks, testFilter, state, label, counts, message)
 
 internal suspend fun StudioTaskRecord.currentGradleOutcome(
-    uri: String, lookup: suspend (String) -> GradleJobStatus?,
-): String? = selectGradleOutcome(uri) { lookup(it)?.toOutcome() }
+    uri: String, redact: (String) -> String = { it }, lookup: suspend (String) -> GradleJobStatus?,
+): String? = selectGradleOutcome(uri, redact) { lookup(it)?.toOutcome() }
 
 internal suspend fun StudioTaskRecord.selectGradleOutcome(
-    uri: String, lookup: suspend (String) -> GradleOutcomeStatus?,
+    uri: String, redact: (String) -> String = { it }, lookup: suspend (String) -> GradleOutcomeStatus?,
 ): String? {
     val scoped = gradleJobs.asReversed().filter { it.project == uri && it.changeId == changeId }
     if (scoped.isEmpty()) {
@@ -97,7 +98,7 @@ internal suspend fun StudioTaskRecord.selectGradleOutcome(
         requireCompleteGradleHistory(null)
         return "修改前提交的 Gradle 作业不计入当前验证"
     }
-    return summarizeGradleJobs(current, lookup, { it }).also { requireCompleteGradleHistory(null) }
+    return summarizeGradleJobs(current, lookup, { it }, redact).also { requireCompleteGradleHistory(null) }
 }
 
 /** The multi-project finish path must query this precise grant and its own last edit boundary. */
@@ -108,12 +109,12 @@ internal suspend fun <T> StudioTaskRecord.crossProjectGradleOutcome(
     val current = gradleJobs.asReversed().filter { it.belongsTo(root) && crossProjectJobIsCurrent(root, it.jobId) }
     return try {
         val outcome = if (current.isEmpty()) null else summarizeGradleJobs(
-            current, lookup, describe, onUnsuccessful, root.studioTaskLabel() + " · ",
+            current, lookup, describe, redact, onUnsuccessful, root.studioTaskLabel() + " · ",
         )
         requireCompleteGradleHistory(root)
         outcome?.let(redact)
     } catch (hold: TaskHold) {
-        throw TaskHold(hold.phase, redact(hold.message.orEmpty()))
+        throw TaskHold(hold.phase, redact(hold.message.orEmpty()), hold)
     }
 }
 
@@ -126,7 +127,7 @@ private fun StudioTaskRecord.requireCompleteGradleHistory(root: StudioProjectRoo
 
 private suspend fun <T> summarizeGradleJobs(
     current: List<StudioGradleJobRef>, lookup: suspend (String) -> T?, describe: (T) -> GradleOutcomeStatus,
-    onUnsuccessful: (String, T) -> Unit = { _, _ -> }, context: String = "",
+    redact: (String) -> String, onUnsuccessful: (String, T) -> Unit = { _, _ -> }, context: String = "",
 ): String {
     val seen = mutableSetOf<Triple<String, List<String>, String>>()
     val outcomes = mutableListOf<String>()
@@ -142,7 +143,8 @@ private suspend fun <T> summarizeGradleJobs(
         val outcome = "$selection · ${status.label}" + (status.counts?.let { " · $it" } ?: "")
         if (status.state != "succeeded") {
             onUnsuccessful(ref.jobId, reply)
-            throw TaskHold(RunPhase.REVIEW, "$context$outcome · ${status.message.take(180)}")
+            val diagnostic = redact(status.message).take(180)
+            throw TaskHold(RunPhase.REVIEW, "$context$outcome · $diagnostic")
         }
         if (status.operation == "list") listed = true else outcomes += outcome
     }

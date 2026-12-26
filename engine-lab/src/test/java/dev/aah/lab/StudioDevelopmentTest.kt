@@ -231,7 +231,7 @@ class StudioDevelopmentTest {
         val task = execution(run)
         val uri = requireNotNull(scope.target)
         val statuses = mutableMapOf<String, GradleOutcomeStatus>()
-        suspend fun outcome() = task.record.selectGradleOutcome(uri, statuses::get)
+        suspend fun outcome() = task.record.selectGradleOutcome(uri, lookup = statuses::get)
         val test = GradleOutcomeStatus("test", listOf(":core:test"), "", "succeeded", "成功", "4 项测试", "")
         val list = GradleOutcomeStatus("list", emptyList(), "", "succeeded", "成功", null, "")
         fun append(id: String, status: GradleOutcomeStatus) {
@@ -255,7 +255,7 @@ class StudioDevelopmentTest {
         val task = execution(run)
         val uri = requireNotNull(scope.target)
         val statuses = mutableMapOf<String, GradleOutcomeStatus>()
-        suspend fun outcome() = task.record.selectGradleOutcome(uri, statuses::get)
+        suspend fun outcome() = task.record.selectGradleOutcome(uri, lookup = statuses::get)
         val test = GradleOutcomeStatus("test", listOf(":core:test"), "", "succeeded", "成功", "4 项测试", "")
         fun append(id: String, status: GradleOutcomeStatus) {
             statuses[id] = status

@@ -81,15 +81,16 @@ class GradleHistoryRetentionTest {
 
     @Test fun singleProjectOnlyConfirmedEditClearsUnverifiedSnapshot() = runBlocking {
         val ex = start(cross = false)
-        repeat(9) { ex.recordGradleJob("test-$it", scope.target!!, operation = "test") }
+        val target = requireNotNull(scope.target)
+        repeat(9) { ex.recordGradleJob("test-$it", target, operation = "test") }
         assertTrue(reopen(ex).hasGradleHistoryGap(null))
         ex.invalidateSourceEvidence(confirmed = false)
         assertTrue(reopen(ex).hasGradleHistoryGap(null))
         ex.invalidateSourceEvidence(confirmed = true)
-        ex.recordGradleJob("retest", scope.target!!, operation = "test")
+        ex.recordGradleJob("retest", target, operation = "test")
         val restored = reopen(ex)
         assertFalse(restored.hasGradleHistoryGap(null))
-        assertNotNull(restored.selectGradleOutcome(scope.target!!) {
+        assertNotNull(restored.selectGradleOutcome(target) {
             assertEquals("retest", it)
             test(it)
         })

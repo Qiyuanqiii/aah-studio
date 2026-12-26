@@ -22,7 +22,7 @@ class OfflineComposeProjectTest {
         try {
             for (path in listOf("settings.gradle.kts", "build.gradle.kts", "app/build.gradle.kts", "core/build.gradle.kts")) {
                 val target = root.resolve(path)
-                target.parentFile.mkdirs()
+                checkNotNull(target.parentFile).mkdirs()
                 target.writeText("\uFEFF" + fixture.resolve(path).readText())
             }
             val expected = OfflineComposeProject.read(fixture)
@@ -80,7 +80,7 @@ class OfflineComposeProjectTest {
             val comment = """/* note /* old /* example */ still old */ end */"""
             for (path in listOf("settings.gradle.kts", "build.gradle.kts", "app/build.gradle.kts", "core/build.gradle.kts")) {
                 val target = root.resolve(path)
-                target.parentFile.mkdirs()
+                checkNotNull(target.parentFile).mkdirs()
                 val bom = if (path == "settings.gradle.kts") "\uFEFF" else ""
                 target.writeText(bom + fixture.resolve(path).readText().replaceFirst("{", comment + "{"))
             }

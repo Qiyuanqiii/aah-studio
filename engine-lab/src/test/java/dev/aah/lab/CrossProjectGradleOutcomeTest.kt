@@ -57,6 +57,34 @@ class CrossProjectGradleOutcomeTest {
         assertFalse(hold?.message.orEmpty().contains("fixture-secret"))
     }
 
+    @Test fun diagnosticIsRedactedBeforeClippingWithoutChainingTheOriginalFailure() = runBlocking {
+        val record = task.copy(gradleJobs = listOf(ref("failed")))
+        val key = "fixture-only-long-value"
+        val diagnostic = "x".repeat(165) + key
+        val hold = runCatching {
+            record.crossProjectGradleOutcome(b, { test("failed").copy(message = diagnostic) },
+                { it }, { redactTaskText(it, key) }) { _, _ -> }
+        }.exceptionOrNull() as TaskHold
+        assertEquals(RunPhase.REVIEW, hold.phase)
+        assertTrue(hold.message.orEmpty().contains("[credential]"))
+        assertFalse(hold.stackTraceToString().contains("fixture-only"))
+        assertNull(hold.cause)
+        assertTrue(hold.stackTrace.any { it.methodName.contains("summarizeGradleJobs") })
+    }
+
+    @Test fun singleProjectAlsoRedactsBeforeLimitingTheDiagnostic() = runBlocking {
+        val key = "fixture-only-long-value"
+        val record = task.copy(gradleJobs = listOf(StudioGradleJobRef("failed", a.uri, task.changeId)))
+        val hold = runCatching {
+            record.selectGradleOutcome(a.uri, { redactTaskText(it, key) }) {
+                test("failed").copy(message = "x".repeat(165) + key + "y".repeat(200))
+            }
+        }.exceptionOrNull() as TaskHold
+        val message = hold.message.orEmpty()
+        assertTrue(message.endsWith("[credential]yyy"))
+        assertFalse(message.contains("fixture-only"))
+    }
+
     @Test fun onlyExactGrantAndPostEditRefsMayCountAndUnknownCannotProveCompletion() = runBlocking {
         val changed = task.copy(run = task.run!!.withFacts(crossProjectFact(b.id, "lastJobBeforeEdit") to "boundary"),
             gradleJobs = listOf(ref("old"), ref("boundary"), ref("former", b.copy(grantGeneration = "former")),
