@@ -1,6 +1,7 @@
 package dev.aah.apkpack
 
 import android.content.Context
+import dev.aah.lab.compiler.ArchiveDirectory
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
@@ -60,6 +61,7 @@ internal class Aapt2(private val app: Context) {
         check(directory.mkdir())
         val packed = app.assets.open("apk-pack/aapt2-libs.zip").use { it.readBytes() }
         check(MessageDigest.getInstance("SHA-256").digest(packed).toHexString() == libraryRevision) { "AAPT2 库校验失败" }
+        val files = ArchiveDirectory(directory)
         ZipInputStream(packed.inputStream()).use { zip ->
             while (true) {
                 if (Thread.currentThread().isInterrupted) throw InterruptedException()
@@ -67,9 +69,7 @@ internal class Aapt2(private val app: Context) {
                 check(!entry.isDirectory && entry.name.matches(Regex("lib[A-Za-z0-9_.+\\-]+"))) {
                     "无效的 AAPT2 库名称 ${entry.name}"
                 }
-                val destination = File(directory, entry.name)
-                check(destination.createNewFile())
-                destination.outputStream().use { zip.copyTo(it) }
+                val destination = files.copy(entry.name, zip) { "重复 AAPT2 库 ${entry.name}" }
                 check(destination.setReadOnly()) { "无法保护 AAPT2 库 ${entry.name}" }
             }
         }
