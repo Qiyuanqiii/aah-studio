@@ -241,6 +241,12 @@ open class CodingActivity : ComponentActivity() {
                     }
                 }
                 val currentProject = project.uri?.toString()
+                // leaveDraft clears the quote on session switches. Keep the state alive for undo.
+                var quote by rememberSaveable(mode, modeScope, currentProject,
+                    stateSaver = androidx.compose.runtime.saveable.listSaver<StudioMessage?, Any>(
+                        save = { if (it == null) emptyList() else listOf(it.text, it.fromUser) },
+                        restore = { StudioMessage(it[0] as String, it[1] as Boolean) },
+                    )) { mutableStateOf<StudioMessage?>(null) }
                 val projectMode = mode == TaskMode.PROJECT
                 var primaryOnlyFor by rememberSaveable(currentProject) { mutableStateOf<String?>(null) }
                 var primaryOnlyReason by remember(currentProject) { mutableStateOf<StudioPrimaryOnlyReason?>(null) }
@@ -442,8 +448,12 @@ open class CodingActivity : ComponentActivity() {
                 }
 
                 fun submit(): Boolean {
-                    val instruction = task.trim()
+                    val instruction = studioInstruction(task, quote)
                     if (!controlsEnabled || running || instruction.isEmpty()) return false
+                    if (quote != null && instruction.length > EngineSession.MAX_TASK_TEXT) {
+                        notice = "加上引用后超过 ${EngineSession.MAX_TASK_TEXT} 字，请缩短问题或移除引用"
+                        return false
+                    }
                     deskTab = DeskTab.SESSION
                     val target = attachmentTarget()?.toString()
                     val issue = draftFile.submissionIssue(target, attachments.projectAttachment)
@@ -464,6 +474,7 @@ open class CodingActivity : ComponentActivity() {
                             drafting = false
                             primaryOnlyFor = null
                             task = ""
+                            quote = null
                             clearDocuments()
                             return true
                         }
@@ -475,8 +486,10 @@ open class CodingActivity : ComponentActivity() {
                 fun leaveDraft() {
                     val previousPrimary = primaryOnlyFor
                     primaryOnlyFor = null
-                    if (task.isEmpty() && !hasAttachments) return
+                    if (task.isEmpty() && !hasAttachments && quote == null) return
                     val previous = task
+                    val previousQuote = quote
+                    quote = null
                     val other = attachments.copy(projectAttachment = null)
                     val undo = draftFile.holdForUndo()
                     task = ""
@@ -486,13 +499,14 @@ open class CodingActivity : ComponentActivity() {
                             snackbar.currentSnackbarData?.dismiss()
                             val result = snackbar.showSnackbar("已清空输入", actionLabel = "恢复草稿",
                                 duration = SnackbarDuration.Long)
-                            if (result == SnackbarResult.ActionPerformed && task.isEmpty() && document == null &&
+                            if (result == SnackbarResult.ActionPerformed && task.isEmpty() && quote == null && document == null &&
                                 database == null && shizukuDocument == null && !draftFile.visible && draftFile.pending == null) {
                                 if (undo != null && !draftFile.restore(undo, attachmentTarget()?.toString())) {
                                     notice = "工程或附件已更改，请重新选择附件"
                                     return@launch
                                 }
                                 task = previous
+                                quote = previousQuote
                                 primaryOnlyFor = previousPrimary?.takeIf { it == attachmentTarget()?.toString() }
                                 document = other.document
                                 shizukuDocument = other.shizukuDocument
@@ -749,6 +763,7 @@ open class CodingActivity : ComponentActivity() {
                         settings?.let { if (it.chatGpt == null) it.model else "ChatGPT 方案 · ${it.model}" },
                         displayedRecord?.run?.takeIf { running && it.kind == RunKind.MODEL }?.engine ?: defaultEngine,
                         resources = resourceActions, tools = tools, attachments = attachmentChips,
+                        quote = quote, changeQuote = { quote = it }, focusDraft = { focusComposer = true },
                         onSettings = ::openSettings, onCreate = ::beginProject,
                         onOpen = { chooseTree.launch(project.uri) }, onBuild = ::localBuild,
                         onWorkspace = { chooseWorkspace.launch(project.workspaceUri) },
@@ -895,7 +910,7 @@ open class CodingActivity : ComponentActivity() {
                         }
                     } else StudioWorkspaceLayer(panel, overlays) {
                         StudioShell(page, target, targets, controlsEnabled, history,
-                            onNew = if ((showRecord && title.isNotBlank()) || task.isNotBlank() || hasAttachments) {
+                            onNew = if ((showRecord && title.isNotBlank()) || task.isNotBlank() || hasAttachments || quote != null) {
                                 { newConversation() }
                             } else null,
                             onSettings = ::openSettings, onWorkspaceSize = { photo.measure(landscape, it) },
@@ -1415,7 +1430,7 @@ open class CodingActivity : ComponentActivity() {
         if (!focused) throw TaskHold(RunPhase.WAITING, "请返回 AAH 前台继续操作")
     }
 
-    private fun displayText(text: String) = redactTaskText(text).take(12_000)
+    private fun displayText(text: String) = redactTaskText(text).take(STUDIO_PREVIEW_CHARS)
 
     private fun line(text: String) {
         val safe = displayText(text)

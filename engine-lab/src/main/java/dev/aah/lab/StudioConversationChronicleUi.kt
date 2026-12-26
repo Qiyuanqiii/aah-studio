@@ -49,28 +49,33 @@ internal class StudioConversationSource(
 
 internal typealias StudioWorkPageReader = suspend (StudioPublicWorkCursor?) -> StudioPublicWorkPage
 
+internal data class StudioArchiveLoad<T>(val page: T? = null, val unavailable: Boolean = false)
+
+internal suspend fun loadStudioReply(source: StudioConversationSource): StudioArchiveLoad<String> = try {
+    val body = source.completedReply()
+    StudioArchiveLoad(page = body, unavailable = body == null)
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    StudioArchiveLoad(unavailable = true)
+}
+
 /** The active checkpoint reply is compacted for model use; use only the matching turn's display copy. */
 @Composable
-internal fun StudioSavedConversationReply(source: StudioConversationSource?, completed: Boolean): String? {
+internal fun StudioSavedConversationReply(
+    source: StudioConversationSource?, completed: Boolean, retry: Int,
+): StudioArchiveLoad<String>? {
     if (source == null || !completed) return null
-    val reply by key(source) {
-        produceState<String?>(null) {
-            value = try {
-                source.completedReply()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null
-            }
-        }
+    val reply by key(source, retry) {
+        produceState(StudioArchiveLoad<String>()) { value = loadStudioReply(source) }
     }
     return reply
 }
 
-private data class StudioArchiveLoad<T>(val page: T? = null, val unavailable: Boolean = false)
-
 @Composable
-internal fun StudioHistoricalConversation(source: StudioConversationSource, onReadingArchive: () -> Unit) {
+internal fun StudioHistoricalConversation(
+    source: StudioConversationSource, onMessage: (StudioMessage) -> Unit, onReadingArchive: () -> Unit,
+) {
     var cursors by remember(source) { mutableStateOf(listOf<String?>(null)) }
     val cursor = cursors.last()
     // Keys inside produceState only restart its coroutine; they do not reset its remembered value.
@@ -108,7 +113,10 @@ internal fun StudioHistoricalConversation(source: StudioConversationSource, onRe
         for (turn in page?.turns.orEmpty()) key(turn.changeId) {
             Column(Modifier.fillMaxWidth().testTag("studio-history-turn-" + turn.changeId),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                StudioArchivedMessageText(redactTaskText(turn.task)) { StudioPrompt(it) }
+                val question = remember(turn.task) { redactTaskText(turn.task) }
+                StudioArchivedMessageText(question) { pageText ->
+                    StudioPrompt(pageText, StudioMessage(question, fromUser = true), onMessage)
+                }
                 if (turn.hasWork) {
                     var open by remember { mutableStateOf(false) }
                     val readWork = remember(source) { source.workReader(turn.changeId) }
@@ -125,7 +133,8 @@ internal fun StudioHistoricalConversation(source: StudioConversationSource, onRe
                         Column(Modifier.weight(1f).studioPhotoBacking(12.dp, 10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("AAH", style = MaterialTheme.typography.titleSmall)
-                            StudioArchivedReply(redactTaskText(reply))
+                            val answer = remember(reply) { redactTaskText(reply) }
+                            StudioArchivedReply(answer) { onMessage(StudioMessage(answer, fromUser = false)) }
                         }
                     }
                 }
@@ -144,11 +153,11 @@ internal fun StudioArchivedMessageText(text: String, content: @Composable (Strin
 }
 
 @Composable
-internal fun StudioArchivedReply(text: String) {
+internal fun StudioArchivedReply(text: String, onActions: (() -> Unit)? = null) {
     val pages = remember(text) { studioArchivedReplyPages(text) }
     StudioMessageSections(text, pages.size) { section ->
         // A new page's horizontal code scroller must not inherit the previous page's offset.
-        key(section) { StudioReply(pages[section]) }
+        key(section) { StudioReply(pages[section], onActions) }
     }
 }
 

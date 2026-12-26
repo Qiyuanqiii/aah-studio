@@ -25,7 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun StudioPrompt(text: String) {
+internal fun StudioPrompt(text: String, message: StudioMessage?, onMessage: (StudioMessage) -> Unit) {
     val visual = LocalStudioVisuals.current
     val shape = when (visual.mode) {
         StudioThemeMode.NATIVE -> MaterialTheme.shapes.large
@@ -42,19 +42,18 @@ internal fun StudioPrompt(text: String) {
             contentColor = if (visual.mode == StudioThemeMode.NATIVE) visual.onSelection else visual.colors.onSurface,
             border = if (visual.bubbleBorder.alpha > 0f) BorderStroke(1.dp, visual.bubbleBorder) else null,
         ) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 11.dp)) {
-                SelectionContainer {
-                    Text(text, style = MaterialTheme.typography.bodyLarge,
-                        maxLines = 5, overflow = TextOverflow.Ellipsis,
-                        onTextLayout = { clipped = it.hasVisualOverflow })
-                }
+            val menu = if (message == null) Modifier else Modifier.messageMenu { onMessage(message) }
+            Column(menu.padding(horizontal = 16.dp, vertical = 11.dp)) {
+                Text(text, style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 5, overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { clipped = it.hasVisualOverflow })
                 if (clipped) TextButton(
                     onClick = { reading = true }, modifier = Modifier.align(Alignment.End),
-                ) { Text("查看完整指令") }
+                ) { Text(if (message == null) "查看指令预览" else "查看完整指令") }
             }
         }
     }
-    if (reading) StudioTextDialog("任务指令", StudioSymbol.Chat, text) { reading = false }
+    if (reading) StudioTextDialog("任务指令", StudioSymbol.Chat, message?.text ?: text) { reading = false }
 }
 
 @Composable
@@ -78,10 +77,11 @@ internal fun StudioTextDialog(
         val terminal = symbol == StudioSymbol.Terminal
         Column(Modifier.fillMaxSize().then(if (terminal) Modifier.background(visual.terminal) else Modifier)
             .verticalScroll(scroll).padding(vertical = 16.dp)) {
-            SelectionContainer {
-                Text(text, style = if (terminal)
-                    MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, color = visual.onTerminal)
-                    else MaterialTheme.typography.bodyLarge)
+            if (terminal) SelectionContainer {
+                Text(text, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace,
+                    color = visual.onTerminal))
+            } else StudioArchivedMessageText(text) { part ->
+                SelectionContainer { Text(part, style = MaterialTheme.typography.bodyLarge) }
             }
         }
     }
@@ -170,12 +170,13 @@ internal fun replyStyles(text: String, literal: SpanStyle): AnnotatedString {
 internal fun StudioReply(text: String) = StudioReply(remember(text) { replyBlocks(text) })
 
 @Composable
-internal fun StudioReply(blocks: List<ReplyBlock>) {
+internal fun StudioReply(blocks: List<ReplyBlock>, onActions: (() -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     val literal = SpanStyle(fontFamily = FontFamily.Monospace, color = colors.onPrimaryContainer,
         background = colors.primaryContainer.copy(alpha = .62f))
-    SelectionContainer {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val content: @Composable () -> Unit = {
+        val modifier = if (onActions == null) Modifier else Modifier.messageMenu(onActions)
+        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             for (block in blocks) {
                 if (block.code) {
                     Box(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(colors.surfaceContainerLow)) {
@@ -189,4 +190,5 @@ internal fun StudioReply(blocks: List<ReplyBlock>) {
             }
         }
     }
+    if (onActions == null) SelectionContainer { content() } else content()
 }

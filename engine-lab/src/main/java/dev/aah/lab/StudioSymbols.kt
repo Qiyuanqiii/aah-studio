@@ -60,6 +60,9 @@ internal enum class StudioSymbol(val drawable: Int) {
     Bookmark(R.drawable.studio_symbol_bookmark),
     Star(R.drawable.studio_symbol_star),
     StarFilled(R.drawable.studio_symbol_star_filled),
+    Copy(R.drawable.studio_symbol_copy),
+    Quote(R.drawable.studio_symbol_quote),
+    Share(R.drawable.studio_symbol_share),
 }
 
 @Composable
