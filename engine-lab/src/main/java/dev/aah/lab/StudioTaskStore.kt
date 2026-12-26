@@ -72,6 +72,9 @@ internal data class StudioTaskSummary(
     val task: String,
     val status: StudioTaskStatus,
     val updatedAtMillis: Long,
+    val pinned: Boolean = false,
+    val originalTitle: String = task,
+    val match: String? = null,
 )
 
 internal data class StudioTaskRecord(
@@ -253,8 +256,29 @@ internal class StudioTaskStore @JvmOverloads constructor(
     }
 
     fun recent(scope: StudioTaskScope): List<StudioTaskSummary> = synchronized(lock) {
-        read().records.asSequence().filter { it.scope == scope }.take(MAX_SESSIONS)
-            .map { StudioTaskSummary(it.sessionId, it.sessionTitle, it.status, it.updatedAtMillis) }.toList()
+        read().summaries(scope)
+    }
+
+    // Keep display preferences outside task records. Running jobs can still write older snapshots.
+    fun updateConversation(scope: StudioTaskScope, id: String, pinned: Boolean? = null,
+        title: String? = null): List<StudioTaskSummary> = synchronized(lock) {
+        val state = read()
+        val record = checkNotNull(state.scoped(scope, id)) { "该对话已不可用，请刷新后重试" }
+        val pins = when (pinned) {
+            null -> state.pins
+            true -> state.pins + id
+            false -> state.pins - id
+        }
+        val names = if (title == null) state.names else {
+            val name = title.trim()
+            require(name.isNotEmpty() && name.codePointCount(0, name.length) <= 120 && name.none { it.isISOControl() }) {
+                "请输入 1 至 120 个字符的单行标题"
+            }
+            if (name == record.sessionTitle) state.names - id else state.names + (id to redactTaskText(name))
+        }
+        val next = state.copy(pins = pins, names = names)
+        write(next)
+        next.summaries(scope)
     }
 
     fun select(scope: StudioTaskScope, sessionId: String): StudioTaskRecord? = synchronized(lock) {
@@ -400,7 +424,9 @@ internal class StudioTaskStore @JvmOverloads constructor(
             return Sessions(record.sessionId, listOf(record))
         }
         check(json["version"] == JsonPrimitive(TASK_STORE_VERSION)) { "不支持的任务存储版本" }
-        return Sessions(json.text("latestSessionId"), json.getValue("sessions").jsonArray.map { it.jsonObject.toRecord() })
+        return Sessions(json.text("latestSessionId"), json.getValue("sessions").jsonArray.map { it.jsonObject.toRecord() },
+            json["pinnedSessions"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet().orEmpty(),
+            json["sessionNames"]?.jsonObject?.mapValues { it.value.jsonPrimitive.content }.orEmpty())
     }
 
     private fun write(state: Sessions) {
@@ -408,6 +434,10 @@ internal class StudioTaskStore @JvmOverloads constructor(
             put("version", TASK_STORE_VERSION)
             state.latestSessionId?.let { put("latestSessionId", it) }
             put("sessions", JsonArray(state.records.map { it.toJson() }))
+            if (state.pins.isNotEmpty()) put("pinnedSessions", JsonArray(state.pins.map { JsonPrimitive(it) }))
+            if (state.names.isNotEmpty()) put("sessionNames", buildJsonObject {
+                state.names.forEach { (id, name) -> put(id, name) }
+            })
         }
         val next = File(file.parentFile, file.name + ".new")
         try {
@@ -421,7 +451,15 @@ internal class StudioTaskStore @JvmOverloads constructor(
         }
     }
 
-    private data class Sessions(val latestSessionId: String?, val records: List<StudioTaskRecord>) {
+    private data class Sessions(
+        val latestSessionId: String?, val records: List<StudioTaskRecord>,
+        val pins: Set<String> = emptySet(), val names: Map<String, String> = emptyMap(),
+    ) {
+        fun summaries(scope: StudioTaskScope) = records.filter { it.scope == scope }.map {
+            StudioTaskSummary(it.sessionId, names[it.sessionId] ?: it.sessionTitle, it.status,
+                it.updatedAtMillis, it.sessionId in pins, it.sessionTitle)
+        }.sortedByDescending { it.pinned }
+
         fun latest() = records.firstOrNull { it.sessionId == latestSessionId }
 
         fun scoped(scope: StudioTaskScope, sessionId: String?): StudioTaskRecord? {
@@ -434,9 +472,16 @@ internal class StudioTaskStore @JvmOverloads constructor(
             val latest = if (makeLatest || latestSessionId == null) record.sessionId else latestSessionId
             val updated = if (moveToFront) listOf(record) + records.filterNot { it.sessionId == record.sessionId }
                 else records.map { if (it.sessionId == record.sessionId) record else it }
-            return Sessions(latest, updated.filterIndexed { index, item ->
-                index < MAX_SESSIONS || item.status == StudioTaskStatus.RUNNING || item.sessionId == latest
-            })
+            // Evict only when a turn is added: selecting a conversation must never drop an
+            // unpinned record before save() has an opportunity to archive it.
+            if (records.any { it.changeId == record.changeId }) return copy(latestSessionId = latest, records = updated)
+            var ordinary = 0
+            val kept = updated.filter { item ->
+                item.sessionId in pins || ++ordinary <= MAX_SESSIONS ||
+                    item.status == StudioTaskStatus.RUNNING || item.sessionId == latest
+            }
+            val ids = kept.mapTo(hashSetOf()) { it.sessionId }
+            return Sessions(latest, kept, pins.intersect(ids), names.filterKeys { it in ids })
         }
     }
 
