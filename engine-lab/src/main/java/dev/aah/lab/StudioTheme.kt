@@ -109,6 +109,7 @@ internal val LocalStudioThemeSelect = staticCompositionLocalOf<(StudioThemeMode)
     error("Theme selection requires StudioTheme")
 }
 
+internal val LocalStudioSystemWallpaper = compositionLocalOf { StudioSystemWallpaper(false, 65) }
 internal val LocalStudioMistAppearance = compositionLocalOf { StudioMistAppearance() }
 internal val LocalStudioMistSave = staticCompositionLocalOf<(StudioMistAppearance) -> Unit> {
     error("Glass controls require StudioTheme")
@@ -122,11 +123,12 @@ internal fun StudioTheme(wallpaperShowing: Boolean = false, content: @Composable
     val highContrast = studioHighContrast(context)
     val mist = rememberStudioMistAppearance(context)
     val appliedMist = mist.takeIf { mode == StudioThemeMode.MIST && !highContrast } ?: StudioMistAppearance()
+    val wallpaper = rememberStudioSystemWallpaper(context, mode)
     val wallpaperPalette = wallpaperShowing && mode == StudioThemeMode.MIST && !highContrast &&
-        mist.useSystemWallpaper && mist.opacity < 100
-    val visual = remember(mode, systemDark, highContrast, appliedMist, wallpaperPalette) {
+        wallpaper.enabled && mist.opacity < 100
+    val visual = remember(mode, systemDark, highContrast, appliedMist, wallpaperPalette, wallpaper.brightness) {
         studioVisuals(mode, systemDark, highContrast, appliedMist).let {
-            if (wallpaperPalette) studioWallpaperVisuals(it) else it
+            if (wallpaperPalette) studioWallpaperVisuals(it, wallpaper.brightness) else it
         }
     }
     val select = remember(context) { { chosen: StudioThemeMode -> saveStudioTheme(context, chosen) } }
@@ -135,6 +137,7 @@ internal fun StudioTheme(wallpaperShowing: Boolean = false, content: @Composable
     CompositionLocalProvider(
         LocalStudioVisuals provides visual,
         LocalStudioThemeSelect provides select,
+        LocalStudioSystemWallpaper provides wallpaper,
         LocalStudioMistAppearance provides mist,
         LocalStudioMistSave provides saveMist,
     ) {
@@ -151,13 +154,25 @@ internal fun StudioTheme(wallpaperShowing: Boolean = false, content: @Composable
     }
 }
 
+// Keep the wallpaper contribution under Mist text at the original 7% as brightness rises.
+internal fun systemWallpaperBacking(mode: StudioThemeMode, brightness: Int): Float {
+    if (mode != StudioThemeMode.MIST) return .94f
+    val baseline = mode.defaultWallpaperBrightness
+    return if (brightness <= baseline) 0f else 1f - baseline.toFloat() / brightness
+}
+
 /** Keep readable overlays dark even over white wallpaper and linear-light blending. */
-internal fun studioWallpaperVisuals(visual: StudioVisuals): StudioVisuals {
+internal fun studioWallpaperVisuals(
+    visual: StudioVisuals, brightness: Int = StudioThemeMode.MIST.defaultWallpaperBrightness,
+): StudioVisuals {
     val darkCover = Color(0xFF24262B)
+    val backing = systemWallpaperBacking(visual.mode, brightness)
     return visual.copy(
         colors = visual.colors.copy(error = Color(0xFFFFD0CE)),
-        panel = darkCover.copy(alpha = .25f),
-        bubble = darkCover.copy(alpha = .55f),
+        panel = darkCover.copy(alpha = maxOf(.25f, backing)),
+        sidebar = darkCover.copy(alpha = backing),
+        composer = visual.composer.copy(alpha = maxOf(visual.composer.alpha, backing)),
+        bubble = darkCover.copy(alpha = maxOf(.55f, backing)),
         disabledSendBackground = darkCover.copy(alpha = .45f),
     )
 }

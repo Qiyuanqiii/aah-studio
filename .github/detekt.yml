@@ -1,0 +1,39 @@
+# Signal on changed Kotlin lines. Formatting and complexity are not review findings.
+config:
+  validation: true
+coroutines:
+  active: true
+  GlobalCoroutineUsage:
+    active: true
+  SleepInsteadOfDelay:
+    active: true
+empty-blocks:
+  active: true
+  EmptyCatchBlock:
+    active: true
+exceptions:
+  active: true
+  SwallowedException:
+    active: true
+  ThrowingNewInstanceOfSameException:
+    active: true
+potential-bugs:
+  active: true
+  EqualsAlwaysReturnsTrueOrFalse:
+    active: true
+  EqualsWithHashCodeExist:
+    active: true
+  ExplicitGarbageCollectionCall:
+    active: true
+  InvalidRange:
+    active: true
+  UnconditionalJumpStatementInLoop:
+    active: true
+  UnreachableCode:
+    active: true
+style:
+  active: true
+  UnusedPrivateMember:
+    active: true
+  UnusedPrivateProperty:
+    active: true

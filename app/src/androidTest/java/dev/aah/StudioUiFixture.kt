@@ -34,6 +34,10 @@ abstract class StudioUiFixture {
         try {
             find("任务指令")
             block()
+        } catch (failure: Throwable) {
+            // Keep the failing screen before finishing the activity. Preserve the original assertion.
+            runCatching { capture("failure") }.exceptionOrNull()?.let(failure::addSuppressed)
+            throw failure
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
         }
@@ -153,7 +157,11 @@ abstract class StudioUiFixture {
         ui.waitForIdle(300, 5000)
         val image = requireNotNull(ui.takeScreenshot())
         try {
-            app.cacheDir.resolve("studio-ui-$name.png").outputStream().use {
+            val profile = args.getString("studioCiProfile")?.let {
+                require(it.matches(Regex("(phone|tablet)-[a-f0-9]{8}")))
+                "$it-"
+            }.orEmpty()
+            app.cacheDir.resolve("studio-ui-$profile$name.png").outputStream().use {
                 check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
             }
         } finally {
