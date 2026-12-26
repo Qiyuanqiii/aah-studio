@@ -36,10 +36,14 @@ internal fun readAggregateSuites(file: File, requested: Set<String>): Map<String
     } catch (_: java.io.IOException) { null }
 }
 
-private val variantTask = Regex("test[A-Za-z0-9_]+UnitTest")
+// Gradle variant names are not limited to ASCII. The graph witness supplies the identity;
+// a reported leaf must still be exactly one non-control path component of the selected module.
+private fun variantTask(name: String): Boolean =
+    name.startsWith("test") && name.endsWith("UnitTest") && name.length > "testUnitTest".length &&
+        name.none { it == ':' || it == '/' || it == '\\' || it.isISOControl() }
 
 internal fun belongsToAggregate(task: String, requested: Set<String>): Boolean {
     val name = task.substringAfterLast(':')
     return task.startsWith(':') && task.substringBeforeLast(':') + ":test" in requested &&
-        (name == "test" || variantTask.matches(name))
+        (name == "test" || variantTask(name))
 }

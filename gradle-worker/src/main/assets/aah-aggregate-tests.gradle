@@ -12,6 +12,12 @@ def requested = selected.findAll { it.endsWith(':test') }.toSet()
 gradle.taskGraph.whenReady { graph ->
     if (gradle.parent != null || gradle.rootProject.projectDir.canonicalFile != new File(job, 'project').canonicalFile) return
     def leaves = [] as Set
+    // The lifecycle dependency graph and Test type establish ownership. Preserve Unicode flavor
+    // names; an evidence leaf must still be a single usable path component.
+    def variantTask = { String name ->
+        name.startsWith('test') && name.endsWith('UnitTest') && name.length() > 'testUnitTest'.length() &&
+            !name.any { ch -> ch == ':' || ch == '/' || ch == '\\' || Character.isISOControl(ch.charAt(0)) }
+    }
     def planned = graph.allTasks as Set
     planned.findAll { requested.contains(it.path) }.each { lifecycle ->
         def seen = [] as Set
@@ -20,7 +26,7 @@ gradle.taskGraph.whenReady { graph ->
             def task = remaining.removeFirst()
             if (!planned.contains(task) || !seen.add(task)) continue
             if (task instanceof Test && task.project == lifecycle.project &&
-                (task == lifecycle || task.name ==~ /test[A-Za-z0-9_]+UnitTest/)) leaves.add(task)
+                (task == lifecycle || variantTask(task.name))) leaves.add(task)
             remaining.addAll(graph.getDependencies(task))
         }
     }
