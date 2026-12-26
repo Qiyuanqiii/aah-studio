@@ -23,7 +23,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun StudioPrompt(text: String, message: StudioMessage?, onMessage: (StudioMessage) -> Unit) {
+internal fun StudioPrompt(
+    text: String, message: StudioMessage?, reader: StudioConversationReader?, turn: String?,
+    onMessage: (StudioMessage) -> Unit,
+) {
     val visual = LocalStudioVisuals.current
     val shape = when (visual.mode) {
         StudioThemeMode.NATIVE -> MaterialTheme.shapes.large
@@ -32,9 +35,14 @@ internal fun StudioPrompt(text: String, message: StudioMessage?, onMessage: (Stu
     }
     var reading by rememberSaveable(text) { mutableStateOf(false) }
     var clipped by remember(text) { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+    val marked = reader != null && turn != null && StudioBookmark(turn, true) in reader.bookmarks.items
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+        if (marked) {
+            StudioMark(StudioSymbol.StarFilled, Modifier.size(16.dp), MaterialTheme.colorScheme.primary, "已加书签")
+        }
         Surface(
-            modifier = Modifier.padding(start = 26.dp).widthIn(max = 520.dp).studioInkFrame(shape),
+            modifier = Modifier.padding(start = if (marked) 10.dp else 26.dp).widthIn(max = 520.dp)
+                .bookmarkTarget(reader, turn, true).studioInkFrame(shape),
             shape = shape,
             color = visual.bubble,
             contentColor = if (visual.mode == StudioThemeMode.NATIVE) visual.onSelection else visual.colors.onSurface,

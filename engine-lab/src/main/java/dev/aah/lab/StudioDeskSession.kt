@@ -91,18 +91,30 @@ internal fun StudioSession(
     val active = LocalStudioActive.current
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    var selectedMessage by remember(mode, projectUri, record?.scope, record?.sessionId, record?.changeId, active) {
-        mutableStateOf<StudioMessage?>(null)
+    val historySource = remember(record?.scope, record?.sessionId, record?.changeId, conversationStore) {
+        if (record != null && conversationStore != null && (record.run == null || record.run.kind == RunKind.MODEL))
+            StudioConversationSource(conversationStore, record.scope, record.sessionId, record.changeId)
+        else null
     }
-    val showMessage: (StudioMessage) -> Unit = { message ->
+    val reader = rememberStudioReader(historySource, draftKey)
+    var selectedMessage by remember(mode, projectUri, record?.scope, record?.sessionId, record?.changeId, active) {
+        mutableStateOf<Pair<String?, StudioMessage>?>(null)
+    }
+    val showMessage: (String?, StudioMessage) -> Unit = { id, message ->
         if (active) {
             focus.clearFocus()
             keyboard?.hide()
-            selectedMessage = message
+            selectedMessage = id to message
         }
     }
-    selectedMessage?.let { message ->
+    selectedMessage?.let { (turn, message) ->
+        val mark = turn?.let { StudioBookmark(it, message.fromUser) }
         StudioMessageActions(message, hasDraft = task.isNotEmpty() || quote != null, enabled = controlsEnabled,
+            bookmarked = mark != null && reader?.bookmarks?.items?.contains(mark) == true,
+            onBookmark = if (reader == null || mark == null) null else { saved ->
+                reader.bookmarks.set(mark, saved)
+                selectedMessage = null
+            },
             dismiss = { selectedMessage = null },
             onQuote = {
                 selectedMessage = null
@@ -117,17 +129,24 @@ internal fun StudioSession(
             })
     }
     var workExpanded by remember(record?.changeId) { mutableStateOf(false) }
-    val historySource = remember(record?.scope, record?.sessionId, record?.changeId, conversationStore) {
-        if (record != null && conversationStore != null && (record.run == null || record.run.kind == RunKind.MODEL))
-            StudioConversationSource(conversationStore, record.scope, record.sessionId, record.changeId)
-        else null
-    }
     val workReader = remember(historySource) { historySource?.let { it.workReader(it.changeId) } }
     var retry by remember(historySource) { mutableIntStateOf(0) }
     val replyLoad = StudioSavedConversationReply(historySource, record?.status == StudioTaskStatus.COMPLETED, retry)
     val savedReply = replyLoad?.page
-    val reader = rememberStudioReader(historySource, draftKey)
     var readingArchive by remember(historySource) { mutableStateOf(!reader?.cursors.isNullOrEmpty()) }
+    var showBookmarks by rememberSaveable(draftKey, active) { mutableStateOf(false) }
+    val openBookmarks: (() -> Unit)? = if (reader == null || !active) null else ({
+        focus.clearFocus()
+        keyboard?.hide()
+        showBookmarks = true
+    })
+    if (showBookmarks && reader != null && historySource != null) {
+        StudioBookmarkDialog(historySource, reader.bookmarks, dismiss = { showBookmarks = false }) { row ->
+            showBookmarks = false
+            readingArchive = true
+            reader.locate(row)
+        }
+    }
     StudioFollowConversation(scroll, running && liveSnapshot != null && !workExpanded && !readingArchive &&
         reader?.restoring != true)
     var selected by rememberSaveable(projectUri, record?.changeId, title) { mutableStateOf<String?>(null) }
@@ -171,14 +190,17 @@ internal fun StudioSession(
                         val question = remember(title, record?.task) {
                             studioActionMessage(title, fromUser = true, fullText = record?.task)
                         }
-                        Box(reader?.anchor(reader.latest) ?: Modifier) { StudioPrompt(title, question, showMessage) }
+                        Box(reader?.anchor(reader.latest) ?: Modifier) {
+                            StudioPrompt(title, question, reader, record?.changeId) { showMessage(record?.changeId, it) }
+                        }
                     }
                     StudioTestsOnlyStatus(record?.run)
                     StudioTaskProjectSummary(record)
                     key(record?.changeId, record?.run?.attempt, title) {
                         StudioTaskResult(title, output, reply, running, record, liveSnapshot, workExpanded,
                             { workExpanded = it }, workReader, savedReply = savedReply,
-                            awaitingRecord = replyLoad != null, reader = reader, onMessage = showMessage)
+                            awaitingRecord = replyLoad != null, reader = reader,
+                            onMessage = { showMessage(record?.changeId, it) })
                         if (replyLoad?.unavailable == true) {
                             TextButton(onClick = { retry++ }) { Text("完整回复读取失败，重试") }
                         } else if (replyLoad != null && savedReply == null) {
@@ -208,7 +230,7 @@ internal fun StudioSession(
                 key(draftKey) {
                     StudioComposer(task, changeTask, mode, controlsEnabled, running, resources, tools, attachments,
                         onRun, onCancel, onChangeRequirements, model, engine, onSettings, short, blank, inputFocus,
-                        quote, { changeQuote(null) },
+                        quote, { changeQuote(null) }, openBookmarks, reader?.bookmarks?.items?.size ?: 0,
                         Modifier.padding(top = if (short) 0.dp else 6.dp,
                             bottom = if (short) 2.dp else if (wide) 16.dp else 6.dp))
                 }
@@ -270,9 +292,9 @@ private fun StudioTaskResult(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             DeskBrandMark(24.dp)
-            Column(Modifier.weight(1f).studioPhotoBacking(12.dp, 10.dp),
+            Column(Modifier.weight(1f).bookmarkTarget(reader, record?.changeId, false).studioPhotoBacking(12.dp, 10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("AAH", style = MaterialTheme.typography.titleSmall)
+                StudioReplyAuthor(reader, record?.changeId)
                 if (isLiveReply) {
                     key(record?.changeId, record?.run?.attempt, live?.requestId) { StudioLiveReply(visibleReply) }
                 } else {
@@ -455,6 +477,8 @@ private fun StudioComposer(
     inputFocus: FocusRequester,
     quote: StudioMessage?,
     clearQuote: () -> Unit,
+    openBookmarks: (() -> Unit)?,
+    bookmarkCount: Int,
     modifier: Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -534,8 +558,11 @@ private fun StudioComposer(
             val width = maxWidth / LocalDensity.current.fontScale
             val directPrompts = !short && width >= 300.dp && directChange == null
             // Keep this choice available if closing the keyboard expands the toolbar.
-            val additions = resources +
-                StudioProjectAction(StudioSymbol.Bookmark, "提示词收藏夹", startsGroup = true, run = openPrompts)
+            val additions = buildList {
+                addAll(resources)
+                add(StudioProjectAction(StudioSymbol.Bookmark, "提示词收藏夹", startsGroup = true, run = openPrompts))
+                if (openBookmarks != null) add(StudioProjectAction(StudioSymbol.Star, "消息书签", run = openBookmarks))
+            }
             val toolbarHeight = if (short) 0.dp else 48.dp
             val attachmentScroll = rememberScrollState()
             val compactQuote = inline != null && maxHeight < 120.dp
@@ -617,6 +644,10 @@ private fun StudioComposer(
                                 Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, color = tint,
                                     style = MaterialTheme.typography.labelLarge)
                             }
+                        }
+                        if (directPrompts && openBookmarks != null && width >= 530.dp) {
+                            StudioToolAction(if (bookmarkCount == 0) StudioSymbol.Star else StudioSymbol.StarFilled,
+                                if (bookmarkCount == 0) "书签" else "书签 $bookmarkCount", action = openBookmarks)
                         }
                         if (directPrompts) {
                             if (width >= 420.dp) StudioToolAction(StudioSymbol.Bookmark, "提示词",
