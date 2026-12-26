@@ -13,7 +13,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -86,7 +85,7 @@ internal fun StudioSession(
     val projectUri = project.uri?.takeIf { mode == TaskMode.PROJECT }
     val blank = title.isBlank() && output.isBlank() && !running
     val files = rememberStudioFiles(projectUri?.takeUnless { blank }, record, journal, running, revision)
-    val scroll = key(mode, record?.changeId, title) { rememberScrollState() }
+    val scroll = key(mode, record?.sessionId, record?.changeId, title) { rememberScrollState() }
     val liveSnapshot = if (LocalStudioActive.current) live else null
     val active = LocalStudioActive.current
     val focus = LocalFocusManager.current
@@ -149,9 +148,12 @@ internal fun StudioSession(
             .fillMaxSize().padding(horizontal = gutter),
             horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             Column(Modifier.weight(1f).fillMaxHeight()) {
-                Column(
-                    Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).padding(vertical = 10.dp, horizontal = 2.dp),
-                    verticalArrangement = if (blank) Arrangement.Center else Arrangement.spacedBy(16.dp),
+                StudioConversationViewport(
+                    modifier = Modifier.fillMaxWidth().weight(1f), scroll = scroll, blank = blank,
+                    update = if (running) StudioReplyUpdate(true, liveSnapshot?.text.orEmpty(), liveSnapshot?.requestId)
+                    else StudioReplyUpdate(false, savedReply ?: reply, awaitingSavedReply = historySource != null &&
+                        record?.status == StudioTaskStatus.COMPLETED && savedReply == null),
+                    onReturnToLatest = { readingArchive = false },
                 ) {
                     if (blank && !short) {
                         StudioStart(mode, project, controlsEnabled, compact, wide,
