@@ -87,9 +87,24 @@ internal fun StudioTextDialog(
     }
 }
 
-private val inline = Regex("`[^`\\n]+`|\\*\\*[^*\\n]+\\*\\*|(?<![\\w./-])(?:[\\w.-]++/)+[\\w.-]+\\.[a-zA-Z0-9]+").toPattern()
+private val inline = Regex("`++|\\*\\*[^*\\n]+\\*\\*|(?<![\\w./-])(?:[\\w.-]++/)+[\\w.-]+\\.[a-zA-Z0-9]+").toPattern()
 private val listStart = Regex("^(\\s*)[-*] ").toPattern()
 private val boldReply = SpanStyle(fontWeight = FontWeight.Bold)
+
+// Pair whole backtick runs of equal length. Index a line once, rather than
+// rescanning its suffix for every unmatched delimiter.
+private fun nextBacktickRuns(text: String, start: Int, end: Int): Map<Int, Int> {
+    val nextByLength = mutableMapOf<Int, Int>()
+    val pairs = mutableMapOf<Int, Int>()
+    var i = end
+    while (i > start) {
+        val runEnd = i
+        if (text[--i] != '`') continue
+        while (i > start && text[i - 1] == '`') i--
+        nextByLength.put(runEnd - i, i)?.let { pairs[i] = it }
+    }
+    return pairs
+}
 
 /** [text] is a prose block from [replyBlocks] with LF line endings. */
 internal fun replyStyles(text: String, literal: SpanStyle): AnnotatedString {
@@ -111,19 +126,35 @@ internal fun replyStyles(text: String, literal: SpanStyle): AnnotatedString {
             start = markers.end()
         }
         if (matches != null) {
+            var backtickRuns: Map<Int, Int>? = null
             matches.region(start, lineEnd)
             while (matches.find()) {
                 val from = matches.start()
-                val to = matches.end()
+                var to = matches.end()
+                var bodyStart = from
+                var bodyEnd = to
+                val style = when (text[from]) {
+                    '`' -> {
+                        val runs = backtickRuns ?: nextBacktickRuns(text, from, lineEnd).also { backtickRuns = it }
+                        val close = runs[from] ?: continue // keep unmatched delimiters as literal text
+                        bodyStart = to
+                        bodyEnd = close
+                        to = close + (to - from)
+                        matches.region(to, lineEnd)
+                        if (text[bodyStart] == ' ' && text[bodyEnd - 1] == ' ' &&
+                            (bodyStart until bodyEnd).any { text[it] != ' ' }) {
+                            bodyStart++
+                            bodyEnd--
+                        }
+                        literal
+                    }
+                    '*' -> { bodyStart += 2; bodyEnd -= 2; boldReply }
+                    else -> literal
+                }
                 styles.append(text, start, from)
                 val spanStart = styles.length
-                val delimiter = when (text[from]) {
-                    '*' -> 2
-                    '`' -> 1
-                    else -> 0
-                }
-                styles.append(text, from + delimiter, to - delimiter)
-                styles.addStyle(if (delimiter == 2) boldReply else literal, spanStart, styles.length)
+                styles.append(text, bodyStart, bodyEnd)
+                styles.addStyle(style, spanStart, styles.length)
                 start = to
             }
         }
