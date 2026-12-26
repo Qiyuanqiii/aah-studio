@@ -241,6 +241,12 @@ open class CodingActivity : ComponentActivity() {
                     }
                 }
                 val currentProject = project.uri?.toString()
+                // leaveDraft clears the quote on session switches. Keep the state alive for undo.
+                var quote by rememberSaveable(mode, modeScope, currentProject,
+                    stateSaver = androidx.compose.runtime.saveable.listSaver<StudioMessage?, Any>(
+                        save = { if (it == null) emptyList() else listOf(it.text, it.fromUser) },
+                        restore = { StudioMessage(it[0] as String, it[1] as Boolean) },
+                    )) { mutableStateOf<StudioMessage?>(null) }
                 val projectMode = mode == TaskMode.PROJECT
                 var primaryOnlyFor by rememberSaveable(currentProject) { mutableStateOf<String?>(null) }
                 var primaryOnlyReason by remember(currentProject) { mutableStateOf<StudioPrimaryOnlyReason?>(null) }
@@ -442,8 +448,12 @@ open class CodingActivity : ComponentActivity() {
                 }
 
                 fun submit(): Boolean {
-                    val instruction = task.trim()
+                    val instruction = studioInstruction(task, quote)
                     if (!controlsEnabled || running || instruction.isEmpty()) return false
+                    if (quote != null && instruction.length > EngineSession.MAX_TASK_TEXT) {
+                        notice = "加上引用后超过 ${EngineSession.MAX_TASK_TEXT} 字，请缩短问题或移除引用"
+                        return false
+                    }
                     deskTab = DeskTab.SESSION
                     val target = attachmentTarget()?.toString()
                     val issue = draftFile.submissionIssue(target, attachments.projectAttachment)
@@ -464,6 +474,7 @@ open class CodingActivity : ComponentActivity() {
                             drafting = false
                             primaryOnlyFor = null
                             task = ""
+                            quote = null
                             clearDocuments()
                             return true
                         }
@@ -475,8 +486,10 @@ open class CodingActivity : ComponentActivity() {
                 fun leaveDraft() {
                     val previousPrimary = primaryOnlyFor
                     primaryOnlyFor = null
-                    if (task.isEmpty() && !hasAttachments) return
+                    if (task.isEmpty() && !hasAttachments && quote == null) return
                     val previous = task
+                    val previousQuote = quote
+                    quote = null
                     val other = attachments.copy(projectAttachment = null)
                     val undo = draftFile.holdForUndo()
                     task = ""
@@ -486,13 +499,14 @@ open class CodingActivity : ComponentActivity() {
                             snackbar.currentSnackbarData?.dismiss()
                             val result = snackbar.showSnackbar("已清空输入", actionLabel = "恢复草稿",
                                 duration = SnackbarDuration.Long)
-                            if (result == SnackbarResult.ActionPerformed && task.isEmpty() && document == null &&
+                            if (result == SnackbarResult.ActionPerformed && task.isEmpty() && quote == null && document == null &&
                                 database == null && shizukuDocument == null && !draftFile.visible && draftFile.pending == null) {
                                 if (undo != null && !draftFile.restore(undo, attachmentTarget()?.toString())) {
                                     notice = "工程或附件已更改，请重新选择附件"
                                     return@launch
                                 }
                                 task = previous
+                                quote = previousQuote
                                 primaryOnlyFor = previousPrimary?.takeIf { it == attachmentTarget()?.toString() }
                                 document = other.document
                                 shizukuDocument = other.shizukuDocument
@@ -717,6 +731,17 @@ open class CodingActivity : ComponentActivity() {
                         showConversationHistory = true
                     }
                 } else null
+                var findRequest by remember(modeScope) { mutableStateOf<StudioFindRequest?>(null) }
+                fun findIn(record: StudioTaskRecord, query: String) {
+                    hideKeyboard()
+                    val liveText = if (record.status == StudioTaskStatus.RUNNING) queue.liveProgress.value?.takeIf {
+                        it.changeId == record.changeId && it.attempt == record.run?.attempt
+                    }?.snapshot?.text.orEmpty() else null
+                    findRequest = StudioFindRequest(record.sessionId, query, record.changeId, record.task, liveText)
+                }
+                val find: (() -> Unit)? = displayedRecord?.takeIf {
+                    it.scope == modeScope && (it.run == null || it.run.kind == RunKind.MODEL)
+                }?.let { record -> { findIn(record, "") } }
                 val inputFocus = remember { FocusRequester() }
                 var focusComposer by remember { mutableStateOf(false) }
                 val displayedAttempt = displayedRecord?.run?.attempt
@@ -749,6 +774,7 @@ open class CodingActivity : ComponentActivity() {
                         settings?.let { if (it.chatGpt == null) it.model else "ChatGPT 方案 · ${it.model}" },
                         displayedRecord?.run?.takeIf { running && it.kind == RunKind.MODEL }?.engine ?: defaultEngine,
                         resources = resourceActions, tools = tools, attachments = attachmentChips,
+                        quote = quote, changeQuote = { quote = it }, focusDraft = { focusComposer = true },
                         onSettings = ::openSettings, onCreate = ::beginProject,
                         onOpen = { chooseTree.launch(project.uri) }, onBuild = ::localBuild,
                         onWorkspace = { chooseWorkspace.launch(project.workspaceUri) },
@@ -779,7 +805,8 @@ open class CodingActivity : ComponentActivity() {
                         try {
                             // The task inspector shows an archived turn. The conversation opens at its latest turn.
                             val latest = withContext(Dispatchers.IO) {
-                                taskStore.load(record.scope, record.sessionId) ?: record
+                                taskStore.conversationFromTask(record.scope, record.sessionId)
+                                    ?: error("无法确定该对话的最新一轮，请在任务详情中查看所选记录")
                             }
                             latest.checkConversationProvider(settings)
                             if (latest.scope.mode == TaskMode.PROJECT && project.uri?.toString() != latest.target) {
@@ -838,7 +865,7 @@ open class CodingActivity : ComponentActivity() {
                     selectingDirectory || wallpaperFileRequests.isNotEmpty() || wallpaperPermissionPrompt ||
                     exportingApk != null || editFiles || editScript || previewDatabase || reviewingChanges ||
                     removal != null || primaryOnlyReason != null || showConversationHistory || showProjectRoster || secondaryPickerOwner != null ||
-                    showTestsOnly || showArtifactActions || showShizukuFiles || showGradleJobs || showDelivery
+                    showTestsOnly || showArtifactActions || showShizukuFiles || showGradleJobs || showDelivery || findRequest != null
                 val visual = LocalStudioVisuals.current
                 val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
                 val systemWallpaper = LocalStudioSystemWallpaper.current
@@ -859,7 +886,7 @@ open class CodingActivity : ComponentActivity() {
                         StudioDeskFrame(
                             projectName = project.name.takeIf { project.uri != null }, taskTitle = title,
                             target = target, targets = targets, panel = panel, overlays = overlays,
-                            onHistory = history, onReturn = ::closePanel, sessions = recent,
+                            onHistory = history, onFind = find, onReturn = ::closePanel, sessions = recent,
                             selectedId = displayedRecord?.sessionId ?: savedTask?.takeIf {
                                 drafting && it.scope == modeScope
                             }?.sessionId, onSelect = ::selectSession,
@@ -895,10 +922,10 @@ open class CodingActivity : ComponentActivity() {
                         }
                     } else StudioWorkspaceLayer(panel, overlays) {
                         StudioShell(page, target, targets, controlsEnabled, history,
-                            onNew = if ((showRecord && title.isNotBlank()) || task.isNotBlank() || hasAttachments) {
+                            onNew = if ((showRecord && title.isNotBlank()) || task.isNotBlank() || hasAttachments || quote != null) {
                                 { newConversation() }
                             } else null,
-                            onSettings = ::openSettings, onWorkspaceSize = { photo.measure(landscape, it) },
+                            onFind = find, onSettings = ::openSettings, onWorkspaceSize = { photo.measure(landscape, it) },
                         ) { displayedPage ->
                             if (displayedPage == StudioPage.PROJECTS) {
                                 StudioProjects(project = project, enabled = controlsEnabled, reserved = projectBusy,
@@ -935,9 +962,17 @@ open class CodingActivity : ComponentActivity() {
                         }
                     }
                 }
+                if (modeScope != null) findRequest?.let { request ->
+                    if (request.matches(displayedRecord)) {
+                        StudioFindDialog(modeScope, taskStore, request) { findRequest = null }
+                    } else SideEffect { findRequest = null }
+                }
                 if (showConversationHistory && modeScope != null) {
                     StudioProjectHistoryDialog(modeScope, taskStore, savedTask?.sessionId,
-                        onSelect = ::restoreSession, onNew = {
+                        onSelect = { record, term ->
+                            restoreSession(record)
+                            if (term.isNotEmpty()) findIn(record, term)
+                        }, onNew = {
                             showConversationHistory = false
                             newConversation(mode)
                         }, onClose = { showConversationHistory = false }, onChanged = { historyRevision++ })
@@ -1415,7 +1450,7 @@ open class CodingActivity : ComponentActivity() {
         if (!focused) throw TaskHold(RunPhase.WAITING, "请返回 AAH 前台继续操作")
     }
 
-    private fun displayText(text: String) = redactTaskText(text).take(12_000)
+    private fun displayText(text: String) = redactTaskText(text).take(STUDIO_PREVIEW_CHARS)
 
     private fun line(text: String) {
         val safe = displayText(text)

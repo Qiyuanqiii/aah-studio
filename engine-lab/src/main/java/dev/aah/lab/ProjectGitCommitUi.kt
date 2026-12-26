@@ -73,6 +73,7 @@ private fun GitCommitFileRow(
     val working = file.working
     val both = staged != null && working != null
     val detail = when {
+        file.worktreeUnavailable != null -> listOfNotNull(staged?.let { "${it.label} · 已暂存" }, file.worktreeUnavailable).joinToString(" · ")
         both -> "暂存后又有改动"
         staged != null -> "${staged.label} · 已暂存" + if (file.unstaged) " · 工作区与 HEAD 一致" else ""
         else -> "${working?.label} · " + if (file.untracked) "未跟踪" else "工作区"

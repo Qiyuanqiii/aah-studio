@@ -18,7 +18,7 @@ class DirectDependencyPreflightTest {
     @Test fun missingLiteralInSelectedModuleStopsBeforeReservation() {
         val item = record("仅运行 :core:test")
         val seen = mutableListOf<String>()
-        val result = ready.checkDirectDependencies(item.dependencyTasks(), { error("explicit module") }, { path ->
+        val result = ready.checkDirectDependencies(item.dependencyTasks { error("explicit module") }, { error("explicit module") }, { path ->
             if (path == "core/build.gradle.kts") script else null
         }) { keys ->
             seen.addAll(keys)
@@ -58,7 +58,7 @@ class DirectDependencyPreflightTest {
 
     @Test fun unqualifiedWrapperTasksUseTheirOwnTestScope() {
         fun check(task: String, app: Boolean): Boolean {
-            val explicit = record("./gradlew $task").dependencyTasks()
+            val explicit = record("./gradlew $task").dependencyTasks { app }
             assertEquals(listOf(task), explicit)
             val files = mapOf((if (app) "app/build.gradle" else "build.gradle") to
                 "dependencies {\n    testImplementation '$coordinate'\n}")
@@ -67,7 +67,7 @@ class DirectDependencyPreflightTest {
             }.blocked
         }
         val description = "Update the README example for `./gradlew :app:assembleDebug`, then run :core:test"
-        assertEquals(listOf(":core:test"), record(description).dependencyTasks())
+        assertEquals(listOf(":core:test"), record(description).dependencyTasks { error("explicit module") })
         for (app in listOf(false, true)) {
             assertFalse(check("assembleDebug", app))
             assertFalse(check("assembleRelease", app))
@@ -77,14 +77,14 @@ class DirectDependencyPreflightTest {
 
     @Test fun sourceOnlyAndUnresolvedScriptsDoNotQueryTheIndex() {
         val source = record("只修改按钮文案，不运行测试")
-        assertTrue(source.dependencyTasks().orEmpty().isEmpty())
+        assertTrue(source.dependencyTasks { error("read") }.orEmpty().isEmpty())
         for (value in listOf("// $script", "/* $script */", "if (flag) {\n$script\n}", "val sample = \"\"\"\n$script\n\"\"\"",
             "dependencies {\n    if (flag)\n        implementation '$coordinate'\n}",
             "dependencies { implementation(\"dev.example:demo:1.+\") }", "resolutionStrategy.eachDependency { }\n$script",
             "dependencies { implementation(libs.demo) }", "dependencies { implementation(\"g:m:1.0-SNAPSHOT\") }")) {
             assertSame(ready, ready.checkDirectDependencies(null, { false }, { value }) { error("unexpected lookup") })
         }
-        assertSame(ready, ready.checkDirectDependencies(source.dependencyTasks(), { error("read") }, { error("read") }) {
+        assertSame(ready, ready.checkDirectDependencies(source.dependencyTasks { error("read") }, { error("read") }, { error("read") }) {
             error("unexpected lookup")
         })
     }

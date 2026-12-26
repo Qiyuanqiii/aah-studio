@@ -11,6 +11,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -49,28 +50,33 @@ internal class StudioConversationSource(
 
 internal typealias StudioWorkPageReader = suspend (StudioPublicWorkCursor?) -> StudioPublicWorkPage
 
+internal data class StudioArchiveLoad<T>(val page: T? = null, val unavailable: Boolean = false)
+
+internal suspend fun loadStudioReply(source: StudioConversationSource): StudioArchiveLoad<String> = try {
+    val body = source.completedReply()
+    StudioArchiveLoad(page = body, unavailable = body == null)
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    StudioArchiveLoad(unavailable = true)
+}
+
 /** The active checkpoint reply is compacted for model use; use only the matching turn's display copy. */
 @Composable
-internal fun StudioSavedConversationReply(source: StudioConversationSource?, completed: Boolean): String? {
+internal fun StudioSavedConversationReply(
+    source: StudioConversationSource?, completed: Boolean, retry: Int,
+): StudioArchiveLoad<String>? {
     if (source == null || !completed) return null
-    val reply by key(source) {
-        produceState<String?>(null) {
-            value = try {
-                source.completedReply()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null
-            }
-        }
+    val reply by key(source, retry) {
+        produceState(StudioArchiveLoad<String>()) { value = loadStudioReply(source) }
     }
     return reply
 }
 
-private data class StudioArchiveLoad<T>(val page: T? = null, val unavailable: Boolean = false)
-
 @Composable
-internal fun StudioHistoricalConversation(source: StudioConversationSource, onReadingArchive: () -> Unit) {
+internal fun StudioHistoricalConversation(
+    source: StudioConversationSource, onMessage: (StudioMessage) -> Unit, onReadingArchive: () -> Unit,
+) {
     var cursors by remember(source) { mutableStateOf(listOf<String?>(null)) }
     val cursor = cursors.last()
     // Keys inside produceState only restart its coroutine; they do not reset its remembered value.
@@ -108,7 +114,10 @@ internal fun StudioHistoricalConversation(source: StudioConversationSource, onRe
         for (turn in page?.turns.orEmpty()) key(turn.changeId) {
             Column(Modifier.fillMaxWidth().testTag("studio-history-turn-" + turn.changeId),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                StudioArchivedMessageText(redactTaskText(turn.task)) { StudioPrompt(it) }
+                val question = remember(turn.task) { redactTaskText(turn.task) }
+                StudioArchivedMessageText(question) { pageText ->
+                    StudioPrompt(pageText, StudioMessage(question, fromUser = true), onMessage)
+                }
                 if (turn.hasWork) {
                     var open by remember { mutableStateOf(false) }
                     val readWork = remember(source) { source.workReader(turn.changeId) }
@@ -125,7 +134,8 @@ internal fun StudioHistoricalConversation(source: StudioConversationSource, onRe
                         Column(Modifier.weight(1f).studioPhotoBacking(12.dp, 10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("AAH", style = MaterialTheme.typography.titleSmall)
-                            StudioArchivedMessageText(redactTaskText(reply)) { visible -> StudioReply(visible) }
+                            val answer = remember(reply) { redactTaskText(reply) }
+                            StudioArchivedReply(answer) { onMessage(StudioMessage(answer, fromUser = false)) }
                         }
                     }
                 }
@@ -138,40 +148,38 @@ internal fun StudioHistoricalConversation(source: StudioConversationSource, onRe
 @Composable
 internal fun StudioArchivedMessageText(text: String, content: @Composable (String) -> Unit) {
     val breaks = remember(text) { studioArchivedMessageBreaks(text) }
-    var section by remember(text) { mutableStateOf(0) }
-    content(text.substring(breaks[section], breaks[section + 1]))
-    if (breaks.size > 2) {
-        StudioChroniclePager(
-            onEarlier = if (section > 0) { { section-- } } else null,
-            onLater = if (section < breaks.size - 2) { { section++ } } else null,
-            earlier = stringResource(R.string.studio_public_work_earlier_text),
-            later = stringResource(R.string.studio_public_work_later_text),
-        )
+    StudioMessageSections(text, breaks.lastIndex) { section ->
+        content(text.substring(breaks[section], breaks[section + 1]))
     }
 }
 
-internal fun studioArchivedMessageBreaks(text: String, segmentChars: Int = 8192): List<Int> {
-    require(segmentChars >= 4)
-    val result = arrayListOf(0)
-    var from = 0
-    while (from < text.length) {
-        val remaining = text.length - from
-        val max = from + minOf(remaining, segmentChars)
-        if (max == text.length) {
-            result.add(max)
-            break
-        }
-        val line = text.lastIndexOf('\n', max - 1) + 1
-        val end = when {
-            line > from + segmentChars / 2 -> line
-            text[max - 1].isHighSurrogate() && text[max].isLowSurrogate() -> max - 1
-            else -> max
-        }
-        result.add(end)
-        from = end
+@Composable
+internal fun StudioArchivedReply(text: String, onActions: (() -> Unit)? = null) {
+    val pages = remember(text) { studioArchivedReplyPages(text) }
+    StudioMessageSections(text, pages.size) { section ->
+        StudioReply(pages[section], onActions, allowCodeCopy = onActions != null)
     }
-    if (result.size == 1) result.add(0)
-    return result
+}
+
+@Composable
+internal fun StudioMessageSections(
+    text: String, count: Int, initialPage: Int = 0, live: Boolean = false, code: Boolean = false,
+    content: @Composable (Int) -> Unit,
+) {
+    // Follow the growing tail until the reader explicitly pages back.
+    var chosen by remember(if (live) null else text) { mutableIntStateOf(if (live) -1 else initialPage) }
+    val section = if (chosen < 0) count - 1 else chosen.coerceAtMost(count - 1)
+    key(section) { content(section) }
+    if (count > 1) {
+        StudioChroniclePager(
+            onEarlier = if (section > 0) { { chosen = section - 1 } } else null,
+            onLater = if (section + 1 < count) {
+                { chosen = if (live && section + 2 == count) -1 else section + 1 }
+            } else null,
+            earlier = if (code) "上一段代码" else stringResource(R.string.studio_public_work_earlier_text),
+            later = if (code) "下一段代码" else stringResource(R.string.studio_public_work_later_text),
+        )
+    }
 }
 
 /** Rows may be durable before the activity-level recent preview checkpoint has been written. */

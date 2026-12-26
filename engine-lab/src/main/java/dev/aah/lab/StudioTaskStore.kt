@@ -25,6 +25,7 @@ import kotlinx.serialization.json.long
 import kotlinx.serialization.json.put
 
 private const val MAX_HISTORY_BYTES = 192 * 1024
+private const val MAX_HISTORY_TURNS = 6
 private const val MAX_RECEIPT_BYTES = 96 * 1024
 private const val MAX_SESSIONS = 24
 private const val MAX_GRADLE_JOB_REFS = 8
@@ -61,10 +62,55 @@ internal enum class StudioTaskStatus { RUNNING, COMPLETED, CANCELLED, FAILED, IN
 
 internal data class StudioGradleJobRef @JvmOverloads constructor(
     val jobId: String, val project: String, val changeId: String,
-    val projectId: String? = null, val grantGeneration: String? = null,
+    val projectId: String? = null, val grantGeneration: String? = null, val operation: String? = null,
 ) {
     fun belongsTo(root: StudioProjectRoot) =
         project == root.uri && projectId == root.id && grantGeneration == root.grantGeneration
+}
+
+internal fun gradleHistoryGapKey(root: StudioProjectRoot?) =
+    if (root == null) "gradleHistoryGap" else crossProjectFact(root.id, "gradleHistoryGap")
+
+internal fun StudioTaskRecord.hasGradleHistoryGap(root: StudioProjectRoot?): Boolean {
+    val frozenRoot = root?.let { projects?.lookup(it.id) }
+    return (if (root == null) projects == null else frozenRoot?.sameGrant(root) == true) &&
+        run?.fact(gradleHistoryGapKey(root)) == "true"
+}
+
+private fun StudioTaskRecord.markLegacyGradleRetention(): StudioTaskRecord {
+    // Old records only had a rolling suffix. A full suffix says nothing about earlier jobs.
+    if (run == null || gradleJobs.size < MAX_GRADLE_JOB_REFS || gradleJobs.none { it.changeId == changeId } ||
+        status !in setOf(StudioTaskStatus.RUNNING, StudioTaskStatus.INTERRUPTED)) return this
+    val frozen = projects
+    val keys = if (frozen == null) listOf(gradleHistoryGapKey(null))
+        else (listOf(frozen.primary) + frozen.secondary).map(::gradleHistoryGapKey)
+    return copy(run = run.withFacts(*keys.map { it to "true" }.toTypedArray()))
+}
+
+private fun StudioTaskRecord.retainGradleJob(job: StudioGradleJobRef): Pair<List<StudioGradleJobRef>, StudioRun?> {
+    val all = gradleJobs + job
+    if (all.size <= MAX_GRADLE_JOB_REFS) return all to run
+    val frozen = projects
+    val roots = frozen?.let { listOf(it.primary) + it.secondary }.orEmpty()
+    val boundaries = if (frozen == null) setOfNotNull(run?.fact("lastJobBeforeEdit"), run?.fact("lastJobBeforeConfirmedEdit"))
+        else roots.mapNotNull { run?.fact(crossProjectFact(it.id, "lastJobBeforeEdit")) }.toSet()
+    // The edit fence is an ID, not an index; never evict it while retaining older jobs.
+    // There are at most five frozen roots, so some slot always lies outside these fences.
+    // Always keep the incoming reference: callers must be able to poll the ID we return.
+    val removable = gradleJobs.filterNot { it.jobId in boundaries }
+    fun root(ref: StudioGradleJobRef) = roots.firstOrNull(ref::belongsTo)
+    fun isCurrent(ref: StudioGradleJobRef): Boolean = when {
+        ref.changeId != changeId -> false
+        ref == job -> true
+        frozen == null -> isCurrentGradleJob(ref.jobId)
+        else -> root(ref)?.let { crossProjectJobIsCurrent(it, ref.jobId) } == true
+    }
+    val evicted = removable.firstOrNull { !isCurrent(it) }
+        ?: removable.firstOrNull { it.operation == "list" }
+        ?: removable.first()
+    val evidence = if (evicted.operation == "list" || !isCurrent(evicted)) run
+        else run?.withFacts(gradleHistoryGapKey(root(evicted)) to "true")
+    return all.filterNot { it.jobId == evicted.jobId } to evidence
 }
 
 internal data class StudioTaskSummary(
@@ -140,7 +186,7 @@ internal data class StudioTaskRecord(
 
     fun complete(reply: String, scope: StudioTaskScope): StudioTaskRecord {
         val turns = history.chunked(2) + listOf(listOf(conversationMessage("user", task), conversationMessage("assistant", reply)))
-        val retained = turns.takeLast(6).boundedSuffix(MAX_HISTORY_BYTES) { JsonArray(it).wireSize() }
+        val retained = turns.takeLast(MAX_HISTORY_TURNS).boundedSuffix(MAX_HISTORY_BYTES) { JsonArray(it).wireSize() }
         val older = turns.dropLast(retained.size).map { exchange ->
             exchange.mapIndexed { index, message ->
                 val limit = if (index == 0) 480 else 830
@@ -156,39 +202,74 @@ internal data class StudioTaskRecord(
 
 internal class StudioTaskStore @JvmOverloads constructor(
     private val file: File,
-    private val onDisplayWriteFailed: () -> Unit = {},
+    private val onHistoryFailure: () -> Unit = {},
 ) {
     private val archive = File(file.parentFile, "task-history")
     private val displayLedger = StudioConversationLedger(File(file.parentFile, "studio-conversation-display-v1"))
-    fun tasks(): List<StudioTaskRecord> = synchronized(lock) {
-        val state = read()
-        val records = (state.records + archivedTasks()).distinctBy { it.changeId }
-        displayBestEffort { if (!displayLedger.migrated) importDisplayRecords(state, records) }
-        records
+    // Only IDs survive the background scan. They locate candidates, never authorize a turn.
+    private var legacyTurns: Map<String, List<String>>? = null
+
+    fun tasks(): List<StudioTaskRecord> {
+        val state = synchronized(lock) { read() }
+        val archived = archivedTasks()
+        historyBestEffort { ensureDisplayLedger(state, archived) }
+        return (state.records + archived).distinctBy { it.changeId }
     }
 
-    private fun archivedTasks(): List<StudioTaskRecord> =
-        archive.listFiles().orEmpty().filter { it.extension == "json" }.map {
-            Json.parseToJsonElement(it.readText()).jsonObject.toRecord()
+    // Archive entries are published by atomic rename. Keep enumeration and parsing off
+    // the store monitor, including when an old install has no display ledger yet.
+    private fun archivedTasks(): List<StudioTaskRecord> {
+        val invalid = hashSetOf<String>()
+        val records = archive.listFiles().orEmpty().filter { it.extension == "json" }.mapNotNull { entry ->
+            var sessionId: String? = null
+            val record = historyBestEffort {
+                val json = Json.parseToJsonElement(entry.readText()).jsonObject
+                sessionId = json.text("sessionId")
+                json.toRecord().also { check(archiveEntry(it.changeId) == entry) }
+            }
+            if (record == null) sessionId?.let(invalid::add)
+            record
         }
-
-    private fun ensureDisplayLedger(state: Sessions = read()) {
-        if (!displayLedger.migrated) importDisplayRecords(state, (state.records + archivedTasks()).distinctBy { it.changeId })
+        val index = records.groupBy({ it.sessionId }, { it.changeId }).toMutableMap()
+        invalid.forEach { index[it] = emptyList() }
+        synchronized(lock) { legacyTurns = index }
+        return records
     }
 
-    private fun importDisplayRecords(state: Sessions, records: List<StudioTaskRecord>) {
+    private fun ensureDisplayLedger(hot: Sessions? = null, snapshot: List<StudioTaskRecord>? = null) {
+        if (displayLedger.migrated) return
+        synchronized(migrationLock) {
+            if (displayLedger.migrated) return
+            val state = hot ?: synchronized(lock) { read() }
+            val archived = snapshot ?: archivedTasks()
+            val ordered = displayOrder(state, (state.records + archived).distinctBy { it.changeId })
+            // A long migration must not monopolize task admission. Only a single
+            // display transaction at a time needs the same monitor as normal writes.
+            for (record in ordered) synchronized(lock) {
+                if (displayLedger.migrated) return
+                displayLedger.importLegacyTurn(record)
+            }
+            synchronized(lock) {
+                if (displayLedger.migrated) return
+                val previous = state.records.associateBy { it.changeId }
+                val newer = read().records.filter { previous[it.changeId] != it }
+                displayLedger.importLegacy(newer.asReversed())
+            }
+        }
+    }
+
+    private fun displayOrder(state: Sessions, records: List<StudioTaskRecord>): List<StudioTaskRecord> {
         val present = state.records.mapTo(hashSetOf()) { it.changeId }
-        displayLedger.importLegacy(records.sortedWith(compareBy({ it.updatedAtMillis }, { it.changeId in present }, { it.changeId })))
+        return records.sortedWith(compareBy({ it.updatedAtMillis }, { it.changeId in present }, { it.changeId }))
     }
 
-    private inline fun displayBestEffort(write: () -> Unit) {
-        try {
-            write()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            runCatching(onDisplayWriteFailed)
-        }
+    private inline fun <T> historyBestEffort(block: () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        runCatching(onHistoryFailure)
+        null
     }
 
     private fun recoverDisplayScope(sessionId: String, state: Sessions? = null): StudioDisplayScopeMove? {
@@ -204,36 +285,37 @@ internal class StudioTaskStore @JvmOverloads constructor(
         return displayLedger.finishScopeMove(move, committed)
     }
 
-    fun conversationReply(scope: StudioTaskScope, sessionId: String, changeId: String): String? = synchronized(lock) {
-        if (recoverDisplayScope(sessionId)?.permits(scope) == false) return@synchronized null
-        if (!displayLedger.migrated) ensureDisplayLedger()
+    private inline fun <T> withDisplayLedger(block: () -> T): T {
+        ensureDisplayLedger()
+        return synchronized(lock, block)
+    }
+
+    fun conversationReply(scope: StudioTaskScope, sessionId: String, changeId: String): String? = withDisplayLedger {
+        if (recoverDisplayScope(sessionId)?.permits(scope) == false) return@withDisplayLedger null
         displayLedger.conversationReply(scope, sessionId, changeId)
     }
 
     fun conversationPage(
         scope: StudioTaskScope, sessionId: String, excludeChangeId: String? = null,
         before: String? = null, limit: Int = 8,
-    ): StudioConversationPage = synchronized(lock) {
-        if (recoverDisplayScope(sessionId)?.permits(scope) == false) return@synchronized StudioConversationPage(emptyList(), null)
-        if (!displayLedger.migrated) ensureDisplayLedger()
+    ): StudioConversationPage = withDisplayLedger {
+        if (recoverDisplayScope(sessionId)?.permits(scope) == false) return@withDisplayLedger StudioConversationPage(emptyList(), null)
         displayLedger.conversationPage(scope, sessionId, excludeChangeId, before, limit)
     }
 
     fun publicWorkPage(
         scope: StudioTaskScope, sessionId: String, changeId: String,
         before: StudioPublicWorkCursor? = null, limit: Int = 16,
-    ): StudioPublicWorkPage = synchronized(lock) {
-        if (recoverDisplayScope(sessionId)?.permits(scope) == false) return@synchronized StudioPublicWorkPage(emptyList(), null)
-        if (!displayLedger.migrated) ensureDisplayLedger()
+    ): StudioPublicWorkPage = withDisplayLedger {
+        if (recoverDisplayScope(sessionId)?.permits(scope) == false) return@withDisplayLedger StudioPublicWorkPage(emptyList(), null)
         displayLedger.publicWorkPage(scope, sessionId, changeId, before, limit)
     }
 
-    fun recordDisplayWork(record: StudioTaskRecord, attempt: Int, row: StudioTimelineEntry) = synchronized(lock) {
+    fun recordDisplayWork(record: StudioTaskRecord, attempt: Int, row: StudioTimelineEntry) = withDisplayLedger {
         if (record.run?.kind != RunKind.MODEL || record.run.attempt != attempt || record.status != StudioTaskStatus.RUNNING)
-            return@synchronized
-        val step = row.publicWorkStep() ?: return@synchronized
-        if (recoverDisplayScope(record.sessionId)?.permits(record.scope) == false) return@synchronized
-        if (!displayLedger.migrated) ensureDisplayLedger()
+            return@withDisplayLedger
+        val step = row.publicWorkStep() ?: return@withDisplayLedger
+        if (recoverDisplayScope(record.sessionId)?.permits(record.scope) == false) return@withDisplayLedger
         displayLedger.work(record, attempt, step)
     }
 
@@ -253,6 +335,91 @@ internal class StudioTaskStore @JvmOverloads constructor(
 
     fun load(scope: StudioTaskScope, sessionId: String? = null): StudioTaskRecord? = synchronized(lock) {
         read().scoped(scope, sessionId)
+    }
+
+    /** Inspector navigation only: do not change the queue's definition of a live session. */
+    fun conversationFromTask(scope: StudioTaskScope, sessionId: String): StudioTaskRecord? {
+        synchronized(lock) {
+            val state = read()
+            state.records.firstOrNull { it.sessionId == sessionId }?.let { return it.takeIf { it.scope == scope } }
+            if (archiveHead(sessionId).exists() || legacyTurns != null)
+                return archivedConversation(scope, sessionId, state)?.task
+        }
+        // Inspector navigation runs on IO. If it beat startup, prepare the legacy index
+        // here, then check again for an owner committed while the scan was in flight.
+        archivedTasks()
+        return synchronized(lock) {
+            val state = read()
+            state.records.firstOrNull { it.sessionId == sessionId }?.let { return it.takeIf { it.scope == scope } }
+            archivedConversation(scope, sessionId, state)?.task
+        }
+    }
+
+    // A cold alias is display metadata, not conversation text or evidence of an owner.
+    private data class ColdOwner(val task: StudioTaskRecord, val alias: String? = null)
+
+    private fun archivedConversation(scope: StudioTaskScope, sessionId: String, state: Sessions): ColdOwner? = historyBestEffort {
+        val head = archiveHead(sessionId)
+        if (head.exists()) {
+            if (!head.isFile) return null
+            val value = head.readText()
+            // The original index is just the opaque change ID; keep accepting it unchanged.
+            val meta = if (value.startsWith("{") && !archiveEntry(value).isFile)
+                Json.parseToJsonElement(value).jsonObject else null
+            if (meta != null && meta.text("version") != "1") return null
+            val id = meta?.let { it.text("changeId") ?: return null } ?: value
+            val entry = archiveEntry(id)
+            if (!entry.isFile) return null
+            return Json.parseToJsonElement(entry.readText()).jsonObject.toRecord().takeIf {
+                it.changeId == id && it.sessionId == sessionId && it.scope == scope
+            }?.let { ColdOwner(it, meta?.text("alias")) }
+        }
+
+        // Pre-index archives have no persisted sequence. Only accept a single record or a
+        // complete, uncompacted transcript whose prefixes prove every turn. Clock order and
+        // the best-effort display ledger alone are not an authority for model continuation.
+        if (recoverDisplayScope(sessionId, state)?.permits(scope) == false) return null
+        val ids = legacyTurns?.get(sessionId) ?: return null
+        if (ids.isEmpty() || ids.size > MAX_HISTORY_TURNS) return null
+        val records = ids.map { id ->
+            val entry = archiveEntry(id)
+            if (!entry.isFile) return null
+            Json.parseToJsonElement(entry.readText()).jsonObject.toRecord().takeIf {
+                it.changeId == id && it.sessionId == sessionId && it.scope == scope
+            } ?: return null
+        }
+        val display = displayLedger.conversationPage(scope, sessionId, null, null, 1).turns.singleOrNull()
+        if (display != null && records.none { it.changeId == display.changeId }) return null
+        if (records.size == 1) return ColdOwner(records.single())
+        val ordered = records.sortedBy { it.history.size }
+        val latest = ordered.last()
+        latest.takeIf {
+            ordered.withIndex().all { (index, turn) ->
+                val size = (index + 1) * 2
+                turn.status == StudioTaskStatus.COMPLETED && turn.memory == StudioConversationMemory() &&
+                    turn.history.size == size && turn.history == latest.history.take(size)
+            }
+        }?.let { ColdOwner(it) }
+    }
+
+    private fun archiveHead(sessionId: String) = File(File(archive, "heads"), studioDigest(sessionId))
+
+    private fun archiveEntry(changeId: String) = File(archive, "${studioDigest(changeId)}.json")
+
+    private fun checkColdConversation(record: StudioTaskRecord, state: Sessions): String? {
+        val expected = record.previousChangeId ?: return null
+        val head = archiveHead(record.sessionId)
+        val parent = archiveEntry(expected)
+        // A first submission can carry an in-memory transcript (for example a prepared
+        // conversation). Don't enumerate unrelated archive entries to prove that it is new.
+        if (!head.exists() && !parent.exists()) {
+            check(legacyTurns?.containsKey(record.sessionId) != true &&
+                !displayLedger.hasConversationEvidence(record.scope, record.sessionId)) { "会话中的任务已变更" }
+            return null
+        }
+        val latest = archivedConversation(record.scope, record.sessionId, state)
+        check(latest != null && latest.task.changeId == expected && latest.task.status != StudioTaskStatus.RUNNING) { "会话中的任务已变更" }
+        return latest.alias
     }
 
     fun recent(scope: StudioTaskScope): List<StudioTaskSummary> = synchronized(lock) {
@@ -277,14 +444,14 @@ internal class StudioTaskStore @JvmOverloads constructor(
             if (name == record.sessionTitle) state.names - id else state.names + (id to redactTaskText(name))
         }
         val next = state.copy(pins = pins, names = names)
-        write(next)
+        write(next, state)
         next.summaries(scope)
     }
 
     fun select(scope: StudioTaskScope, sessionId: String): StudioTaskRecord? = synchronized(lock) {
         val state = read()
         val record = state.scoped(scope, sessionId) ?: return@synchronized null
-        write(state.withRecord(record, moveToFront = true, makeLatest = true))
+        write(state.withRecord(record, moveToFront = true, makeLatest = true), state)
         record
     }
 
@@ -297,8 +464,10 @@ internal class StudioTaskStore @JvmOverloads constructor(
         if (current.run == resumed) current else save(current.copy(run = resumed))
     }
 
-    fun saveDisplayedCompletion(record: StudioTaskRecord, reply: String): StudioTaskRecord =
-        save(record, starting = false, displayReply = reply)
+    fun saveDisplayedCompletion(record: StudioTaskRecord, reply: String): StudioTaskRecord {
+        historyBestEffort { ensureDisplayLedger() }
+        return save(record, starting = false, displayReply = reply)
+    }
 
     fun claim(record: StudioTaskRecord): StudioTaskRecord? = synchronized(lock) {
         val current = read().scoped(record.scope, record.sessionId) ?: return@synchronized null
@@ -319,6 +488,9 @@ internal class StudioTaskStore @JvmOverloads constructor(
             check(previous.scope == record.scope && previous.status != StudioTaskStatus.RUNNING &&
                 record.previousChangeId == previous.changeId) { "会话中的任务已变更" }
         }
+        // An inspector can remain open while a newer turn completes and is evicted too.
+        // Apply the same expected-parent check as for a hot session, at actual admission.
+        val coldAlias = if (starting && previous == null) checkColdConversation(record, state) else null
         if (starting) {
             check(record.status == StudioTaskStatus.RUNNING) { "任务已结束" }
             check(if (record.restarted) sameTurn?.canRestart(record.scope) == true else sameTurn == null) { "任务已开始或无法恢复" }
@@ -331,7 +503,17 @@ internal class StudioTaskStore @JvmOverloads constructor(
         val next = if (starting && record.restarted) checkNotNull(sameTurn).copy(restarted = true) else record
         val sideEffect = sameTurn?.sideEffect ?: next.sideEffect
         val saved = next.copy(
-            run = next.run?.copy(phase = next.phase),
+            run = next.run?.let { run ->
+                // The same store lock serializes admission and writes the rank atomically with the turn.
+                // Deliberate resume joins the tail. A checkpoint or read-only crash recovery keeps its slot.
+                val admitted = next.phase == RunPhase.QUEUED && (sameTurn == null || sameTurn.run?.phase?.group == 1)
+                val order = if (admitted) {
+                    val last = state.records.asSequence().filter { it.status == StudioTaskStatus.RUNNING }
+                        .mapNotNull { it.run?.queueOrder }.maxOrNull() ?: 0L
+                    Math.addExact(last, 1L)
+                } else sameTurn?.run?.queueOrder ?: run.queueOrder
+                run.copy(phase = next.phase, queueOrder = order)
+            },
             updatedAtMillis = System.currentTimeMillis(),
             gradleJobs = previous?.gradleJobs ?: next.gradleJobs.takeLast(MAX_GRADLE_JOB_REFS),
             sideEffect = sideEffect,
@@ -341,7 +523,9 @@ internal class StudioTaskStore @JvmOverloads constructor(
         )
         val moveToFront = sameTurn == null || starting
         val makeLatest = moveToFront && (record.status == StudioTaskStatus.RUNNING || state.latest()?.status != StudioTaskStatus.RUNNING)
-        val updated = state.withRecord(saved, moveToFront, makeLatest)
+        val updated = state.withRecord(saved, moveToFront, makeLatest).let {
+            if (coldAlias == null) it else it.copy(names = it.names + (saved.sessionId to coldAlias))
+        }
         if (sameTurn == null) {
             val kept = updated.records.mapTo(hashSetOf()) { it.changeId }
             state.records.filterNot { it.changeId in kept }.forEach(::archive)
@@ -350,13 +534,18 @@ internal class StudioTaskStore @JvmOverloads constructor(
         if (scopeSource != null) {
             // Stage only private recovery metadata before the authoritative write.
             // No destination is visible until the completed, same-identity record commits.
-            displayBestEffort { displayLedger.stageScopeMove(scopeSource, saved.scope, displayReply) }
+            historyBestEffort { displayLedger.stageScopeMove(scopeSource, saved.scope, displayReply) }
         }
         // Never retry model work because optional display I/O failed.
-        write(updated)
-        displayBestEffort {
+        write(updated, state)
+        historyBestEffort {
             // Bootstrap older history in its original scope before moving its partition.
-            if (!displayLedger.migrated) ensureDisplayLedger(state)
+            if (!displayLedger.migrated) {
+                // On upgrade the IO restore will import both the archive and the newest
+                // committed slots. A submission must not walk the archive on Main.
+                if (archive.exists()) return@historyBestEffort
+                displayLedger.importLegacy(displayOrder(state, state.records))
+            }
             var recovered = recoverDisplayScope(saved.sessionId, updated)
             if (scopeSource != null) {
                 if (recovered == null) {
@@ -367,7 +556,7 @@ internal class StudioTaskStore @JvmOverloads constructor(
                 check(recovered?.finished == true && recovered.changeId == saved.changeId && recovered.to == saved.scope) {
                     "显示会话迁移尚未完成"
                 }
-                return@displayBestEffort // Replay already saved the full display reply and terminal work.
+                return@historyBestEffort // Replay already saved the full display reply and terminal work.
             }
             if (sameTurn == null) previous?.let { displayLedger.repairTurn(it) }
             if (sameTurn == null || sameTurn.status != saved.status || displayReply != null)
@@ -395,13 +584,15 @@ internal class StudioTaskStore @JvmOverloads constructor(
         val previous = record.gradleJobs.firstOrNull { it.jobId == job.jobId }
         check(previous == null || previous == job) { "Gradle 任务标识已被使用" }
         if (previous == job) return@synchronized record
+        val (retained, evidence) = record.retainGradleJob(job)
         val saved = record.copy(
-            gradleJobs = (record.gradleJobs + job).takeLast(MAX_GRADLE_JOB_REFS),
+            gradleJobs = retained,
+            run = evidence,
             sideEffect = record.sideEffect ?: "gradle_start_job",
             receipts = emptyList(),
             updatedAtMillis = System.currentTimeMillis(),
         )
-        write(state.withRecord(saved, moveToFront = false, makeLatest = false))
+        write(state.withRecord(saved, moveToFront = false, makeLatest = false), state)
         saved
     }
 
@@ -419,7 +610,28 @@ internal class StudioTaskStore @JvmOverloads constructor(
             json["sessionNames"]?.jsonObject?.mapValues { it.value.jsonPrimitive.content }.orEmpty())
     }
 
-    private fun write(state: Sessions) {
+    private fun write(state: Sessions, before: Sessions) {
+        // Publish the exact outgoing owner before removing its hot slot. If either write
+        // fails, the still-committed hot record takes precedence, so a later retry is safe.
+        val retained = state.records.mapTo(hashSetOf()) { it.sessionId }
+        for (old in before.records) if (old.sessionId !in retained) {
+            val head = archiveHead(old.sessionId)
+            val dir = requireNotNull(head.parentFile)
+            check(dir.isDirectory || dir.mkdirs()) { "无法保存历史会话索引" }
+            val next = File(dir, "${head.name}.tmp")
+            FileOutputStream(next).use { out ->
+                // Versioned only when an alias exists. Replacing an older head with a raw ID
+                // also commits an explicit reset to the original title.
+                val alias = before.names[old.sessionId]
+                val value = if (alias == null) old.changeId else buildJsonObject {
+                    put("version", 1); put("changeId", old.changeId); put("alias", alias)
+                }.toString()
+                out.write(value.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            Files.move(next.toPath(), head.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        }
+
         val json = buildJsonObject {
             put("version", TASK_STORE_VERSION)
             state.latestSessionId?.let { put("latestSessionId", it) }
@@ -475,7 +687,10 @@ internal class StudioTaskStore @JvmOverloads constructor(
         }
     }
 
-    private companion object { val lock = Any() }
+    private companion object {
+        val lock = Any()
+        val migrationLock = Any()
+    }
 }
 
 internal class StudioTaskExecution(private val store: StudioTaskStore, initial: StudioTaskRecord,
@@ -596,7 +811,7 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
         reason: String? = null,
         work: StudioPublicWorkAttempt? = null,
     ) {
-        val note = reason?.let { redactTaskText(it).take(280) }
+        val note = reason?.let { redactTaskText(it).take(280).trimEnd(Char::isHighSurrogate) }
         if (!started && status == StudioTaskStatus.CANCELLED && record.status == StudioTaskStatus.RUNNING) {
             current.value = record.copy(status = status, receipts = emptyList(), endNote = note)
         } else {
@@ -604,10 +819,12 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
         }
     }
 
-    @Synchronized fun recordGradleJob(jobId: String, project: String, root: StudioProjectRoot? = null) {
+    @Synchronized @JvmOverloads fun recordGradleJob(
+        jobId: String, project: String, root: StudioProjectRoot? = null, operation: String? = null,
+    ) {
         ensureRunning()
         current.value = store.recordGradleJob(record.scope, record.sessionId,
-            StudioGradleJobRef(jobId, project, record.changeId, root?.id, root?.grantGeneration))
+            StudioGradleJobRef(jobId, project, record.changeId, root?.id, root?.grantGeneration, operation))
         publish(record)
     }
 
@@ -639,6 +856,7 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
                 "liveTestAttempt" to null,
                 "liveTestFromBuild" to null,
                 "lastJobBeforeEdit" to lastJob?.jobId, "lastJobBeforeConfirmedEdit" to retest,
+                gradleHistoryGapKey(null) to run.fact(gradleHistoryGapKey(null)).takeUnless { confirmed },
             ),
         )
     }
@@ -699,6 +917,7 @@ private fun StudioTaskRecord.toJson() = buildJsonObject {
     delivery?.let { put("delivery", it) }
     if (memory != StudioConversationMemory()) put("conversationMemory", memory.toJson())
     if (hasTurnAttachments) put("hasTurnAttachments", true)
+    if (gradleJobs.isNotEmpty()) put("gradleRetention", 1)
     if (gradleJobs.isNotEmpty()) put("gradleJobs", JsonArray(gradleJobs.map { job ->
         buildJsonObject {
             put("jobId", job.jobId)
@@ -706,6 +925,7 @@ private fun StudioTaskRecord.toJson() = buildJsonObject {
             put("changeId", job.changeId)
             job.projectId?.let { put("projectId", it) }
             job.grantGeneration?.let { put("grantGeneration", it) }
+            job.operation?.let { put("operation", it) }
         }
     }))
 }
@@ -728,7 +948,7 @@ private fun JsonObject.toRecord(legacyId: String? = null, lastModified: Long = 0
     gradleJobs = get("gradleJobs")?.jsonArray.orEmpty().map { item ->
         val job = item.jsonObject
         StudioGradleJobRef(job.requiredText("jobId"), job.requiredText("project"), job.requiredText("changeId"),
-            job.text("projectId"), job.text("grantGeneration"))
+            job.text("projectId"), job.text("grantGeneration"), job.text("operation")?.takeIf { it in setOf("list", "test", "task") })
     },
     sessionTitle = text("sessionTitle") ?: taskTitle(requiredText("task")),
     agentProgress = get("agentProgress")?.jsonObject?.toStudioAgentTaskProgress() ?: StudioAgentTaskProgress(),
@@ -736,7 +956,7 @@ private fun JsonObject.toRecord(legacyId: String? = null, lastModified: Long = 0
     memory = StudioConversationMemory.fromJson(get("conversationMemory") as? JsonObject),
     hasTurnAttachments = get("hasTurnAttachments")?.jsonPrimitive?.boolean ?: false,
     publicWork = get("publicWork").readPublicWork(),
-)
+).let { if (get("gradleRetention") == JsonPrimitive(1)) it else it.markLegacyGradleRetention() }
 
 internal val recoveryReadTools = setOf("read_source", "read_file", "read_project_lines", "list_files", "list_project_files",
     "search_project", "list_skills", "read_skill", "git_status", "git_diff", "git_log",

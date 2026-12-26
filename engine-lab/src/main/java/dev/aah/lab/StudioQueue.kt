@@ -53,7 +53,7 @@ internal class StudioQueue(
 ) {
     val error = MutableStateFlow("")
     val store = StudioTaskStore(File(app.filesDir, "studio-task.json")) {
-        error.value = "未能完整保存对话显示历史"
+        error.value = "部分任务或对话历史不可用"
     }
     val project = ProjectSession(app)
     val library = StudioLibrary(File(app.filesDir, "library"))
@@ -75,41 +75,43 @@ internal class StudioQueue(
     private var current: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     @Volatile private var screen = WeakReference<CodingActivity>(null)
-    private var initialized = false
+    private val startup = StudioQueueStartup()
 
     fun attach(activity: CodingActivity) {
         screen = WeakReference(activity)
         interactions.foreground = { screen.get()?.lifecycle?.currentState == Lifecycle.State.RESUMED }
-        if (initialized) return
-        initialized = true
         scope.launch {
-            try {
-                val saved = withContext(Dispatchers.IO) {
-                    try { library.migrate(app, project) }
-                    catch (failure: Exception) { error.value = "旧 APK 归档失败 · ${failure.message}" }
-                    StudioQueueRestore(store.tasks())
-                }
-                try {
-                    for (item in saved.pending) {
-                        if (jobs.containsKey(item.changeId)) continue
-                        val run = item.run ?: StudioRun(RunKind.MODEL, item.target?.substringAfterLast("%2F") ?: "本机",
-                            ApprovalMode.REQUEST, phase = RunPhase.ACTIVE, attempt = 1)
-                        val record = withContext(Dispatchers.IO) {
-                            store.restore(item, item.recoverRun(run))
-                        } ?: continue
-                        // Do not replace an owner that started or finished while the store was saving.
-                        synchronized(this@StudioQueue) {
-                            if (records.value.none { it.changeId == item.changeId }) register(record)
-                        }
-                    }
-                } finally {
-                    // Publish the archive once, after the smaller set of live tasks.
-                    records.update(saved::merge)
-                }
-                if (next() != null && screen.get()?.lifecycle?.currentState == Lifecycle.State.RESUMED) start()
-            } catch (e: Exception) {
-                error.value = "恢复任务失败 · ${e.message}"
+            startup.restore(::restoreTasks, { error.value = "恢复任务失败 · ${it.message}" }) {
+                if (screen.get()?.lifecycle?.currentState == Lifecycle.State.RESUMED) start()
             }
+        }
+        // Recovery can finish after this activity has gone into the background.
+        // Only the currently attached foreground host may wake the service.
+        activity.lifecycle.onStudioQueueResumed { if (screen.get() === activity) start() }
+    }
+
+    private suspend fun restoreTasks() {
+        val saved = withContext(Dispatchers.IO) {
+            try { library.migrate(app, project) }
+            catch (failure: Exception) { error.value = "旧 APK 归档失败 · ${failure.message}" }
+            StudioQueueRestore(store.tasks())
+        }
+        try {
+            for (item in saved.pending) {
+                if (jobs.containsKey(item.changeId)) continue
+                val run = item.run ?: StudioRun(RunKind.MODEL, item.target?.substringAfterLast("%2F") ?: "本机",
+                    ApprovalMode.REQUEST, phase = RunPhase.ACTIVE, attempt = 1)
+                val record = withContext(Dispatchers.IO) {
+                    store.restore(item, item.recoverRun(run))
+                } ?: continue
+                // Do not replace an owner that started or finished while the store was saving.
+                synchronized(this) {
+                    if (records.value.none { it.changeId == item.changeId }) register(record)
+                }
+            }
+        } finally {
+            // Publish the archive once, after the smaller set of live tasks.
+            records.update(saved::merge)
         }
     }
 
@@ -153,19 +155,21 @@ internal class StudioQueue(
         return saved
     }
 
-    fun next() = jobs.values.filter { it.record.phase == RunPhase.QUEUED }.minByOrNull { it.record.run!!.queued }
+    // A submission may arrive while attach is registering older on-disk jobs on the main thread.
+    fun next() = if (startup.restoring) null else nextStudioQueued(jobs.values)
 
     fun start() {
-        if (next() == null || active.value != null) return
+        if (!startup.requestService { active.value == null && next() != null }) return
         try {
             foreground()
-            app.startForegroundService(Intent(app, StudioTaskService::class.java))
+            checkNotNull(app.startForegroundService(Intent(app, StudioTaskService::class.java)))
         } catch (e: RuntimeException) {
             stopForSystem("系统暂不允许后台执行，请返回前台继续")
         }
     }
 
     fun stopForSystem(reason: String) {
+        startup.clearRequest()
         jobs.values.forEach { execution ->
             if (execution.record.phase.busy || execution.record.phase == RunPhase.QUEUED)
                 execution.checkpoint { it.copy(phase = RunPhase.REVIEW, reason = reason) }
@@ -247,6 +251,7 @@ internal class StudioQueue(
     }
 
     suspend fun drain(show: (StudioTaskRecord) -> Unit) {
+        startup.clearRequest()
         while (true) {
             val task = next() ?: return
             if (!task.claim()) {

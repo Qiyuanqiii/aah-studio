@@ -16,6 +16,24 @@ class OfflineComposeProjectTest {
         assertEquals(1, profile.versionCode)
     }
 
+    @Test fun leadingUtf8BomDoesNotPreventLoadingAnOfflineMultiModuleProject() {
+        val fixture = File("../samples/modular-counter")
+        val root = Files.createTempDirectory("aah-bom-project").toFile()
+        try {
+            for (path in listOf("settings.gradle.kts", "build.gradle.kts", "app/build.gradle.kts", "core/build.gradle.kts")) {
+                val target = root.resolve(path)
+                target.parentFile.mkdirs()
+                target.writeText("\uFEFF" + fixture.resolve(path).readText())
+            }
+            val expected = OfflineComposeProject.read(fixture)
+            val actual = OfflineComposeProject.read(root)
+            assertEquals(expected.applicationId, actual.applicationId)
+            assertEquals(expected.requiredLibraries().keys, actual.requiredLibraries().keys)
+            assertEquals(expected.preBuild, actual.preBuild)
+            assertEquals("v\uFEFF1", BuildTokens("\"v\uFEFF1\"", "build.gradle.kts").literal())
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun discoversModulesWithoutAnExplicitRootProjectName() {
         val settings = sample.resolve("settings.gradle.kts").readLines()
             .filterNot { it.trimStart().startsWith("rootProject.name") }
@@ -53,6 +71,41 @@ class OfflineComposeProjectTest {
                 CopyInputs("escape", "src/main/templates", "src/main/../../other").execute(module)
             }
         } finally { module.deleteRecursively() }
+    }
+
+    @Test fun nestedCommentsAreTriviaInEveryOfflineProjectScript() {
+        val fixture = File("../samples/modular-counter")
+        val root = Files.createTempDirectory("aah-nested-comments").toFile()
+        try {
+            val comment = """/* note /* old /* example */ still old */ end */"""
+            for (path in listOf("settings.gradle.kts", "build.gradle.kts", "app/build.gradle.kts", "core/build.gradle.kts")) {
+                val target = root.resolve(path)
+                target.parentFile.mkdirs()
+                val bom = if (path == "settings.gradle.kts") "\uFEFF" else ""
+                target.writeText(bom + fixture.resolve(path).readText().replaceFirst("{", comment + "{"))
+            }
+            val app = root.resolve("app/build.gradle.kts")
+            app.writeText(app.readText().replace("versionName = \"1.0\"", "versionName = \"/*1.0*/\" // /* not a block"))
+            val actual = OfflineComposeProject.read(root)
+            assertEquals("/*1.0*/", actual.versionName)
+            val expected = OfflineComposeProject.read(fixture)
+            assertEquals(expected.applicationId, actual.applicationId)
+            assertEquals(expected.requiredLibraries().keys, actual.requiredLibraries().keys)
+            assertEquals(expected.preBuild, actual.preBuild)
+
+            val buildFile = root.resolve("build.gradle.kts")
+            buildFile.writeText("/* outer\n /* nested */\n*/\n" + buildFile.readText().replaceFirst("id(", "alias("))
+            val error = assertThrows(IllegalArgumentException::class.java) { OfflineComposeProject.read(root) }
+            assertEquals("build.gradle.kts:5 · 预期 id，读到 alias", error.message)
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun unclosedOuterCommentIsNotSilentlyDiscarded() {
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            BuildTokens("plugins {}\n/* outer /* closed only the inner */", "build.gradle.kts")
+                .apply { match("plugins {}"); end() }
+        }
+        assertEquals("build.gradle.kts:2 · 块注释未闭合", error.message)
     }
 
     @Test fun readsChangedGradleValuesAndRejectsUnsupportedDependencies() {

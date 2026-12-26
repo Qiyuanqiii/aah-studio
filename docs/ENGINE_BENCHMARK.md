@@ -166,7 +166,7 @@ Android 16（API 36）、x86_64、16 KiB 页、4 核、2560 MiB 的只读模拟�
 
 ## 运行
 
-准备 Android SDK、JDK 17、Gradle 依赖与对应 ABI 的 [Codex 和编译资源](../README.md#在电脑上构建编程助手)。以下命令使用 PowerShell 和独立测试模拟器。若测试 `apk`，先在 AAH 授予空白测试工作区读写权限。只在该目录下创建和删除带随机名称的测试子目录。无该授权可将 `$cases` 改成 `read,java,kotlin`，移除 `projectRecovery` 参数。
+准备 Android SDK、JDK 17、Gradle 依赖与对应 ABI 的 [Codex 和编译资源](../README.md#在电脑上构建编程助手)。以下命令使用 PowerShell 和独立测试模拟器。若测试 `apk` 或 `rebuild`，先在 AAH 授予空白测试工作区读写权限。使用 `tools/run_tablet_benchmark.py` 运行这两类场景时，还须显式传入 `--allow-project-fixture`，脚本才会将授权标记传给设备测试。只在该目录下创建和删除带随机名称的测试子目录。无该授权可将 `$cases` 改成 `read,java,kotlin`，移除 `projectRecovery` 参数。
 
 ```powershell
 $serial = 'emulator-5562'

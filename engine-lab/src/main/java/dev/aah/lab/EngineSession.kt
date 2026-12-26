@@ -38,8 +38,14 @@ interface SampleTools {
     fun compileTest(): String = throw UnsupportedOperationException()
     fun listFiles(): String = throw UnsupportedOperationException()
     fun readFile(path: String): String = throw UnsupportedOperationException()
+    // Nested workflow receipts have a smaller JSON-encoded byte budget than direct tools.
+    fun readWorkflowFile(path: String): String = readFile(path)
+    fun readWorkflowLines(path: String, firstLine: Int, firstColumn: Int, maxLines: Int, maxChars: Int): String =
+        readProjectLines(path, firstLine, firstColumn, maxLines, maxChars)
     fun writeFile(path: String, content: String): String = throw UnsupportedOperationException()
     suspend fun runScript(script: String, path: String): String = throw UnsupportedOperationException()
+    /** Text-only implementations retain their output but cannot attest to a process exit status. */
+    suspend fun runScriptWithReceipt(script: String, path: String): ProjectScriptResult = ProjectScriptResult(runScript(script, path))
     fun readProjectLines(path: String, firstLine: Int): String = throw UnsupportedOperationException()
     fun readProjectLines(path: String, firstLine: Int, firstColumn: Int): String {
         require(firstColumn == 1)
@@ -49,6 +55,11 @@ interface SampleTools {
         require(maxLines == PROJECT_PAGE_LINES && maxChars == PROJECT_PAGE_CHARS) { "当前工具不支持指定读取长度" }
         return readProjectLines(path, firstLine, firstColumn)
     }
+    fun listWorkflowFiles(): String = listFiles()
+    fun listWorkflowProjectFiles(directory: String, after: String, glob: String): String =
+        listProjectFiles(directory, after, glob)
+    fun searchWorkflowProject(query: String, directory: String, after: String, regex: Boolean, glob: String): String =
+        searchProject(query, directory, after, regex, glob)
     fun searchProject(query: String): String = throw UnsupportedOperationException()
     fun searchProject(query: String, directory: String, after: String): String {
         require(directory.isEmpty() && after.isEmpty())
@@ -520,6 +531,7 @@ class EngineSession @JvmOverloads constructor(
             val schema = allowedTools.getValue(requireNotNull(name))
             if (!matchesSchema(arguments, schema)) return toolResult(false, "Arguments do not match the tool schema.")
             var endProgress: ((JsonObject?) -> Unit)? = null
+            var shellExitCode: Int? = null
             // The observer is presentation-only. Do not let it change approvals or dispatch.
             fun report(result: JsonObject?) {
                 val end = endProgress
@@ -528,8 +540,13 @@ class EngineSession @JvmOverloads constructor(
             }
             fun observedResult(success: Boolean, text: String, scopeChanged: Boolean = false,
                 measuredUiFailure: Boolean = false) = toolResult(success, text, scopeChanged).also { result ->
-                // The measured assertion marker goes only to the host work record, not to the model.
-                report(if (measuredUiFailure) JsonObject(result + (PROJECT_UI_ASSERTION_FAILED to JsonPrimitive(true))) else result)
+                // Host observations stay out of the model envelope and cannot be filled from stdout.
+                val exit = shellExitCode
+                report(when {
+                    measuredUiFailure -> JsonObject(result + (PROJECT_UI_ASSERTION_FAILED to JsonPrimitive(true)))
+                    success && exit != null -> JsonObject(result + (PROJECT_SCRIPT_EXIT to JsonPrimitive(exit)))
+                    else -> result
+                })
             }
             return try {
                 if (name == "read_project_lines") {
@@ -545,7 +562,9 @@ class EngineSession @JvmOverloads constructor(
                         "run_project_script" -> {
                             val path = arguments.requiredString("path")
                             if (path.isNotEmpty()) relativePath(arguments)
-                            tools.runScript(arguments.requiredString("script"), path)
+                            tools.runScriptWithReceipt(arguments.requiredString("script"), path).also {
+                                shellExitCode = it.exitCode
+                            }.text
                         }
                         "patch_source" -> {
                             val oldText = requireNotNull(arguments.string("old_text"))
@@ -1167,7 +1186,7 @@ class EngineSession @JvmOverloads constructor(
             toolSpec("gradle_list_jobs", "List Gradle job IDs from this project conversation, including earlier turns."),
             toolSpec("gradle_job_status", "Read a job status and any JUnit totals. Set wait_seconds from 0 to 120 to wait for a terminal status.",
                 listOf("job_id", "wait_seconds"), integers = setOf("wait_seconds"), optional = setOf("wait_seconds")),
-            toolSpec("gradle_job_log", "Read the job log from a byte offset (default 0). Use the returned next_offset for the next page.",
+            toolSpec("gradle_job_log", "Read the UTF-8 job log from a byte offset (default 0). Use next_offset to continue. If an offset falls inside a character, retry at the offset given in the error.",
                 listOf("job_id", "offset"), integers = setOf("offset"), optional = setOf("offset")),
             toolSpec("gradle_cancel_job", "Stop a Gradle job started in this conversation.", listOf("job_id")),
         )
@@ -1218,7 +1237,17 @@ class EngineSession @JvmOverloads constructor(
             toolStarted: ((String) -> (JsonObject?) -> Unit)? = null,
             authorize: suspend (String, JsonObject) -> Unit,
         ): suspend (String, JsonObject) -> String {
-            val dispatch = projectWorkflowDispatch(mode, tools, enableProjectScripts, enableGradleJobs,
+            val nestedTools = object : SampleTools by tools {
+                override fun listFiles() = tools.listWorkflowFiles()
+                override fun listProjectFiles(directory: String, after: String, glob: String) =
+                    tools.listWorkflowProjectFiles(directory, after, glob)
+                override fun searchProject(query: String, directory: String, after: String, regex: Boolean, glob: String) =
+                    tools.searchWorkflowProject(query, directory, after, regex, glob)
+                override fun readFile(path: String) = tools.readWorkflowFile(path)
+                override fun readProjectLines(path: String, firstLine: Int, firstColumn: Int, maxLines: Int, maxChars: Int) =
+                    tools.readWorkflowLines(path, firstLine, firstColumn, maxLines, maxChars)
+            }
+            val dispatch = projectWorkflowDispatch(mode, nestedTools, enableProjectScripts, enableGradleJobs,
                 extensionTools, gate, log, onToolResult, admitTool, toolStarted = toolStarted, authorize = authorize)
             return { name, args ->
                 val result = dispatch(name, args)

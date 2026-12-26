@@ -2,7 +2,6 @@ package dev.aah.lab
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -16,7 +15,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -25,7 +23,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun StudioPrompt(text: String) {
+internal fun StudioPrompt(text: String, message: StudioMessage?, onMessage: (StudioMessage) -> Unit) {
     val visual = LocalStudioVisuals.current
     val shape = when (visual.mode) {
         StudioThemeMode.NATIVE -> MaterialTheme.shapes.large
@@ -42,19 +40,18 @@ internal fun StudioPrompt(text: String) {
             contentColor = if (visual.mode == StudioThemeMode.NATIVE) visual.onSelection else visual.colors.onSurface,
             border = if (visual.bubbleBorder.alpha > 0f) BorderStroke(1.dp, visual.bubbleBorder) else null,
         ) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 11.dp)) {
-                SelectionContainer {
-                    Text(text, style = MaterialTheme.typography.bodyLarge,
-                        maxLines = 5, overflow = TextOverflow.Ellipsis,
-                        onTextLayout = { clipped = it.hasVisualOverflow })
-                }
+            val menu = if (message == null) Modifier else Modifier.messageMenu { onMessage(message) }
+            Column(menu.padding(horizontal = 16.dp, vertical = 11.dp)) {
+                Text(text, style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 5, overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { clipped = it.hasVisualOverflow })
                 if (clipped) TextButton(
                     onClick = { reading = true }, modifier = Modifier.align(Alignment.End),
-                ) { Text("查看完整指令") }
+                ) { Text(if (message == null) "查看指令预览" else "查看完整指令") }
             }
         }
     }
-    if (reading) StudioTextDialog("任务指令", StudioSymbol.Chat, text) { reading = false }
+    if (reading) StudioTextDialog("任务指令", StudioSymbol.Chat, message?.text ?: text) { reading = false }
 }
 
 @Composable
@@ -76,71 +73,41 @@ internal fun StudioTextDialog(
     ToolDialogFrame(title, symbol, onClose) {
         val visual = LocalStudioVisuals.current
         val terminal = symbol == StudioSymbol.Terminal
-        Column(Modifier.fillMaxSize().then(if (terminal) Modifier.background(visual.terminal) else Modifier)
+        if (terminal) Column(Modifier.fillMaxSize().background(visual.terminal)
             .verticalScroll(scroll).padding(vertical = 16.dp)) {
             SelectionContainer {
-                Text(text, style = if (terminal)
-                    MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, color = visual.onTerminal)
-                    else MaterialTheme.typography.bodyLarge)
+                Text(text, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace,
+                    color = visual.onTerminal))
+            }
+        } else Column(Modifier.fillMaxSize().padding(vertical = 16.dp)) {
+            StudioArchivedMessageText(text) { part ->
+                SelectionContainer(Modifier.fillMaxWidth().weight(1f)) {
+                    Text(part, Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        style = MaterialTheme.typography.bodyLarge)
+                }
             }
         }
     }
 }
 
-internal data class ReplyBlock(val content: String, val code: Boolean)
-
-// Keep fenced code as literal text. No model-provided markup is run as HTML.
-internal fun replyBlocks(text: String): List<ReplyBlock> = buildList {
-    // Match lineSequence()'s CR/LF normalization, but only slice the final blocks.
-    val body = if ('\r' in text) text.replace("\r\n", "\n").replace('\r', '\n') else text
-    var openingFenceLength = 0
-    var blockStart = -1
-    var blockEnd = 0
-    var nonblank = false
-    fun flush() {
-        val code = openingFenceLength > 0
-        if (blockStart >= 0 && (code || nonblank)) {
-            var start = blockStart
-            var end = blockEnd
-            if (!code) {
-                while (start < end && body[start] == '\n') start++
-                while (end > start && body[end - 1] == '\n') end--
-            }
-            add(ReplyBlock(body.substring(start, end), code))
-        }
-        blockStart = -1
-        nonblank = false
-    }
-    var lineStart = 0
-    while (true) {
-        val lineEnd = body.indexOf('\n', lineStart).let { if (it < 0) body.length else it }
-        var first = lineStart
-        while (first < lineEnd && body[first].isWhitespace()) first++
-        var fenceEnd = first
-        while (fenceEnd < lineEnd && body[fenceEnd] == '`') fenceEnd++
-        val fenceLength = fenceEnd - first
-        // Only a fence at least as long as the opener, with no trailing text, closes code.
-        if (openingFenceLength > 0 && fenceLength >= openingFenceLength) {
-            while (fenceEnd < lineEnd && body[fenceEnd].isWhitespace()) fenceEnd++
-        }
-        if (fenceLength >= 3 && (openingFenceLength == 0 ||
-                (fenceLength >= openingFenceLength && fenceEnd == lineEnd))) {
-            flush()
-            openingFenceLength = if (openingFenceLength == 0) fenceLength else 0
-        } else {
-            if (blockStart < 0) blockStart = lineStart
-            blockEnd = lineEnd
-            nonblank = nonblank || first < lineEnd
-        }
-        if (lineEnd == body.length) break
-        lineStart = lineEnd + 1
-    }
-    flush()
-}
-
-private val inline = Regex("`[^`\\n]+`|\\*\\*[^*\\n]+\\*\\*|(?<![\\w./-])(?:[\\w.-]++/)+[\\w.-]+\\.[a-zA-Z0-9]+").toPattern()
+private val inline = Regex("`++|\\*\\*[^*\\n]+\\*\\*|(?<![\\w./-])(?:[\\w.-]++/)+[\\w.-]+\\.[a-zA-Z0-9]+").toPattern()
 private val listStart = Regex("^(\\s*)[-*] ").toPattern()
 private val boldReply = SpanStyle(fontWeight = FontWeight.Bold)
+
+// Pair whole backtick runs of equal length. Index a line once, rather than
+// rescanning its suffix for every unmatched delimiter.
+private fun nextBacktickRuns(text: String, start: Int, end: Int): Map<Int, Int> {
+    val nextByLength = mutableMapOf<Int, Int>()
+    val pairs = mutableMapOf<Int, Int>()
+    var i = end
+    while (i > start) {
+        val runEnd = i
+        if (text[--i] != '`') continue
+        while (i > start && text[i - 1] == '`') i--
+        nextByLength.put(runEnd - i, i)?.let { pairs[i] = it }
+    }
+    return pairs
+}
 
 /** [text] is a prose block from [replyBlocks] with LF line endings. */
 internal fun replyStyles(text: String, literal: SpanStyle): AnnotatedString {
@@ -162,19 +129,35 @@ internal fun replyStyles(text: String, literal: SpanStyle): AnnotatedString {
             start = markers.end()
         }
         if (matches != null) {
+            var backtickRuns: Map<Int, Int>? = null
             matches.region(start, lineEnd)
             while (matches.find()) {
                 val from = matches.start()
-                val to = matches.end()
+                var to = matches.end()
+                var bodyStart = from
+                var bodyEnd = to
+                val style = when (text[from]) {
+                    '`' -> {
+                        val runs = backtickRuns ?: nextBacktickRuns(text, from, lineEnd).also { backtickRuns = it }
+                        val close = runs[from] ?: continue // keep unmatched delimiters as literal text
+                        bodyStart = to
+                        bodyEnd = close
+                        to = close + (to - from)
+                        matches.region(to, lineEnd)
+                        if (text[bodyStart] == ' ' && text[bodyEnd - 1] == ' ' &&
+                            (bodyStart until bodyEnd).any { text[it] != ' ' }) {
+                            bodyStart++
+                            bodyEnd--
+                        }
+                        literal
+                    }
+                    '*' -> { bodyStart += 2; bodyEnd -= 2; boldReply }
+                    else -> literal
+                }
                 styles.append(text, start, from)
                 val spanStart = styles.length
-                val delimiter = when (text[from]) {
-                    '*' -> 2
-                    '`' -> 1
-                    else -> 0
-                }
-                styles.append(text, from + delimiter, to - delimiter)
-                styles.addStyle(if (delimiter == 2) boldReply else literal, spanStart, styles.length)
+                styles.append(text, bodyStart, bodyEnd)
+                styles.addStyle(style, spanStart, styles.length)
                 start = to
             }
         }
@@ -188,17 +171,23 @@ internal fun replyStyles(text: String, literal: SpanStyle): AnnotatedString {
 
 @Composable
 internal fun StudioReply(text: String) {
+    val pages = remember(text) { studioArchivedReplyPages(text) }
+    StudioMessageSections(text, pages.size, live = true) { section -> StudioReply(pages[section]) }
+}
+
+@Composable
+internal fun StudioReply(
+    blocks: List<ReplyBlock>, onActions: (() -> Unit)? = null, allowCodeCopy: Boolean = true,
+) {
     val colors = MaterialTheme.colorScheme
     val literal = SpanStyle(fontFamily = FontFamily.Monospace, color = colors.onPrimaryContainer,
         background = colors.primaryContainer.copy(alpha = .62f))
-    SelectionContainer {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            for (block in remember(text) { replyBlocks(text) }) {
+    val content: @Composable () -> Unit = {
+        val modifier = if (onActions == null) Modifier else Modifier.messageMenu(onActions)
+        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            for (block in blocks) {
                 if (block.code) {
-                    Box(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(colors.surfaceContainerLow)) {
-                        Text(block.content, Modifier.horizontalScroll(rememberScrollState()).padding(14.dp),
-                            style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
-                    }
+                    StudioReplyCode(block, allowCodeCopy)
                 } else {
                     val body = remember(block.content, literal) { replyStyles(block.content, literal) }
                     Text(body, style = MaterialTheme.typography.bodyMedium)
@@ -206,4 +195,5 @@ internal fun StudioReply(text: String) {
             }
         }
     }
+    if (onActions == null) SelectionContainer { content() } else content()
 }

@@ -65,13 +65,15 @@ internal fun StudioLiveReply(text: String) {
     }
 }
 
+internal val StudioTailMargin = 64.dp
+
 internal fun studioFollowTail(previousEnd: Int, newEnd: Int, position: Int, margin: Int, touching: Boolean) =
     !touching && previousEnd != Int.MAX_VALUE && newEnd != Int.MAX_VALUE && newEnd > previousEnd &&
         position >= (previousEnd - margin).coerceAtLeast(0)
 
 @Composable
 internal fun StudioFollowConversation(scroll: ScrollState, enabled: Boolean) {
-    val margin = with(LocalDensity.current) { 64.dp.roundToPx() }
+    val margin = with(LocalDensity.current) { StudioTailMargin.roundToPx() }
     if (!enabled) return
     LaunchedEffect(scroll, margin) {
         var previousEnd = scroll.maxValue

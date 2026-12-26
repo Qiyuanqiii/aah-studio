@@ -1,6 +1,7 @@
 package dev.aah.lab
 
 import android.content.Context
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -9,6 +10,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -21,6 +23,11 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 internal val studioOrchestrationTools = setOf("project_workflow", "project_parallel_research")
+
+/** Result producers can page before their JSON becomes a string in the workflow result envelope. */
+internal object WorkflowToolCall : CoroutineContext.Element, CoroutineContext.Key<WorkflowToolCall> {
+    override val key get() = WorkflowToolCall
+}
 
 internal class WorkflowToolFailure(message: String) : Exception(message)
 
@@ -103,7 +110,7 @@ internal suspend fun runStudioWorkflow(
                 val (name, arguments) = call
                 var success = true
                 val output = try {
-                    runProjectTool(name, arguments)
+                    withContext(WorkflowToolCall) { runProjectTool(name, arguments) }
                 } catch (failure: WorkflowToolFailure) {
                     success = false
                     failure.message.orEmpty()
@@ -223,19 +230,33 @@ private fun String.fitsUtf8(maxBytes: Int) = length <= maxBytes && toByteArray(C
 
 internal fun String.workflowResultText() = prefixWithinJsonBytes(MAX_PROJECT_RESULT_BYTES)
 
+// Count exactly the same nested JSON representation used by the workflow's truncation guard.
+internal fun String.workflowStringBytes(): Int {
+    var bytes = 0
+    var offset = 0
+    while (offset < length) {
+        val point = codePointAt(offset)
+        bytes += jsonStringBytes(point)
+        offset += Character.charCount(point)
+    }
+    return bytes
+}
+
+private fun jsonStringBytes(point: Int): Int = when (point) {
+    '"'.code, '\\'.code, '\b'.code, '\t'.code, '\n'.code, '\r'.code, 0x0C -> 2
+    in 0..0x1F -> 6
+    in 0..0x7F -> 1
+    in 0..0x7FF -> 2
+    in 0..0xFFFF -> 3
+    else -> 4
+}
+
 private fun String.prefixWithinJsonBytes(maxBytes: Int): String {
     var offset = 0
     var bytes = 0
     while (offset < length) {
         val point = codePointAt(offset)
-        val width = when (point) {
-            '"'.code, '\\'.code, '\b'.code, '\t'.code, '\n'.code, '\r'.code, 0x0C -> 2
-            in 0..0x1F -> 6
-            in 0..0x7F -> 1
-            in 0..0x7FF -> 2
-            in 0..0xFFFF -> 3
-            else -> 4
-        }
+        val width = jsonStringBytes(point)
         if (bytes + width > maxBytes) break
         bytes += width
         offset += Character.charCount(point)
@@ -252,7 +273,7 @@ private const val MAX_WORKFLOW_SCRIPT_BYTES = 8 * 1024
 private const val MAX_WORKFLOW_CALLS = 12
 private const val MAX_CALLS_PER_BATCH = 4
 internal const val MAX_WORKFLOW_JSON_DEPTH = 32
-private const val MAX_PROJECT_RESULT_BYTES = 12 * 1024
+internal const val MAX_PROJECT_RESULT_BYTES = 12 * 1024
 private const val WORKFLOW_TIMEOUT_MS = 660_000L
 private const val MAX_RESEARCH_TASKS = 2
 private const val MAX_RESEARCH_TASK_BYTES = 4 * 1024

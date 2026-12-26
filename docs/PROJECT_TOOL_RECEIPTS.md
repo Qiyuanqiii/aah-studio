@@ -4,10 +4,12 @@
 
 ## 定位与续读
 
+在 `project_workflow` 中使用 `list_files`、`list_project_files` 或 `search_project` 时，每一页保留完整的路径或命中行，以及可直接使用的 `after` 续页位置；较长的 Unicode 路径可能需要更多页。目录续读从最后返回的文件之后开始，搜索按回执中的游标继续；保留原查询条件。直接调用的分页和已有权限不变。
+
 | 工具 | 行为 |
 | --- | --- |
 | `search_project` | 保留 `路径:行号 预览` 格式。当命中位置超过第 80 列时，附上 `[first_column=…]`，可直接读取长行中命中的位置。普通文本和正则搜索均适用。 |
-| `read_project_lines` | 在原有的 `path`、`first_line`、可选 `first_column` 之外，可指定 `max_lines`（1–100）与 `max_chars`（1–10000）。省略时仍按 100 行、10000 个 UTF-16 码元读取，任一条件先达到就分页。 |
+| `read_project_lines` | 在原有的 `path`、`first_line`、可选 `first_column` 之外，可指定 `max_lines`（1–100）与 `max_chars`（1–10000）。省略时仍按 100 行、10000 个 UTF-16 码元读取，任一条件先达到就分页。通过 `project_workflow` 调用 `read_file` 或 `read_project_lines` 时，中文或转义符较多的页面可能更短，以便正文和下一页行列坐标完整放入回执；直接调用不变。 |
 | `replace_in_file` | 只执行一次精确且唯一的替换。原文缺失时提示检查空白和换行；多处匹配时给出前两处行列，便于加入相邻文本再提交。两种情况都不写入文件。 |
 
 行列从 1 开始。列与字符预算按 UTF-16 计算，行号和续读提示不计入内容长度。为保留完整的 CRLF 或代理对，页尾最多可多读一个码元。续读使用返回的 `first_line` 和 `first_column`，不要根据预览长度猜下一页位置。若工作流显示 `truncated`，请缩小 `max_chars` 重读；字符预算与工作流 JSON 的字节上限不同。

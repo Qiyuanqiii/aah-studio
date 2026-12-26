@@ -40,6 +40,10 @@
 
 手动预检默认按 `app` 模块的调试测试和构建检查；没有 `app` 时查看工程根脚本。明确指定 `:core:test` 等单模块任务时检查对应模块；仅 `:core:assembleDebug` 或 `./gradlew assembleDebug` 不检查测试专用依赖。只读有限长度的 Kotlin/Groovy 构建脚本，识别简单、独立成行的 `implementation`、`api` 和测试任务中的 `testImplementation` 固定版本。变体专属项、多模块组合、条件、版本目录、表达式和可见的依赖替换等交给实际解析。命中索引只说明离线包中存在该坐标的记录；未命中也不等于任意 Gradle 配置都会构建失败。Gradle 的 `--offline` 限制依赖解析，工程脚本仍可能联网。
 
+显式请求 `:core:build` 等 `build` 任务时，如果模块脚本以单个标准 `java` / `java-library` 的 `plugins` 块开头，预检也会提示未入离线索引的固定版本 `testImplementation`。通常 `build → check → test`，但没有测试源或工程自定义任务图时，Gradle 可能无需这些依赖，因此这一提示不会暂停任务。
+
+`-x` / `--exclude-task` 只影响所在的命令。预检按模块匹配排除项，继续检查剩余任务的生产依赖，并跳过该命令中从 `build` 推断测试依赖的步骤。例如有 `app` 模块时，`./gradlew test -x :app:test` 不检查它的测试依赖，之后单独执行 `./gradlew :app:test` 时仍会检查。
+
 ## 发布前复核
 
 按[同签调试包和正式签名交接](../tools/gradle-worker/README.md#同签调试包和独立复核)核验包名、两个证书、ABI、权限、工具链和摘要。调试证书只能用于受控测试。公开安装包须交由原签名方签署，并在真实设备上另测安装、保留数据升级、导入、拒绝及批准任务、离线测试和 APK 回传。

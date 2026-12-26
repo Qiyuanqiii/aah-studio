@@ -35,51 +35,114 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val codeToken = Regex(
-    """//[^\n]*|"(?:\\.|[^"\\\n])*+"|'[^'\n]*'|</?[\w:-]+|\b(?:class|object|interface|fun|val|var|private|public|internal|protected|static|final|override|import|package|return|if|else|when|for|while|try|catch|new|void|int|true|false|null|suspend|data|typealias|enum|const|is|as|by|in|this|throw|[0-9]+)\b"""
-)
+private const val CODE_WORD = """</?[\w:-]+|\b(?:class|object|interface|fun|val|var|private|public|internal|protected|static|final|override|import|package|return|if|else|when|for|while|try|catch|new|void|int|true|false|null|suspend|data|typealias|enum|const|is|as|by|in|this|throw|[0-9]+)\b"""
+
+private val codeToken = Regex("""//[^\n]*|"(?:\\.|[^"\\\n])*+"|'[^'\n]*'|$CODE_WORD""")
+private val sourceToken = Regex("""//|/\*|["']|$CODE_WORD""")
+
+private val kotlinSourceToken = Regex("`|" + sourceToken.pattern)
 
 private val markupToken = Regex("""<!--[\s\S]*?-->|"(?:[^"]*)"|'[^']*'|</?[\w:-]+""")
 
 private const val HIGHLIGHT_LIMIT = 65_536
 
-internal fun highlightedCode(content: String, keyword: Color, string: Color, comment: Color, markup: Boolean = false): AnnotatedString {
+internal fun editorHighlightForExtension(
+    extension: String, keyword: Color, string: Color, comment: Color,
+): VisualTransformation = when (extension) {
+    "kt", "kts" -> sourceTransformation(keyword, string, comment, markup = false, source = EditorSourceLanguage.KOTLIN)
+    "java" -> sourceTransformation(keyword, string, comment, markup = false, source = EditorSourceLanguage.JAVA)
+    "xml", "svg" -> studioCodeTransformation(keyword, string, comment, markup = true)
+    "json", "gradle" -> studioCodeTransformation(keyword, string, comment, markup = false)
+    else -> VisualTransformation.None
+}
+
+internal fun highlightedCode(
+    content: String, keyword: Color, string: Color, comment: Color, markup: Boolean = false,
+    source: EditorSourceLanguage? = null, tokens: Regex? = null,
+): AnnotatedString {
     // Keep large, minified documents editable without creating thousands of spans per keystroke.
     if (content.length > HIGHLIGHT_LIMIT) return AnnotatedString(content)
-    val matcher = (if (markup) markupToken else codeToken).toPattern().matcher(content)
+    val pattern = tokens ?: when {
+        markup -> markupToken
+        source == EditorSourceLanguage.KOTLIN -> kotlinSourceToken
+        source != null -> sourceToken
+        else -> codeToken
+    }
+    val matcher = pattern.toPattern().matcher(content)
     if (!matcher.find()) return AnnotatedString(content)
     val keywordStyle = SpanStyle(color = keyword)
     val stringStyle = SpanStyle(color = string)
     val commentStyle = SpanStyle(color = comment)
     val spans = ArrayList<AnnotatedString.Range<SpanStyle>>()
-    do {
+    var more = true
+    while (more) {
         val start = matcher.start()
+        if (source == EditorSourceLanguage.KOTLIN && content[start] == '`') {
+            val end = source.backtickEnd(content, start)
+            more = end < content.length && matcher.find(end)
+            continue
+        }
+        val end = if (source == null || markup) matcher.end() else when (content[start]) {
+            '/' -> if (content[start + 1] == '*') source.blockEnd(content, start) else source.lineEnd(content, start)
+            '"', '\'' -> source.literalEnd(content, start)
+            else -> matcher.end()
+        }
         val style = when (content[start]) {
-            '/' -> commentStyle
-            '"', '\'' -> stringStyle
+            '/', '#', '-' -> commentStyle
+            '"', '\'', '`' -> stringStyle
             '<' -> if (content.startsWith("<!--", start)) commentStyle else keywordStyle
             else -> keywordStyle
         }
-        spans += AnnotatedString.Range(style, start, matcher.end())
-    } while (matcher.find())
+        spans += AnnotatedString.Range(style, start, end)
+        more = if (end == matcher.end()) matcher.find() else end < content.length && matcher.find(end)
+    }
     return AnnotatedString(content, spanStyles = spans)
 }
 
-internal fun studioCodeTransformation(keyword: Color, string: Color, comment: Color, markup: Boolean): VisualTransformation {
+internal fun studioCodeTransformation(keyword: Color, string: Color, comment: Color, markup: Boolean) =
+    sourceTransformation(keyword, string, comment, markup, source = null)
+
+private fun sourceTransformation(
+    keyword: Color, string: Color, comment: Color, markup: Boolean, source: EditorSourceLanguage?,
+): VisualTransformation {
     // BasicTextField may transform again for a selection change. Reuse only its current text.
     var last: TransformedText? = null
     return VisualTransformation { value ->
         val cached = last
         if (cached != null && cached.text.text === value.text) cached
-        else TransformedText(highlightedCode(value.text, keyword, string, comment, markup), OffsetMapping.Identity)
+        else TransformedText(highlightedCode(value.text, keyword, string, comment, markup, source), OffsetMapping.Identity)
             .also { last = it.takeIf { value.length <= HIGHLIGHT_LIMIT } }
     }
+}
+
+private fun String.editorLayoutText(): String {
+    var at = indexOf('\r')
+    var display: CharArray? = null
+    while (at >= 0) {
+        if (at == lastIndex || this[at + 1] != '\n') {
+            if (display == null) display = toCharArray()
+            display[at] = '\n'
+        }
+        at = indexOf('\r', at + 1)
+    }
+    return display?.concatToString() ?: this
 }
 
 internal data class StudioCodePosition(val lineBreaks: Int, val column: Int)
 
 /** Two integers per 512 UTF-16 units, rather than one entry per line or wrapped row. */
-internal class StudioCodeLines(val text: String) {
+internal class StudioCodeLines(source: String) {
+    // A lone CR occupies the same UTF-16 slot as LF. Only the layout/index view changes;
+    // TextFieldValue, selections, clipboard edits and the bytes passed to save stay in source coordinates.
+    val text = source.editorLayoutText()
+    fun forDisplay(source: String, highlight: VisualTransformation): VisualTransformation {
+        if (text === source) return highlight
+        return VisualTransformation { input ->
+            val display = if (input.text == source) text else input.text.editorLayoutText()
+            highlight.filter(if (display === input.text) input else AnnotatedString(display, input.spanStyles, input.paragraphStyles))
+        }
+    }
+
     private val firstBreak = text.indexOf('\n')
     private val checkpoints = if (firstBreak < 0 || text.length < STRIDE) EMPTY else IntArray(text.length / STRIDE * 2)
 
@@ -160,31 +223,49 @@ internal inline fun forEachStudioGutterLabel(
     }
 }
 
-internal fun indentCode(value: TextFieldValue, remove: Boolean): TextFieldValue {
+internal fun indentCode(
+    value: TextFieldValue, remove: Boolean, layoutText: String = value.text.editorLayoutText(),
+): TextFieldValue {
     val text = value.text
-    val first = text.lastIndexOf('\n', value.selection.min - 1) + 1
-    val last = if (value.selection.collapsed) first else (value.selection.max - 1).coerceAtLeast(first)
-    val end = text.indexOf('\n', last).let { if (it < 0) text.length else it }
-    val lines = text.substring(first, end).split('\n')
+    val first = layoutText.lastIndexOf('\n', value.selection.min - 1) + 1
+    // A nonempty selection ending at column one excludes that next line.
+    val last = if (value.selection.collapsed) first else value.selection.max - 1
     var delta = 0
     var firstDelta = 0
     var lastLineStart = first
-    val result = lines.mapIndexed { index, line ->
-        val next = when {
-            !remove -> "    $line"
-            line.startsWith('\t') -> line.drop(1)
-            else -> line.drop(line.take(4).takeWhile { it == ' ' }.length)
+    val result = buildString {
+        var line = first
+        var copied = 0
+        while (true) {
+            append(text, copied, line)
+            lastLineStart = length
+            var skip = 0
+            if (remove) {
+                if (text.getOrNull(line) == '\t') skip = 1
+                else while (skip < 4 && text.getOrNull(line + skip) == ' ') skip++
+                delta -= skip
+            } else {
+                append("    ")
+                delta += 4
+            }
+            copied = line + skip
+            if (line == first) firstDelta = delta
+            if (skip > 0 && text.getOrNull(line - 1) == '\r' && text.getOrNull(copied) == '\n') {
+                // Keep the previous CR separate by giving this empty line a CRLF of its own.
+                // A caret in the removed indent stays before the new CR, never inside CRLF.
+                append('\r')
+                if (value.selection.max > copied) delta++
+            }
+            if (line >= last) break
+            val nextBreak = layoutText.indexOf('\n', line)
+            if (nextBreak < 0 || nextBreak >= last) break
+            line = nextBreak + 1
         }
-        if (index == lines.lastIndex) lastLineStart = end - line.length + delta
-        delta += next.length - line.length
-        if (index == 0) firstDelta = delta
-        next
-    }.joinToString("\n")
+        append(text, copied, text.length)
+    }
     val from = maxOf(first, value.selection.min + firstDelta)
-    // An end inside removed indentation stays at the start of that line.
     val to = maxOf(from, lastLineStart, value.selection.max + delta)
-    return TextFieldValue(text.replaceRange(first, end, result),
-        if (value.selection.reversed) TextRange(to, from) else TextRange(from, to))
+    return TextFieldValue(result, if (value.selection.reversed) TextRange(to, from) else TextRange(from, to))
 }
 
 @Composable
@@ -199,12 +280,10 @@ internal fun StudioCodeField(
 ) {
     val colors = MaterialTheme.colorScheme
     val dark = LocalStudioVisuals.current.isDark
-    val transform = remember(colors, path, dark) {
+    val highlight = remember(colors, path, dark) {
         val extension = path.substringAfterLast('.').lowercase()
-        if (extension in setOf("kt", "kts", "java", "xml", "svg", "json", "gradle")) {
-            studioCodeTransformation(colors.primary, Color(if (dark) 0xFFFFBF9B else 0xFF994220),
-                colors.onSurfaceVariant, markup = extension == "xml" || extension == "svg")
-        } else VisualTransformation.None
+        editorHighlightForExtension(extension, colors.primary,
+            Color(if (dark) 0xFFFFBF9B else 0xFF994220), colors.onSurfaceVariant)
     }
     var value by remember(path, firstLine) { mutableStateOf(TextFieldValue(content)) }
     val field = if (value.text == content) value else TextFieldValue(content)
@@ -215,6 +294,7 @@ internal fun StudioCodeField(
     val scroll = rememberScrollState()
     val density = LocalDensity.current
     val index = remember(content) { StudioCodeLines(content) }
+    val transform = remember(index, highlight) { index.forDisplay(content, highlight) }
     var layout by remember { mutableStateOf<StudioCodeLayout?>(null) }
     val linePaint = remember(colors, density) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -237,7 +317,7 @@ internal fun StudioCodeField(
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, color = colors.onSurface),
                 visualTransformation = transform, onTextLayout = { result ->
                     val text = result.layoutInput.text.text
-                    layout = StudioCodeLayout(result, if (text == content) index else StudioCodeLines(text))
+                    layout = StudioCodeLayout(result, if (text == index.text) index else StudioCodeLines(text))
                 },
             )
             // Draw in the same scroll container as the field, skipping wrapped continuations.
@@ -257,8 +337,8 @@ internal fun StudioCodeField(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TextButton(enabled = enabled, onClick = { update(indentCode(field, false)) }) { Text("缩进") }
-            TextButton(enabled = enabled, onClick = { update(indentCode(field, true)) }) { Text("减少缩进") }
+            TextButton(enabled = enabled, onClick = { update(indentCode(field, false, index.text)) }) { Text("缩进") }
+            TextButton(enabled = enabled, onClick = { update(indentCode(field, true, index.text)) }) { Text("减少缩进") }
             val cursor = index.cursorAt(field.selection.start)
             Text("第 ${firstLine + cursor.lineBreaks} 行，第 ${cursor.column} 列",
                 Modifier.padding(end = 8.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)

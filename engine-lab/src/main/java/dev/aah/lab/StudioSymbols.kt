@@ -41,6 +41,7 @@ internal enum class StudioSymbol(val drawable: Int) {
     Stop(R.drawable.studio_symbol_stop),
     Check(R.drawable.studio_symbol_check),
     History(R.drawable.studio_symbol_clock_counter_clockwise),
+    Search(R.drawable.studio_symbol_search),
     Package(R.drawable.studio_symbol_package),
     Download(R.drawable.studio_symbol_download_simple),
     Git(R.drawable.studio_symbol_git_diff),
@@ -60,6 +61,11 @@ internal enum class StudioSymbol(val drawable: Int) {
     Bookmark(R.drawable.studio_symbol_bookmark),
     Star(R.drawable.studio_symbol_star),
     StarFilled(R.drawable.studio_symbol_star_filled),
+    Copy(R.drawable.studio_symbol_copy),
+    Wrap(R.drawable.studio_symbol_wrap),
+    Fullscreen(R.drawable.studio_symbol_fullscreen),
+    Quote(R.drawable.studio_symbol_quote),
+    Share(R.drawable.studio_symbol_share),
 }
 
 @Composable

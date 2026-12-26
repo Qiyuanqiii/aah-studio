@@ -166,39 +166,42 @@ internal class AndroidProjectTools(
 
     override fun listProjectFiles(directory: String, after: String): String = listProjectFiles(directory, after, "")
 
-    override fun listProjectFiles(directory: String, after: String, glob: String): String = buildString {
-        val page = tree.listRepositoryFiles(directory.takeUnless { it == "." }.orEmpty(), after, glob)
-        for (file in page.files) appendLine(file.path)
-        if (page.after != null) {
-            append("[Continues. Use list_project_files with the same directory and glob and after=${page.after}]")
-        } else if (glob.isNotEmpty() && page.files.isEmpty()) {
-            append("No matching files.")
-        }
+    override fun listProjectFiles(directory: String, after: String, glob: String) = fileList(directory, after, glob, false)
+
+    override fun listWorkflowFiles() = listWorkflowProjectFiles("", "", "").ifBlank {
+        "No project files found in the selected directory."
     }
+
+    override fun listWorkflowProjectFiles(directory: String, after: String, glob: String) = fileList(directory, after, glob, true)
+
+    private fun fileList(directory: String, after: String, glob: String, workflow: Boolean): String =
+        tree.listRepositoryFiles(directory.takeUnless { it == "." }.orEmpty(), after, glob).fileListReceipt(glob, workflow)
 
     override fun searchProject(query: String): String = searchProject(query, "", "")
 
     override fun searchProject(query: String, directory: String, after: String): String =
         searchProject(query, directory, after, regex = false, glob = "")
 
-    override fun searchProject(query: String, directory: String, after: String, regex: Boolean, glob: String): String = buildString {
+    override fun searchProject(query: String, directory: String, after: String, regex: Boolean, glob: String) =
+        search(query, directory, after, regex, glob, false)
+
+    override fun searchWorkflowProject(query: String, directory: String, after: String, regex: Boolean, glob: String) =
+        search(query, directory, after, regex, glob, true)
+
+    private fun search(query: String, directory: String, after: String, regex: Boolean, glob: String, workflow: Boolean): String {
         val root = directory.takeUnless { it == "." }.orEmpty()
         val page = tree.searchRepository(query, root, after.takeIf(String::isNotEmpty)?.let(ProjectSearchCursor::decode), regex, glob)
-        for (match in page.matches) appendLine("${match.path}:${match.line} ${match.preview}${match.columnHint}")
-        if (page.skippedLongLines > 0) {
-            appendLine("[Regex search skipped ${page.skippedLongLines} lines longer than 16384 characters on this page.]")
-        }
-        if (page.next != null) {
-            append("[Continues. Use search_project with the same query, directory, regex, and glob and after=${page.next.encode()}]")
-        } else if (page.matches.isEmpty()) {
-            append("No matching lines.")
-        }
+        return page.searchReceipt(workflow)
     }
 
-    override fun readFile(path: String): String = buildString {
-        val page = tree.readRepositoryPage(path, ProjectTextPosition(), 12_000, Int.MAX_VALUE)
-        append(page.content)
-        page.next?.let { append("\n[Continues. Use read_project_lines with first_line=${it.line} and first_column=${it.column}]") }
+    override fun readFile(path: String): String = fileReceipt(path, workflow = false)
+
+    override fun readWorkflowFile(path: String): String = fileReceipt(path, workflow = true)
+
+    private fun fileReceipt(path: String, workflow: Boolean): String {
+        val first = ProjectTextPosition()
+        return tree.readRepositoryPage(path, first, 12_000, Int.MAX_VALUE)
+            .projectTextReceipt(first, numbered = false, workflow = workflow)
     }
 
     override fun readProjectLines(path: String, firstLine: Int): String = readProjectLines(path, firstLine, 1)
@@ -206,19 +209,17 @@ internal class AndroidProjectTools(
     override fun readProjectLines(path: String, firstLine: Int, firstColumn: Int): String =
         readProjectLines(path, firstLine, firstColumn, PROJECT_PAGE_LINES, PROJECT_PAGE_CHARS)
 
-    override fun readProjectLines(path: String, firstLine: Int, firstColumn: Int, maxLines: Int, maxChars: Int): String = buildString {
+    override fun readProjectLines(path: String, firstLine: Int, firstColumn: Int, maxLines: Int, maxChars: Int): String =
+        linesReceipt(path, firstLine, firstColumn, maxLines, maxChars, workflow = false)
+
+    override fun readWorkflowLines(path: String, firstLine: Int, firstColumn: Int, maxLines: Int, maxChars: Int): String =
+        linesReceipt(path, firstLine, firstColumn, maxLines, maxChars, workflow = true)
+
+    private fun linesReceipt(path: String, firstLine: Int, firstColumn: Int, maxLines: Int, maxChars: Int, workflow: Boolean): String {
         checkProjectPageLimits(maxLines, maxChars)
-        val page = tree.readRepositoryPage(path, ProjectTextPosition(firstLine, firstColumn), maxChars, maxLines)
-        if (page.content.isNotEmpty()) {
-            val lines = page.content.lines()
-            val trailingNewline = page.content.last() in "\r\n"
-            for (index in 0 until if (trailingNewline) lines.lastIndex else lines.size) {
-                append(firstLine + index)
-                if (index == 0 && firstColumn != 1) append(':').append(firstColumn)
-                append(' ').appendLine(lines[index])
-            }
-        }
-        page.next?.let { append("[Continues. Use first_line=${it.line} and first_column=${it.column}]") }
+        val first = ProjectTextPosition(firstLine, firstColumn)
+        return tree.readRepositoryPage(path, first, maxChars, maxLines)
+            .projectTextReceipt(first, numbered = true, workflow = workflow)
     }
 
     override fun writeFile(path: String, content: String): String {
@@ -293,7 +294,9 @@ internal class AndroidProjectTools(
         }.toString()
     }
 
-    override suspend fun runScript(script: String, path: String): String {
+    override suspend fun runScript(script: String, path: String): String = runScriptWithReceipt(script, path).text
+
+    override suspend fun runScriptWithReceipt(script: String, path: String): ProjectScriptResult {
         if (path.isEmpty() && isGitStatusCommand(script)) {
             return withContext(Dispatchers.IO) {
                 try {
@@ -307,7 +310,7 @@ internal class AndroidProjectTools(
             }
         }
         val input = if (path.isEmpty()) "" else runInterruptible(Dispatchers.IO) { tree.readScriptInput(path) }
-        return runProjectScript(context, script, input)
+        return runProjectScriptWithReceipt(context, script, input)
     }
 
     override fun replaceInFile(path: String, old: String, new: String): String {

@@ -54,6 +54,43 @@ class StudioArchivePreviewTest {
         }
     }
 
+    @Test fun sourcePageNumbersAreAbsoluteWithoutChangingEntryBytes() = inCache { cache ->
+        val files = mapOf(
+            "empty.txt" to "",
+            "fixed.txt" to "1234567\n".repeat(520),
+            "mixed.txt" to ("中\r文\n🌊\r\n").repeat(750),
+            "wrapped.txt" to ("a".repeat(2047) + "\r\n" + "🌊".repeat(1600) + "\rfinal\n"),
+        )
+        val data = archive(*files.map { it.key to it.value.encodeToByteArray() }.toTypedArray())
+        StudioArchivePreview.openSnapshot("source.zip", data.inputStream(), cache).use { zip ->
+            for ((name, original) in files) {
+                val source = zip.readText(name)
+                val restored = StringBuilder()
+                for (page in 1..source.pageCount) {
+                    val expected = 1 + Regex("\r\n|[\r\n]").findAll(restored).count()
+                    assertEquals("$name page $page", expected, source.firstLine(page))
+                    restored.append(source.page(page))
+                }
+                assertEquals(original, restored.toString())
+                if (name == "fixed.txt") assertEquals(listOf(1, 257, 513), (1..source.pageCount).map(source::firstLine))
+            }
+        }
+    }
+
+    @Test fun aBlankLineAtThePageBoundaryKeepsTheEditorAndArchiveInSync() = inCache { cache ->
+        val first = "a".repeat(2046) + "\r"
+        val text = first + "\r\nb"
+        val data = archive("blank.txt" to text.toByteArray())
+        StudioArchivePreview.openSnapshot("lines.zip", data.inputStream(), cache).use { zip ->
+            val source = zip.readText("blank.txt")
+            assertEquals(first, source.page(1))
+            assertEquals("\r\nb", source.page(2))
+            assertEquals(2, source.firstLine(2))
+            val cursor = StudioCodeLines(source.page(2)).cursorAt(2)
+            assertEquals(3, source.firstLine(2) + cursor.lineBreaks)
+        }
+    }
+
     @Test fun stablePageOffsetsListAllEntriesAndEmptyZipIsBrowsable() = inCache { cache ->
         val names = (0 until 99).map { "notes/note-%03d.txt".format(it) }
         val zip = archive(*names.asReversed().map { it to "测试".toByteArray() }.toTypedArray())

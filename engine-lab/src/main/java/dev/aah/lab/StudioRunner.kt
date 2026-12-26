@@ -23,6 +23,16 @@ internal fun StudioRun.modelQuotaHold(turnExhausted: Boolean): TaskHold? = when 
     else -> null
 }
 
+// A provider's explicit terminal refusal is not a budget/connection failure, even on the last request.
+internal fun StudioRun.requireCompletedModelResult(result: RunResult, turnExhausted: Boolean,
+    failure: RelayFailure?, fallback: String) {
+    if (result.status == "completed") return
+    if (result.status == AAH_REFUSED) error(result.message)
+    modelQuotaHold(turnExhausted || failure?.kind == RelayFailureKind.MODEL_BUDGET)?.let { throw it }
+    failure?.takeIf { it.retryable }?.let { throw TaskHold(RunPhase.NETWORK, it.detail) }
+    error(failure?.detail ?: result.message.ifBlank { fallback })
+}
+
 internal class StudioRunner(
     private val queue: StudioQueue,
     private val execution: StudioTaskExecution,
@@ -129,7 +139,7 @@ internal class StudioRunner(
 
     private var input: SourceInput? = null
     private var compiler: AndroidProjectTools? = null
-    private val library = StudioLibrary(File(filesDir, "library"))
+    private val library = queue.library
     private fun capture(root: File) {
         input = SourceInput.read(root, listOf(redactionKey.ifEmpty { ModelVault(this).loadApiKey()?.key.orEmpty() }, extensionSettings.mcpToken))
         execution.checkpoint { it.copy(evidence = JsonObject(it.evidence + ("input" to JsonPrimitive(input!!.fingerprint)))) }
@@ -332,7 +342,7 @@ internal class StudioRunner(
             return StudioRunCompletion(summary, "已构建自有签名 APK")
         }
         val buildCheck = projectTree?.let {
-            runInterruptible { it.buildPreflight(record.dependencyTasks()) { gradleWorker } }
+            runInterruptible { it.buildPreflight(record.dependencyTasks(it::hasAppModule)) { gradleWorker } }
         }
         if (buildCheck != null) record.checkBuildPrerequisites(buildCheck) { note ->
             development.facts("preflight" to note)
@@ -584,14 +594,8 @@ internal class StudioRunner(
                     val uri = externalProject.uri ?: throw TaskHold(RunPhase.REVIEW, "要求已更改，但还没有可以测试的工程。")
                     return finishTestsOnly(AndroidProjectTree(this@StudioRunner, uri))
                 }
-                if (result.status != "completed") {
-                    state.modelQuotaHold(provider.requestCount >= mode.modelRequests ||
-                        provider.lastFailure?.kind == RelayFailureKind.MODEL_BUDGET)?.let { throw it }
-                    provider.lastFailure?.takeIf { it.retryable }?.let { throw TaskHold(RunPhase.NETWORK, it.detail) }
-                }
-                check(result.status == "completed") {
-                    provider.lastFailure?.detail ?: result.message.ifBlank { state.engine.title + " 回合" + result.status }
-                }
+                state.requireCompletedModelResult(result, provider.requestCount >= mode.modelRequests,
+                    provider.lastFailure, state.engine.title + " 回合" + result.status)
                 if (baseTools is AndroidProjectTools) {
                     if (mode == TaskMode.NEW_PROJECT) {
                         check(baseTools.hasCreatedProject) { "模型未创建工程" }
@@ -718,6 +722,7 @@ internal class StudioRunner(
                         crossProjectFact(root.id, "version") to null,
                         crossProjectFact(root.id, "apk") to null,
                         crossProjectFact(root.id, "lastJobBeforeEdit") to last,
+                        gradleHistoryGapKey(root) to run.fact(gradleHistoryGapKey(root)).takeUnless { confirmed },
                         crossProjectFact(root.id, "revision") to if (confirmed) (revision + 1L).toString() else revision.toString(),
                     )
                 }
@@ -902,34 +907,25 @@ internal class StudioRunner(
                     authorizeModelTool(approvals, name, args, "本任务")
                 })
             if (state.testsOnly) return finishCrossProjectTests(projects, jobs)
-            if (result.status != "completed") {
-                state.modelQuotaHold(provider.requestCount >= TaskMode.PROJECT.modelRequests ||
-                    provider.lastFailure?.kind == RelayFailureKind.MODEL_BUDGET)?.let { throw it }
-                provider.lastFailure?.takeIf { it.retryable }?.let { throw TaskHold(RunPhase.NETWORK, it.detail) }
-                error(provider.lastFailure?.detail ?: result.message.ifBlank { "多工程回合未完成" })
-            }
+            state.requireCompletedModelResult(result, provider.requestCount >= TaskMode.PROJECT.modelRequests,
+                provider.lastFailure, "多工程回合未完成")
             state.requireCrossProjectReceipts()
             val receipts = roots.mapNotNull { root ->
                 val facts = mutableListOf<String>()
                 val test = state.currentCrossProjectTests(root.id)?.let(::projectTestReceipt)
                 test?.let { facts += it.headline }
                 if (state.fact(crossProjectFact(root.id, "apk")) != null) facts += "已归档 APK"
-                val pending = execution.record.gradleJobs.lastOrNull {
-                    it.belongsTo(root) && execution.record.crossProjectJobIsCurrent(root, it.jobId)
-                }
-                pending?.let { ref ->
+                val gradleOutcome = execution.record.crossProjectGradleOutcome(root, { id ->
                     verify(root)
-                    val actual = gradleWorker.jobStatus(ref.jobId)
-                    if (actual == null) facts += "Gradle 作业已提交，状态待确认"
-                    else {
-                        // The worker may finish after the last model poll.
-                        if (actual.operation == "test" && actual.state == "failed") {
-                            development.crossProjectResult(root, "gradle_job_status", true, actual.asToolResult(ref.jobId), ::safe)
-                            throw TaskHold(RunPhase.REVIEW, "${label(root)} · Gradle 测试失败，请核对日志后继续")
-                        }
-                        facts += "Gradle 作业${actual.label}" + (actual.counts?.let { " · $it" } ?: "")
+                    gradleWorker.jobStatus(id)
+                }, GradleJobStatus::toOutcome, ::safe) { id, actual ->
+                    // A test can fail after the last model poll. Preserve retry bookkeeping for that exact job.
+                    if (actual.operation == "test" && actual.state == "failed") {
+                        development.crossProjectResult(root, "gradle_job_status", true, actual.asToolResult(id), ::safe,
+                            finalGradleFailure = true)
                     }
                 }
+                gradleOutcome?.let { facts += it }
                 facts.takeIf { it.isNotEmpty() }?.let { "${root.name} · ${root.id.takeLast(8)}：${it.joinToString("；")}" }
             }
             val suffix = if (receipts.isEmpty()) "" else "\n\n按工程核对的结果：\n" + receipts.joinToString("\n")
@@ -1451,12 +1447,12 @@ internal class StudioToolLedger(
         if (response.approvalString("state") != "submitted") return null
         val job = response.approvalString("job_id") ?: return null
         val record = execution.record
-        val submitted = record.gradleJobs.indexOfFirst {
+        val submitted = record.gradleJobs.any {
             it.jobId == job && it.project == record.target && it.changeId == record.changeId
         }
-        if (submitted < 0) return null
-        val previous = state.fact("before:$id") ?: return job
-        return job.takeIf { record.gradleJobs.indexOfFirst { it.jobId == previous } in 0 until submitted }
+        if (!submitted) return null
+        val previous = state.fact("before:$id") ?: return null
+        return job.takeUnless { it in previous.split(',') }
     }
 
     suspend fun before(name: String, args: JsonObject, stamp: String, replacement: String?,
@@ -1481,7 +1477,9 @@ internal class StudioToolLedger(
         val evidence = if (path != null && content != null) "$name ${studioDigest(content)} $path" else name
         execution.checkpoint {
             val next = when {
-                name == "gradle_start_job" -> it.withFacts("before:$id" to execution.record.gradleJobs.lastOrNull()?.jobId)
+                // The previous tail can be a listing evicted by this very submission. Snapshot
+                // all retained UUIDs (at most eight) so a stale reply cannot stand in for a new job.
+                name == "gradle_start_job" -> it.withFacts("before:$id" to execution.record.gradleJobs.joinToString(",") { job -> job.jobId })
                 content != null -> it.withFacts("before:$id" to stamp)
                 else -> it
             }

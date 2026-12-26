@@ -170,7 +170,9 @@ internal data class ProjectSearchCursor(
     }
 }
 
-internal data class ProjectTextMatch(val path: String, val line: Int, val preview: String, val column: Int = 1) {
+internal data class ProjectTextMatch(val path: String, val line: Int, val preview: String, val column: Int = 1,
+    val skippedBefore: Int = 0,
+) {
     val columnHint = if (column > 80) " [first_column=$column]" else ""
 }
 internal data class ProjectSearchPage(
@@ -264,7 +266,7 @@ internal class ProjectTextSearch(private val query: String, regex: Boolean = fal
         val from = text.characterBoundary(maxOf(0, start - 80))
         val to = text.characterBoundary(minOf(text.length, end + 80))
         val preview = text.substring(from, to)
-        val match = ProjectTextMatch(path, line, preview, firstColumn + start)
+        val match = ProjectTextMatch(path, line, preview, firstColumn + start, skippedLongLines)
         matches += match
         resultLength += path.length + preview.length + match.columnHint.length + 16
     }

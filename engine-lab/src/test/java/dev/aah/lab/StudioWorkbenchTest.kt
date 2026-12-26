@@ -50,7 +50,7 @@ class StudioWorkbenchTest {
 
     @Test fun codeBlocksPreserveIndentationAndDoNotInterpretInlineFormatting() {
         val code = "    val name = \"**raw**\""
-        assertEquals(listOf(ReplyBlock("示例", false), ReplyBlock(code, true), ReplyBlock("完成", false)),
+        assertEquals(listOf(ReplyBlock("示例", false), ReplyBlock(code, true, "kt"), ReplyBlock("完成", false)),
             replyBlocks("示例\n```kt\n$code\n```\n完成"))
         assertEquals(code, replyBlocks("```\n$code").single().content)
     }

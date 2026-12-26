@@ -60,6 +60,11 @@ internal class StudioConversationLedger(private val root: File) {
         saveScopeMove(move)
     }
 
+    // Presence can identify a formerly stored session, but this display-only data
+    // is never sufficient to supply a task or authorize a continuation.
+    fun hasConversationEvidence(scope: StudioTaskScope, sessionId: String): Boolean =
+        session(scope, sessionId).exists() || scopeMoveFile(sessionId).exists()
+
     fun scopeMove(sessionId: String): StudioDisplayScopeMove? {
         val item = scopeMoveFile(sessionId).readLedger() ?: return null
         val sameSession = item.ledgerText("sessionId")?.takeIf { it == sessionId } ?: error("无效的显示会话迁移")
@@ -282,14 +287,16 @@ internal class StudioConversationLedger(private val root: File) {
     /** The pre-ledger store retains some authentic safe rows and complete user/assistant pairs. */
     fun importLegacy(records: List<StudioTaskRecord>) {
         if (migrated) return
-        for (record in records) {
-            saveTurn(record)
-            for (attempt in record.publicWork.sortedBy { it.number }) {
-                for (step in attempt.steps.sortedBy { it.id }) work(record, attempt.number, step)
-                attempt.outcome?.let { finishAttempt(record, attempt.number, it) }
-            }
-        }
+        records.forEach(::importLegacyTurn)
         finishMigration()
+    }
+
+    fun importLegacyTurn(record: StudioTaskRecord) {
+        saveTurn(record)
+        for (attempt in record.publicWork.sortedBy { it.number }) {
+            for (step in attempt.steps.sortedBy { it.id }) work(record, attempt.number, step)
+            attempt.outcome?.let { finishAttempt(record, attempt.number, it) }
+        }
     }
 
     private fun turnHead(directory: File): String? {

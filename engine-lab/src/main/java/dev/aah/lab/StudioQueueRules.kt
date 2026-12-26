@@ -1,7 +1,57 @@
 package dev.aah.lab
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import java.net.URLDecoder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+
+internal fun Lifecycle.onStudioQueueResumed(wake: () -> Unit) {
+    addObserver(LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) wake() })
+}
+
+/** Attach and resume run on Main. A service request stays pending until its drain actually begins. */
+internal class StudioQueueStartup {
+    private var restored = false
+    @Volatile var restoring = false
+        private set
+    private var serviceRequested = false
+
+    suspend fun restore(load: suspend () -> Unit, failed: (Exception) -> Unit, wake: () -> Unit) {
+        if (restored || restoring) return
+        restoring = true
+        try {
+            load()
+            restored = true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            failed(failure)
+        } finally {
+            restoring = false
+        }
+        // A concurrent submission is already durable even when the recovery read failed.
+        wake()
+    }
+
+    @Synchronized fun requestService(ready: () -> Boolean): Boolean {
+        if (restoring || serviceRequested || !ready()) return false
+        serviceRequested = true
+        return true
+    }
+
+    @Synchronized fun clearRequest() {
+        serviceRequested = false
+    }
+}
+
+// Records predating durable FIFO tickets are already waiting when the first ticket is issued.
+private val queuePriority = compareBy<StudioTaskExecution>(
+    { it.record.run!!.queueOrder != null }, { it.record.run!!.queueOrder ?: it.record.run!!.queued }, { it.record.changeId },
+)
+
+internal fun nextStudioQueued(jobs: Collection<StudioTaskExecution>): StudioTaskExecution? =
+    jobs.asSequence().filter { it.record.phase == RunPhase.QUEUED }.minWithOrNull(queuePriority)
 
 /** The store returns the current version first, followed by any archived copies. */
 internal class StudioQueueRestore(saved: List<StudioTaskRecord>) {

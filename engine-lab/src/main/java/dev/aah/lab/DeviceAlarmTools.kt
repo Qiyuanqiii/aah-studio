@@ -225,7 +225,10 @@ internal data class DeviceAlarmTime(val hour: Int, val minute: Int) {
     fun nextOccurrence(now: ZonedDateTime = ZonedDateTime.now()): ZonedDateTime {
         val local = now.toLocalDate().atTime(hour, minute)
         val today = local.atZone(now.zone)
-        return if (today.isAfter(now)) today else local.plusDays(1).atZone(now.zone)
+        if (today.isAfter(now)) return today
+        // A repeated local time may still have a second occurrence today.
+        val later = today.withLaterOffsetAtOverlap()
+        return if (later.isAfter(now)) later else local.plusDays(1).atZone(now.zone)
     }
 
     override fun toString() = "%02d:%02d".format(Locale.ROOT, hour, minute)

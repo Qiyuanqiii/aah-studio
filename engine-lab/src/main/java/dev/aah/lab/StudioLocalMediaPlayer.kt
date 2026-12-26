@@ -152,6 +152,7 @@ private fun mediaTime(milliseconds: Int): String {
 private class StudioLocalPlayback(context: Context, private val media: StudioLocalMedia) : SurfaceHolder.Callback {
     var state by mutableStateOf(LocalPlaybackStatus())
         private set
+    private val playhead = PreviewPlayhead()
     private var current: MediaPlayer? = null
     private var surface: SurfaceHolder? = null
     private var isForeground = false
@@ -168,6 +169,13 @@ private class StudioLocalPlayback(context: Context, private val media: StudioLoc
         isForeground = enabled
         if (enabled) prepare()
         else {
+            // The controller belongs to this open preview, not to the file path or the activity.
+            // An explicitly requested seek outranks an older, not-yet-updated decoder position.
+            val position = if (state.ready && state.playing && !playhead.seeking) {
+                try { current?.currentPosition?.coerceIn(0, state.duration) ?: state.position }
+                catch (_: RuntimeException) { state.position }
+            } else state.position.takeIf { state.ready }
+            playhead.suspendAt(position)
             release()
             state = LocalPlaybackStatus()
         }
@@ -184,6 +192,7 @@ private class StudioLocalPlayback(context: Context, private val media: StudioLoc
                     try {
                         state = state.copy(preparing = false, ready = true, duration = it.duration.coerceAtLeast(0),
                             videoWidth = it.videoWidth, videoHeight = it.videoHeight)
+                        if (playhead.bookmark > 0) seek(playhead.bookmark)
                     } catch (_: RuntimeException) { fail() }
                 }
             }
@@ -197,11 +206,14 @@ private class StudioLocalPlayback(context: Context, private val media: StudioLoc
             player.setOnCompletionListener {
                 if (current === it) {
                     discardFocus()
-                    state = state.copy(playing = false, position = state.duration)
+                    state = state.copy(playing = false, position = if (playhead.seeking) state.position else state.duration)
                 }
             }
             player.setOnSeekCompleteListener {
-                if (current === it) syncPosition(it)
+                if (current === it && state.ready) {
+                    val next = playhead.onSeekComplete()
+                    if (next != null) issueSeek(it, next) else syncPosition(it)
+                }
             }
             player.setDisplay(surface?.takeIf { it.surface.isValid })
             media.setDataSource(player)
@@ -227,7 +239,8 @@ private class StudioLocalPlayback(context: Context, private val media: StudioLoc
                 return
             }
             try {
-                if (state.duration > 0 && state.position >= state.duration) player.seekTo(0L, MediaPlayer.SEEK_CLOSEST)
+                if (state.duration > 0 && state.position >= state.duration) seek(0)
+                if (current !== player) return // seek can fail and release this player
                 player.start()
                 state = state.copy(playing = true, notice = null)
             } catch (_: RuntimeException) { fail() }
@@ -238,10 +251,13 @@ private class StudioLocalPlayback(context: Context, private val media: StudioLoc
         val player = current ?: return
         if (!state.ready || !isForeground) return
         val target = milliseconds.coerceIn(0, state.duration)
-        try {
-            player.seekTo(target.toLong(), MediaPlayer.SEEK_CLOSEST)
-            state = state.copy(position = target)
-        } catch (_: RuntimeException) { fail() }
+        state = state.copy(position = target)
+        playhead.request(target)?.let { issueSeek(player, it) }
+    }
+
+    private fun issueSeek(player: MediaPlayer, target: Int) {
+        try { player.seekTo(target.toLong(), MediaPlayer.SEEK_CLOSEST) }
+        catch (_: RuntimeException) { fail() }
     }
 
     fun tick(): Boolean {
@@ -252,7 +268,7 @@ private class StudioLocalPlayback(context: Context, private val media: StudioLoc
     }
 
     private fun syncPosition(player: MediaPlayer) {
-        if (!state.ready) return
+        if (!state.ready || playhead.seeking) return
         try {
             state = state.copy(position = player.currentPosition.coerceIn(0, state.duration))
         } catch (_: RuntimeException) { fail() }
@@ -295,6 +311,7 @@ private class StudioLocalPlayback(context: Context, private val media: StudioLoc
     }
 
     private fun fail() {
+        playhead.reset()
         release()
         state = LocalPlaybackStatus(failed = true)
     }

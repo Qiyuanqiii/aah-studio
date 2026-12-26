@@ -14,9 +14,9 @@ class StudioReplyRenderingTest {
         val input = "\n  \r\n说明\r  \n\n　```kotlin\r\n\tval name = \"**源**\"\r\n\r```\r下一段\r\n```text\n"
         assertEquals(listOf(
             ReplyBlock("  \n说明\n  ", false),
-            ReplyBlock("\tval name = \"**源**\"\n", true),
+            ReplyBlock("\tval name = \"**源**\"\n", true, "kotlin"),
             ReplyBlock("下一段", false),
-            ReplyBlock("", true),
+            ReplyBlock("", true, "text"),
         ), replyBlocks(input))
         assertEquals(emptyList<ReplyBlock>(), replyBlocks("\r\n \t\u00A0\u3000\r"))
         assertEquals(emptyList<ReplyBlock>(), replyBlocks("```\n```"))
@@ -25,13 +25,13 @@ class StudioReplyRenderingTest {
 
     @Test fun shorterFencesStayLiteralInsideLongerCodeBlock() {
         val content = "```kt\n**literal**\n```"
-        assertEquals(listOf(ReplyBlock(content, true)), replyBlocks("````md\n$content\n````"))
+        assertEquals(listOf(ReplyBlock(content, true, "md")), replyBlocks("````md\n$content\n````"))
     }
 
     @Test fun equalOrLongerFencesCloseOnlyWithWhitespaceAfterBackticks() {
         val content = "  ``` \tmore text\n````kotlin"
         for (closingFence in listOf("```", "````")) {
-            assertEquals(listOf(ReplyBlock(content, true), ReplyBlock("after", false)),
+            assertEquals(listOf(ReplyBlock(content, true, "text"), ReplyBlock("after", false)),
                 replyBlocks("```text\n$content\n\t$closingFence \t\u3000\nafter"))
         }
     }

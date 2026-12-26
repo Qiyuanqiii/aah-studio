@@ -5,7 +5,9 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
 
+internal const val PROJECT_SCRIPT_EXIT = "projectScriptExit"
 internal const val PROJECT_UI_ASSERTION_FAILED = "projectUiAssertionFailed"
 
 internal data class StudioTimelineOutcome(
@@ -72,6 +74,12 @@ internal fun studioToolTimelineOutcome(
         return StudioTimelineOutcome(state)
     }
     if (!success) return StudioTimelineOutcome(StudioTimelineState.FAILED)
+    if (name == "run_project_script") {
+        val exit = (result[PROJECT_SCRIPT_EXIT] as? JsonPrimitive)?.takeUnless(JsonPrimitive::isString)?.intOrNull
+        if (exit == null || exit !in 0..255) return StudioTimelineOutcome(StudioTimelineState.UNCONFIRMED)
+        return StudioTimelineOutcome(if (exit == 0) StudioTimelineState.PASSED else StudioTimelineState.FAILED,
+            "退出码 $exit")
+    }
     val detail = when (name) {
         "gradle_start_job" -> "已提交，等待构建器结果"
         "gradle_job_status", "gradle_list_jobs" -> "状态查询已完成"
@@ -108,11 +116,14 @@ private fun hasProjectUiAssertion(text: String?): Boolean {
     if (receipt["status"] != JsonPrimitive("VERIFIED")) return false
     val steps = receipt["steps"] as? JsonArray ?: return false
     val initial = receipt.uiAssertionText("initial")
-    if (steps.size > 8 || (initial == null && ("initial" in receipt || steps.isEmpty()))) return false
+    if (steps.size > uiStepLimit || (initial == null && ("initial" in receipt || steps.isEmpty()))) return false
     var observed = initial
     for (raw in steps) {
         val step = raw as? JsonObject ?: return false
-        if (step["status"] != JsonPrimitive("VERIFIED") || step.uiAssertionText("clicked") == null) return false
+        if (step["status"] != JsonPrimitive("VERIFIED")) return false
+        // Only a scroll of the unique eligible container can omit a target label.
+        val unlabeledScroll = step["action"] == JsonPrimitive(UiAction.SCROLL.wire) && "clicked" !in step
+        if (!unlabeledScroll && step.uiAssertionText("clicked") == null) return false
         observed = step.uiAssertionText("observed") ?: return false
     }
     return observed != null && receipt.uiAssertionText("observed") == observed

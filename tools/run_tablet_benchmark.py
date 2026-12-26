@@ -87,8 +87,10 @@ def main():
     cases = args.cases.split(",")
     if len(set(cases)) != len(cases) or set(cases) - set(CASES):
         parser.error("provide distinct scenarios from " + ",".join(CASES))
-    if "apk" in cases and not args.allow_project_fixture:
-        parser.error("an authorized test directory and --allow-project-fixture are required for APK builds")
+    project_cases = {"apk", "rebuild"}.intersection(cases)
+    if args.source != "preflight" and not args.project and project_cases and not args.allow_project_fixture:
+        parser.error("an authorized test directory and --allow-project-fixture are required for " +
+                     ", ".join(sorted(project_cases)))
 
     adb = ["adb", "-s", args.serial, "shell"]
 
@@ -128,7 +130,7 @@ def main():
                     "-e", "aahWarmup", "true"]
         if source == "configured":
             options += ["-e", "aahRequireFlash", "true"]
-        if "apk" in cases:
+        if project_cases:
             options += ["-e", "projectRecovery", "true"]
     cmd = adb + ["am", "instrument", "-w", "-r", *options,
                  "dev.aah.test/androidx.test.runner.AndroidJUnitRunner"]

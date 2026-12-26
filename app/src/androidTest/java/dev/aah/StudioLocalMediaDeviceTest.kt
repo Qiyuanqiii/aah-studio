@@ -63,6 +63,7 @@ class StudioLocalMediaDeviceTest : StudioUiFixture() {
                 find("暂停")
                 awaitPosition { it >= 0.04f }
                 back()
+                find("工程文件")
                 assertTrue(current().none { it.matches("本地音视频") })
             }
         } finally {

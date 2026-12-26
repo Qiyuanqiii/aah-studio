@@ -53,7 +53,7 @@ internal fun missingDelivery(run: StudioRun): String? {
 }
 
 internal fun StudioTaskRecord.isCurrentGradleJob(id: String): Boolean {
-    // Jobs are appended in submission order and evicted oldest first. A job always
+    // Retained jobs stay in submission order, with the current edit fence preserved. A job always
     // tests its submitted snapshot, even when its status arrives after a later edit.
     val boundary = run?.fact("lastJobBeforeEdit")
     return gradleJobs.asReversed().takeWhile { it.jobId != boundary }
@@ -175,7 +175,7 @@ internal class StudioDevelopment(private val execution: StudioTaskExecution) {
     }
 
     fun crossProjectResult(root: StudioProjectRoot, name: String, success: Boolean, output: String,
-        safe: (String) -> String = { redactTaskText(it) }) {
+        safe: (String) -> String = { redactTaskText(it) }, finalGradleFailure: Boolean = false) {
         if (state.testsOnly || name !in crossChecks) return
         fun key(field: String) = crossProjectFact(root.id, field)
         val problem = key("problem:$name")
@@ -185,11 +185,14 @@ internal class StudioDevelopment(private val execution: StudioTaskExecution) {
         val job = if (name == "gradle_job_status" && success) Json.parseToJsonElement(output).jsonObject else null
         if (name == "gradle_job_status") {
             val id = job?.agentString("job_id") ?: return
-            if (!execution.record.crossProjectJobIsCurrent(root, id) || id != state.fact(key("testJob"))) return
+            if (!execution.record.crossProjectJobIsCurrent(root, id)) return
+            // Final reconciliation already discarded superseded selections. An earlier failure
+            // can therefore still need repair even if the latest job used a different filter.
+            if (id != state.fact(key("testJob")) && !(finalGradleFailure && job.agentString("state") == "failed")) return
             when (job.agentString("state")) {
                 "cancelled", "interrupted" -> throw TaskHold(RunPhase.REVIEW, "${root.id.takeLast(8)} · 原 Gradle 作业已停止，请核对日志")
                 "succeeded" -> if (passedGradleTests { (job[it] as? JsonPrimitive)?.longOrNull } == null) return
-                "failed" -> if (state.fact(key("failedJob")) == id) return // Polling is not another attempt.
+                "failed" -> if (state.fact(key("failedJob")) == id && state.fact(problem) != null) return
                 else -> return
             }
         }
@@ -211,7 +214,8 @@ internal class StudioDevelopment(private val execution: StudioTaskExecution) {
         val signature = failureKey(input, name, detail)
         val repeated = state.fact(previous) == signature
         execution.checkpoint { run ->
-            val diagnosed = if (job != null) run.withFacts(key("failedJob") to job.agentString("job_id")) else run
+            val diagnosed = if (job != null) run.withFacts(key("failedJob") to job.agentString("job_id"),
+                key("testJob") to job.agentString("job_id")) else run
             diagnosed.withFacts(problem to detail, previous to signature, key("failedInput:$name") to input,
                 key("repairing") to null, key("asked") to null).note("${root.id} · $name · ${detail.take(500)}")
         }

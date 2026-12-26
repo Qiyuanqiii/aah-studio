@@ -12,7 +12,7 @@ internal data class GradleSelection(
             require(tasks.isEmpty() && testFilter == null) { "列出任务时不能指定任务或测试类" }
         } else {
             require(tasks.size in 1..8 && tasks.all(taskName::matches)) { "Gradle 任务名称无效" }
-            require(testFilter == null || (testTasks.size == 1 && filterName.matches(testFilter))) { "测试过滤器无效" }
+            require(testFilter == null || (testTasks.size == 1 && testFilter.length <= 255 && filterName.matches(testFilter))) { "测试过滤器无效" }
         }
     }
 
@@ -28,6 +28,6 @@ internal data class GradleSelection(
 
     private companion object {
         val taskName = Regex("(?::[A-Za-z][A-Za-z0-9_-]{0,63}){1,6}")
-        val filterName = Regex("[A-Za-z0-9_.*$]{1,255}")
+        val filterName = Regex("[\\p{L}\\p{Nl}\\p{Mn}\\p{Mc}\\p{Nd}_.*$]+")
     }
 }

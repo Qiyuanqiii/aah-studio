@@ -112,7 +112,7 @@ private fun StudioQuestionPrompt(
                     onValueChange = { text ->
                         // Traversing the form with Tab must not submit a previous draft instead of the chosen option.
                         selected = customIndex
-                        tooLong = text.length > STUDIO_AGENT_ANSWER_LIMIT
+                        tooLong = !text.fitsQuestionLimit(STUDIO_AGENT_ANSWER_LIMIT)
                         if (!tooLong) freeAnswer = text
                     },
                     modifier = Modifier.weight(1f).focusRequester(inputFocus).onFocusChanged { editing = it.isFocused },

@@ -11,6 +11,10 @@ import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
 import org.yaml.snakeyaml.constructor.SafeConstructor
 import org.yaml.snakeyaml.error.YAMLException
+import org.yaml.snakeyaml.events.ScalarEvent
+import org.yaml.snakeyaml.nodes.MappingNode
+import org.yaml.snakeyaml.nodes.ScalarNode
+import org.yaml.snakeyaml.nodes.Tag
 
 internal val projectSkillRoots = listOf(".dsh", ".agents")
 private val skillName = Regex("[\\p{Ll}\\p{Nd}]+(?:-[\\p{Ll}\\p{Nd}]+)*")
@@ -36,15 +40,44 @@ internal fun studioSkillMetadata(content: String): StudioSkillMetadata? {
         nestingDepthLimit = 10
         codePointLimit = 4096
     }
-    val metadata = try {
-        Yaml(SafeConstructor(options)).load<Any>(lines.subList(1, end).joinToString("\n")) as? Map<*, *>
+    val header = lines.subList(1, end).joinToString("\n")
+    return try {
+        SkillMetadataConstructor(options).read(header)
     } catch (_: YAMLException) {
         null
-    } ?: return null
-    val name = metadata["name"] as? String ?: return null
-    val description = (metadata["description"] as? String)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 1024 }
-        ?.replace(whitespace, " ") ?: return null
-    return StudioSkillMetadata(name, description)
+    }
+}
+
+private val legacyBooleanWords = setOf("on", "off", "yes", "no")
+
+private class SkillMetadataConstructor(options: LoaderOptions) : SafeConstructor(options) {
+    fun read(header: String): StudioSkillMetadata? {
+        val yaml = Yaml(this)
+        val root = yaml.compose(header.reader()) ?: return null
+        // Validate and construct *all* metadata using the ordinary safe schema, including merges
+        // and duplicate-key checks. Do not change the types of any extension metadata or keys.
+        val fields = constructDocument(root) as? Map<*, *> ?: return null
+        val name = when (val value = fields["name"]) {
+            is String -> value
+            is Boolean -> {
+                // In YAML 1.1 the spellings "on"/"yes" and "off"/"no" collapse in pairs.
+                // Recover only the effective name scalar, and only if its boolean tag was implicit.
+                val scalar = (root as? MappingNode)?.value?.firstOrNull {
+                    val key = it.keyNode as? ScalarNode
+                    key?.tag == Tag.STR && key.value == "name"
+                }?.valueNode as? ScalarNode ?: return null
+                if (scalar.tag != Tag.BOOL || scalar.value !in legacyBooleanWords) return null
+                val event = yaml.parse(header.reader()).asSequence().filterIsInstance<ScalarEvent>()
+                    .firstOrNull { it.startMark.index == scalar.startMark.index } ?: return null
+                if (event.tag != null || !event.isPlain) return null
+                scalar.value
+            }
+            else -> return null
+        }
+        val description = (fields["description"] as? String)?.trim()?.takeIf { it.isNotEmpty() && it.length <= 1024 }
+            ?.replace(whitespace, " ") ?: return null
+        return StudioSkillMetadata(name, description)
+    }
 }
 
 internal fun studioSkillTools(tree: AndroidProjectTree?) = studioSkillTools(
@@ -112,28 +145,7 @@ private fun ProjectTextPage.asSkillResult(path: String, start: ProjectTextPositi
         put("untrusted", true)
     }.toString()
 
-    val full = encode(content, next)
-    if (full.workflowResultText().length == full.length) return full
-
-    // Fit the entire nested JSON, including the new cursor. Re-page the same bytes in memory,
-    // using the original reader's CRLF, surrogate pair and UTF-16 column rules without another SAF read.
-    val bytes = content.toByteArray()
-    var low = 1
-    var high = content.lastIndex
-    var best: String? = null
-    while (low <= high) {
-        val limit = (low + high) / 2
-        val prefix = ProjectTextReader(bytes.inputStream()).use { it.readPage(ProjectTextPosition(), limit, Int.MAX_VALUE) }
-        val cursor = prefix.next?.let {
-            ProjectTextPosition(start.line + it.line - 1, if (it.line == 1) start.column + it.column - 1 else it.column)
-        } ?: next
-        val result = encode(prefix.content, cursor)
-        if (result.workflowResultText().length == result.length) {
-            best = result
-            low = limit + 1
-        } else high = limit - 1
-    }
-    return checkNotNull(best) { "技能正文超过工具回执上限" }
+    return fitWorkflowTextPage(start, ::encode)
 }
 
 private fun StudioSkillCatalog.asToolResult(): String {

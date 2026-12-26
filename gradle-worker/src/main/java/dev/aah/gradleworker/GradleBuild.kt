@@ -45,6 +45,10 @@ internal data class BuildResult(
     val tests: JUnitSummary? = null,
 )
 
+// Candidates for read-only observation, not a relaxation of test-filter admission.
+internal fun GradleSelection.reportCandidates(assembleApk: Boolean): List<String> =
+    if (assembleApk) (tasks + ":app:testDebugUnitTest").distinct() else tasks
+
 internal class GradleBuild(private val app: Context) {
     fun run(
         projectUri: Uri,
@@ -101,6 +105,14 @@ internal class GradleBuild(private val app: Context) {
                     jvm += listOf("-Xint", "-XX:-UseCompressedOops", "-XX:-UseCompressedClassPointers")
                 }
                 val groupFile = jobDir.resolve("process-group")
+                val reportCandidates = selection.reportCandidates(assembleApk)
+                val observe = reportCandidates.isNotEmpty()
+                val init = jobDir.resolve("aah-aggregate-tests.gradle")
+                if (observe) {
+                    app.assets.open(init.name).use { input -> init.outputStream().use { input.copyTo(it) } }
+                    // The legacy build can run this test as a dependency rather than a CLI selector.
+                    if (assembleApk) jobDir.resolve("aah-legacy-apk").createNewFile()
+                }
                 val command = listOf(
                     "/system/bin/setsid", "/system/bin/sh", "-c",
                     "printf '%s\\n' \"\$\$\" > \"\$1\" || exit 1; shift; IFS= read -r start || exit 1; exec \"\$@\"",
@@ -109,7 +121,7 @@ internal class GradleBuild(private val app: Context) {
                     "--offline", "--no-daemon", "--no-configuration-cache", "--no-watch-fs", "--console=plain", "--max-workers=1",
                     "-Dorg.gradle.jvmargs=-Xmx${daemonHeapMiB()}m -Dfile.encoding=UTF-8", "-Dorg.gradle.java.installations.auto-download=false",
                     "-Pkotlin.compiler.execution.strategy=out-of-process", "-Pandroid.aapt2FromMavenOverride=${aapt2.path}",
-                ) + selection.arguments()
+                ) + (if (observe) listOf("--init-script", init.path) else emptyList()) + selection.arguments()
                 val process = ProcessBuilder(command).directory(project).redirectErrorStream(true)
                     .redirectOutput(ProcessBuilder.Redirect.appendTo(output))
                 process.environment().apply {
@@ -132,8 +144,7 @@ internal class GradleBuild(private val app: Context) {
                 val exitCode = execute(process, groupFile)
                 if (exitCode == -1) output.appendText("\nGradle 构建超过 30 分钟\n")
                 val diagnostics = readTail(output, outputStart)
-                val testTasks = if (assembleApk) selection.testTasks + ":app:testDebugUnitTest" else selection.testTasks
-                val report = testReport(project, testTasks)
+                val report = testReport(project, reportCandidates, jobDir.resolve("aah-test-suites.tsv"))
                 report?.let { logFile?.appendText("\n${it.message}\n") }
                 val apk = if (assembleApk && exitCode == 0) publishApk(project, resultDir) else null
                 val failure = if (exitCode == 0) null else failureSummary(exitCode, diagnostics)
@@ -219,13 +230,30 @@ internal class GradleBuild(private val app: Context) {
 
     private data class TestReport(val summary: JUnitSummary?, val message: String)
 
-    private fun testReport(project: File, tasks: List<String>): TestReport? {
-        val reports = tasks.distinct().flatMap { task ->
-            val path = task.removePrefix(":").split(':')
-            val module = path.dropLast(1).joinToString("/")
-            val results = "build/test-results/${path.last()}"
-            checkedDirectory(project, if (module.isEmpty()) results else "$module/$results")?.listFiles().orEmpty().asList()
+    private fun testReport(project: File, tasks: List<String>, evidence: File): TestReport? {
+        if (tasks.isEmpty()) return null
+        val observed = readAggregateSuites(evidence, tasks.toSet())
+            ?: return TestReport(null, "无法核对 Gradle 本次测试清单")
+        var total = JUnitSummary(0, 0, 0, 0)
+        var found = false
+        for (expected in observed.values) {
+            val reports = checkedDirectory(project, expected.reportPath)
+                ?: return TestReport(null, "缺少 Gradle 本次执行的 JUnit 报告")
+            val report = taskReport(reports)
+                ?: return TestReport(null, "缺少 Gradle 本次执行的 JUnit 报告")
+            val suite = report.summary ?: return report
+            if (!expected.matches(suite)) return TestReport(null, "JUnit 报告与本次测试计数不一致")
+            total = try {
+                JUnitSummary(Math.addExact(total.tests, suite.tests), Math.addExact(total.failures, suite.failures),
+                    Math.addExact(total.errors, suite.errors), Math.addExact(total.skipped, suite.skipped))
+            } catch (_: ArithmeticException) { return TestReport(null, "JUnit 测试计数超限") }
+            found = true
         }
+        return if (found) TestReport(total, total.toString()) else null
+    }
+
+    private fun taskReport(directory: File): TestReport? {
+        val reports = directory.listFiles().orEmpty()
             .filter { it.name.startsWith("TEST-") && it.extension == "xml" && Files.isRegularFile(it.toPath(), NOFOLLOW_LINKS) }
         if (reports.isEmpty()) return null
         var summary = JUnitSummary(0, 0, 0, 0)

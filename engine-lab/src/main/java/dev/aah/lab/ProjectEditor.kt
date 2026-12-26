@@ -130,6 +130,10 @@ private fun ProjectEditor(
 ) = key(projectKey) {
     val scope = rememberCoroutineScope()
     var directory by remember { mutableStateOf("") }
+    val trail = remember { ProjectDirectoryTrail() }
+    var pages by remember { mutableIntStateOf(0) }
+    var returning by remember { mutableStateOf<ProjectDirectoryPosition?>(null) }
+    val listState = key(directory) { rememberLazyListState() }
     var files by remember { mutableStateOf(ProjectFilePage(emptyList())) }
     var loaded by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
@@ -159,12 +163,28 @@ private fun ProjectEditor(
     val canPreview = !creating && previewKind != null && previewStarts.size == 1 && previewNext == null
     val previewActive = showingPreview && canPreview
 
-    suspend fun refreshFiles(target: String = directory, after: String = "") {
+    suspend fun refreshFiles(target: String = directory, after: String = "", descend: Boolean = false) {
         loading = true
         error = ""
         try {
-            val (page, creationAllowed) = runInterruptible(Dispatchers.IO) { listFiles(target, after) to canCreate() }
-            files = if (after.isEmpty()) page else page.copy(files = (files.files + page.files).distinctBy(ProjectFile::path))
+            val position = if (target != directory) trail.position(target) else null
+            val count = position?.pages ?: 1
+            val prior = if (after.isEmpty()) ProjectFilePage(emptyList()) else files
+            val (page, creationAllowed) = runInterruptible(Dispatchers.IO) {
+                readProjectDirectoryPages(target, count, prior, listFiles) to canCreate()
+            }
+            if (target != directory) {
+                if (descend) {
+                    val index = listState.firstVisibleItemIndex
+                    val row = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.key as? String
+                    trail.descend(directory, ProjectDirectoryPosition(pages, index,
+                        listState.firstVisibleItemScrollOffset, row))
+                }
+                trail.arrived(target)
+                returning = position
+            }
+            files = page
+            pages = if (after.isEmpty()) count else pages + 1
             directory = target
             allowCreate = creationAllowed
             loaded = true
@@ -368,7 +388,13 @@ private fun ProjectEditor(
                 }
             }
         }
-        val listState = key(directory) { rememberLazyListState() }
+        LaunchedEffect(directory, returning) {
+            returning?.let { position ->
+                val header = if (loaded && allowCreate && writable) 1 else 0
+                listState.scrollToItem(position.indexIn(files.files, header), position.offset)
+                returning = null
+            }
+        }
         val browser: @Composable ColumnScope.(Boolean) -> Unit = { split ->
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp),
@@ -417,7 +443,7 @@ private fun ProjectEditor(
                             supporting = if (directory.isEmpty()) file.path.substringBeforeLast('/', "").ifEmpty { null } else null,
                             selected = if (split) opened && path == file.path else null,
                         ) {
-                            if (file.directory) scope.launch { refreshFiles(file.path) }
+                            if (file.directory) scope.launch { refreshFiles(file.path, descend = true) }
                             else if (openArchive != null && file.path.isStudioArchivePreview()) openArchive(file.path)
                             else if (openMedia != null && file.path.isStudioMediaPreview()) openMedia(file.path)
                             else if (!opened || path != file.path) leaving { scope.launch { openFile(file.path) } }

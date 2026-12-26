@@ -29,6 +29,7 @@ internal data class GitCommitFile(
     val untracked: Boolean,
     val unstaged: Boolean,
     val excluded: Boolean,
+    val worktreeUnavailable: String? = null,
 ) {
     val preferred get() = if (staged != null) GitCommitSource.STAGED else GitCommitSource.WORKTREE
 }

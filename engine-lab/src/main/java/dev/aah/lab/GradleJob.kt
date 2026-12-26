@@ -2,6 +2,8 @@ package dev.aah.lab
 
 import android.os.Bundle
 import java.util.UUID
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -10,7 +12,7 @@ internal data class GradleJobRequest(val operation: String, val tasks: List<Stri
         require(tasks.distinct().size == tasks.size && tasks.all(taskPath::matches)) {
             "使用以冒号开头的 Gradle 任务路径"
         }
-        require(testFilter.isEmpty() || testName.matches(testFilter)) { "测试类或方法筛选无效" }
+        require(testFilter.isEmpty() || (testFilter.length <= 255 && testName.matches(testFilter))) { "测试类或方法筛选无效" }
         when (operation) {
             "list" -> require(tasks.isEmpty() && testFilter.isEmpty()) { "列出任务时无需传入任务或测试筛选" }
             "task" -> require(tasks.size in 1..8 && testFilter.isEmpty()) { "请选择 1 至 8 个 Gradle 任务" }
@@ -23,7 +25,7 @@ internal data class GradleJobRequest(val operation: String, val tasks: List<Stri
 
     companion object {
         private val taskPath = Regex("(?::[A-Za-z][A-Za-z0-9_-]{0,63}){1,6}")
-        private val testName = Regex("[A-Za-z0-9_.\u0024*]{1,255}")
+        private val testName = Regex("[\\p{L}\\p{Nl}\\p{Mn}\\p{Mc}\\p{Nd}_.\u0024*]+")
     }
 }
 
@@ -55,6 +57,18 @@ internal class GradleJobStatus(private val result: Bundle) {
     fun asToolResult(id: String) = buildJsonObject {
         put("job_id", id)
         put("state", state)
+        // Older or incomplete worker replies still carry their status; never invent a selection.
+        val selected = result.getStringArrayList("tasks")
+        if (selected != null && selected.size <= 8) {
+            val request = try {
+                GradleJobRequest(operation, selected, testFilter)
+            } catch (_: IllegalArgumentException) { null }
+            if (request != null) {
+                put("operation", request.operation)
+                put("tasks", JsonArray(request.tasks.map(::JsonPrimitive)))
+                if (request.testFilter.isNotEmpty()) put("test_filter", request.testFilter)
+            }
+        }
         put("message", redactTaskText(message).take(1800))
         put("log_size", logSize)
         if (result.containsKey("exitCode")) put("exit_code", result.getInt("exitCode"))

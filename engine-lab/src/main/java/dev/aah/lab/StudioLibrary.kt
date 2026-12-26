@@ -8,6 +8,8 @@ import java.nio.file.StandardCopyOption.*
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.zip.ZipFile
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.*
 
 internal data class StudioVersion(
@@ -28,6 +30,7 @@ internal data class StudioVersion(
     val tests: String,
     val buildFile: String,
     val evidence: Map<String, String> = emptyMap(),
+    val archiveOrder: Long? = null,
 ) {
 
     val size get() = sizes.values.sumOf { it.toLong() }
@@ -50,6 +53,7 @@ internal data class StudioVersion(
         put("change", change)
         put("session", session)
         put("date", date)
+        archiveOrder?.let { put("archiveOrder", it) }
         put("previous", previous)
         put("summary", summary)
         put("files", JsonObject(files.mapValues { JsonPrimitive(it.value) }))
@@ -71,6 +75,7 @@ internal data class StudioVersion(
             change = value.getValue("change").jsonPrimitive.content,
             session = value.getValue("session").jsonPrimitive.content,
             date = value.getValue("date").jsonPrimitive.long,
+            archiveOrder = value["archiveOrder"]?.jsonPrimitive?.long,
             previous = value.getValue("previous").jsonPrimitive.content,
             summary = value.getValue("summary").jsonPrimitive.content,
             files = value.getValue("files").jsonObject.mapValues { it.value.jsonPrimitive.content },
@@ -157,20 +162,49 @@ internal class SourceInput(val text: Map<String, String>, val omitted: List<Stri
     }
 }
 
+/** A partial scan can only drive read-only browsing, never version decisions or writes. */
+internal data class LibraryBrowseResult(val versions: List<StudioVersion>, val unreadable: Int) {
+    val complete get() = unreadable == 0
+}
+
 /** Private version directory is the commit unit. Readers never enumerate staging directories. */
 internal class StudioLibrary(private val root: File) {
+    private val changes = MutableStateFlow(0L)
+    val revision = changes.asStateFlow()
+
+    // All writers take lock. Publish only after the new index/directory becomes visible to list().
+    private fun changed() { changes.value++ }
+
     private fun folder(id: String): File {
         require(UUID.fromString(id).toString() == id)
         return root.resolve(id)
     }
-    fun list(): List<StudioVersion> = synchronized(lock) {
-        if (!root.exists()) return@synchronized emptyList()
-        checkNotNull(root.listFiles()) { "无法读取作品库" }.filter { it.isDirectory && !it.name.startsWith('.') }
-            .map { dir ->
+    fun list(): List<StudioVersion> = scan(allowPartial = false).versions
+    fun browse(): LibraryBrowseResult = scan(allowPartial = true)
+
+    private fun scan(allowPartial: Boolean): LibraryBrowseResult = synchronized(lock) {
+        if (Files.notExists(root.toPath())) return@synchronized LibraryBrowseResult(emptyList(), 0)
+        val dirs = checkNotNull(root.listFiles()) { "无法读取作品库" }
+        var unreadable = 0
+        val versions = dirs.filter { it.isDirectory && !it.name.startsWith('.') }.mapNotNull { dir ->
+            try {
                 val version = StudioVersion.read(Json.parseToJsonElement(dir.resolve("version.json").readText()).jsonObject)
-                check(version.id == dir.name)
+                check(folder(version.id) == dir)
+                check(version.sizes.values.all { (it.toLongOrNull() ?: -1L) >= 0L } &&
+                    version.files.keys.all { "files/$it" in version.sizes }) { "归档大小信息不完整" }
                 version
-            }.sortedByDescending { it.date }
+            } catch (failure: Exception) {
+                // Narrow recovery to reading/decoding this manifest; propagate cancellation
+                // and unexpected failures. Directory enumeration itself is never partial.
+                if (!allowPartial || failure is java.util.concurrent.CancellationException ||
+                    failure is java.io.InterruptedIOException || !(failure is java.io.IOException ||
+                    failure is IllegalArgumentException || failure is IllegalStateException ||
+                    failure is NoSuchElementException || failure is SecurityException)) throw failure
+                unreadable++
+                null
+            }
+        }.sortedWith(compareByDescending<StudioVersion> { it.archiveOrder }.thenByDescending { it.date }.thenBy { it.id })
+        LibraryBrowseResult(versions, unreadable)
     }
 
     fun save(project: String, name: String, record: StudioTaskRecord?, source: SourceInput?,
@@ -212,13 +246,25 @@ internal class StudioLibrary(private val root: File) {
                 require(path.endsWith(".apk") && !expectedApk.isNullOrEmpty() && packageName.isNotBlank())
                 persist("files", path, expectedApk) { out -> file.inputStream().use { it.copyTo(out) } }
             }
-            val previous = list().firstOrNull { it.project == project }
+            val all = list()
+            val projectVersions = all.filter { it.project == project }
+            // Old manifests have no ordinal. An intact chain still proves its head;
+            // several surviving tips (a legacy fork or deletion) do not prove a parent.
+            val previous = projectVersions.firstOrNull { it.archiveOrder != null } ?: run {
+                val parents = projectVersions.mapTo(hashSetOf()) { it.previous }
+                projectVersions.singleOrNull { it.id !in parents }
+            }
+            val order = Math.addExact(all.firstOrNull()?.archiveOrder ?: 0L, 1L)
             val version = StudioVersion(id, project, name, record?.changeId.orEmpty(), record?.sessionId.orEmpty(),
                 System.currentTimeMillis(), previous?.id.orEmpty(), redactTaskText(summary).take(180), hashes, sizes,
                 source?.stamps.orEmpty(), source?.omitted?.joinToString("、")?.take(800) ?: "没有对应的源码快照",
-                packageName, certificate, redactTaskText(tests).take(1600), outputs.values.firstOrNull()?.name.orEmpty())
+                packageName, certificate, redactTaskText(tests).take(1600), outputs.values.firstOrNull()?.name.orEmpty(),
+                archiveOrder = order)
             writeIndex(tmp, version)
-            val makeVisible = { Files.move(tmp.toPath(), folder(id).toPath(), ATOMIC_MOVE); Unit }
+            val makeVisible = {
+                Files.move(tmp.toPath(), folder(id).toPath(), ATOMIC_MOVE)
+                changed()
+            }
             if (publishArchive == null) makeVisible() else publishArchive(version, makeVisible)
             version
         } finally { if (tmp.exists()) tmp.deleteRecursively() }
@@ -236,6 +282,7 @@ internal class StudioLibrary(private val root: File) {
     fun evidence(change: String, file: String, key: String, receipt: String) = synchronized(lock) {
         val version = list().firstOrNull { it.change == change && it.buildFile == file } ?: return@synchronized
         writeIndex(folder(version.id), version.copy(evidence = version.evidence + (key to redactTaskText(receipt).take(6000))))
+        changed()
     }
 
     private fun storedFile(version: StudioVersion, path: String, source: Boolean): File {
@@ -274,6 +321,7 @@ internal class StudioLibrary(private val root: File) {
         check(image.inputStream().studioHash() == hash)
         writeIndex(dir, v.copy(evidence = v.evidence + ("window" to hash),
             sizes = v.sizes + ("window" to bytes.size.toString())))
+        changed()
         v.evidence["window"]?.takeIf { it != hash && it.matches(Regex("[0-9a-f]{64}")) }?.let { dir.resolve("$it.jpg").delete() }
     }
 
@@ -297,9 +345,12 @@ internal class StudioLibrary(private val root: File) {
     }
 
     fun remove(version: StudioVersion) = synchronized(lock) {
+        // The confirmation dialog may outlive the complete listing that opened it.
+        check(list().any { it.id == version.id }) { "所选归档已不存在" }
         val dir = folder(version.id)
         val trash = root.resolve(".deleted-${version.id}")
         Files.move(dir.toPath(), trash.toPath(), ATOMIC_MOVE)
+        changed()
         check(trash.deleteRecursively()) { "部分文件未能回收" }
     }
     private companion object { val lock = Any() }
@@ -317,7 +368,9 @@ internal fun checkSvgDocument(text: String) {
     require(!text.contains("<!DOCTYPE", ignoreCase = true)) { "SVG 不允许外部声明" }
     var root = false
     val parser = javax.xml.parsers.SAXParserFactory.newInstance().apply { isNamespaceAware = true }.newSAXParser()
-    parser.parse(org.xml.sax.InputSource(text.reader()), object : org.xml.sax.helpers.DefaultHandler() {
+    // SAX receives decoded characters, not a byte stream: consume only an initial UTF-8
+    // signature for validation. Keep the original document unchanged for display and export.
+    parser.parse(org.xml.sax.InputSource(text.removePrefix("\uFEFF").reader()), object : org.xml.sax.helpers.DefaultHandler() {
         override fun startElement(uri: String, localName: String, qName: String, attributes: org.xml.sax.Attributes) {
             if (!root) {
                 require(localName == "svg" && uri == "http://www.w3.org/2000/svg") { "缺少有效 SVG 根元素或命名空间" }

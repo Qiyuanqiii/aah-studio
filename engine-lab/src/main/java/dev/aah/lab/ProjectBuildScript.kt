@@ -5,10 +5,32 @@ import java.io.File
 
 internal class BuildTokens(script: String, private val path: String) {
     companion object {
-        private val pattern = Regex("""//[^\n]*|/\*[\s\S]*?\*/|"(?:[^"\\]|\\.)*"|[\w]+|[^\s]""")
-        private fun tokenize(script: String) = pattern.findAll(script)
-            .filterNot { it.value.startsWith("//") || it.value.startsWith("/*") || it.value == ";" }
-            .toList()
+        private val pattern = Regex("""//[^\n]*|/\*|"(?:[^"\\]|\\.)*"|[\w]+|[^\s]""")
+    }
+    private fun tokenize(script: String): List<MatchResult> = buildList {
+        // Ignore a single initial UTF-8 BOM without shifting diagnostics or changing literal contents.
+        var cursor = if (script.startsWith('\uFEFF')) 1 else 0
+        while (cursor < script.length) {
+            val token = pattern.find(script, cursor) ?: break
+            cursor = token.range.last + 1
+            when {
+                token.value == "/*" -> {
+                    var depth = 1
+                    while (cursor < script.length && depth > 0) {
+                        when {
+                            script.startsWith("/*", cursor) -> { depth++; cursor += 2 }
+                            script.startsWith("*/", cursor) -> { depth--; cursor += 2 }
+                            else -> cursor++
+                        }
+                    }
+                    if (depth != 0) {
+                        val line = 1 + script.take(token.range.first).count { it == '\n' }
+                        throw IllegalArgumentException("$path:$line · 块注释未闭合")
+                    }
+                }
+                !token.value.startsWith("//") && token.value != ";" -> add(token)
+            }
+        }
     }
     private val tokens = tokenize(script)
     private val source = script
@@ -69,8 +91,9 @@ internal fun readGradleSettings(script: String): GradleSettings {
             require(name.matches(Regex("[A-Za-z][A-Za-z0-9_-]{0,63}")) && name !in setOf("gradle","build","buildSrc") && names.add(name)) {
                 "需要唯一的顶层模块名，读到 $name"
             }
-        } while (input.take(","))
-        input.expect(")")
+            if (input.take(")")) break
+            input.expect(",")
+        } while (!input.take(")"))
     }
     require("app" in names && names.size <= 32) { "工程应包含 :app，最多支持 32 个模块" }
     return GradleSettings(names, mirror)

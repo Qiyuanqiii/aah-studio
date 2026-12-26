@@ -215,12 +215,7 @@ internal class GuiVerifier(
             val frame = observed ?: error("未取得目标窗口，无法核验文字变化")
             throw ProjectUiAssertionFailed("等待超时，预期「$exactText」，实测 $frame")
         }
-        buildJsonObject {
-            put("status", "VERIFIED")
-            put("action", step.action.wire)
-            if (step.tap.isNotEmpty()) put("clicked", step.tap)
-            put("observed", exactText)
-        }.toString()
+        step.verifiedReceipt(exactText).toString()
     }
 
     suspend fun verifyFinalText(expected: String) = withContext(Dispatchers.Main.immediate) {
