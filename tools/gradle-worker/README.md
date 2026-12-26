@@ -25,6 +25,8 @@ adb -s <serial> push <dependencies.zip> /sdcard/Download/aah-gradle-dependencies
 
 在可信主机上设置 `ANDROID_HOME`，使用**目标工程自身**的 Gradle 8.11.1 Wrapper 和空的专用 Gradle 用户目录，运行实际需要的任务。下例适用于固定的 `architecture-samples` 示例；替换工程时也应替换任务与测试筛选器。第一次解析依赖需要可用的仓库。不要导出个人或混用工程的缓存。
 
+对于 `:module:test` 这类聚合任务，构建器仅汇总本次实际执行、位于所选模块的标准 JUnit XML。Android 的 flavor / build type 会分别统计；同时选择聚合及其变种不重复计数。未执行的变种、另一模块的旧报告和仅列出任务都不是通过测试的证据。报告位置自定义或与实际运行计数不一致时不提供通过回执。
+
 ```powershell
 # 目标工程目录下
 .\gradlew.bat -g <dedicated-home> --no-daemon --no-configuration-cache :app:testDebugUnitTest --tests com.example.android.architecture.blueprints.todoapp.statistics.StatisticsUtilsTest :app:assembleDebug
