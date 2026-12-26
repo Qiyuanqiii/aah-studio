@@ -720,9 +720,9 @@ open class CodingActivity : ComponentActivity() {
                 var findRequest by remember(modeScope) { mutableStateOf<StudioFindRequest?>(null) }
                 fun findIn(record: StudioTaskRecord, query: String) {
                     hideKeyboard()
-                    val liveText = queue.liveProgress.value?.takeIf {
+                    val liveText = if (record.status == StudioTaskStatus.RUNNING) queue.liveProgress.value?.takeIf {
                         it.changeId == record.changeId && it.attempt == record.run?.attempt
-                    }?.snapshot?.text
+                    }?.snapshot?.text.orEmpty() else null
                     findRequest = StudioFindRequest(record.sessionId, query, record.changeId, record.task, liveText)
                 }
                 val find: (() -> Unit)? = displayedRecord?.takeIf {
@@ -947,7 +947,9 @@ open class CodingActivity : ComponentActivity() {
                     }
                 }
                 if (modeScope != null) findRequest?.let { request ->
-                    StudioFindDialog(modeScope, taskStore, request) { findRequest = null }
+                    if (request.matches(displayedRecord)) {
+                        StudioFindDialog(modeScope, taskStore, request) { findRequest = null }
+                    } else SideEffect { findRequest = null }
                 }
                 if (showConversationHistory && modeScope != null) {
                     StudioProjectHistoryDialog(modeScope, taskStore, savedTask?.sessionId,

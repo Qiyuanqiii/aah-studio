@@ -1,5 +1,7 @@
 package dev.aah.lab
 
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
@@ -46,13 +48,94 @@ class StudioConversationFindTest {
         val index = db.findInConversation(scope, request, "signal")
         assertEquals(1, index.total)
         assertEquals(current.changeId, index.groups.single().changeId)
+        val beforeFirstToken = current.request("")
+        db.save(current.complete("later answer", scope))
+        assertEquals(0, db.findInConversation(scope, beforeFirstToken, "later answer").total)
+        assertEquals(1, db.findInConversation(scope, current.request(), "later answer").total)
     }
 
-    @Test fun matchingIsLiteralAndDoesNotOverlap() {
-        assertEquals(listOf(0, 3), studioFindOffsets("a.bA.B", "a.b").toList())
-        assertEquals(listOf(0, 2), studioFindOffsets("aaaaa", "aa").toList())
-        assertEquals(emptyList<Int>(), studioFindOffsets("abc", "").toList())
-        assertEquals(listOf(2, 6), studioFindOffsets("🧪测试🧪测试", "测试").toList())
+    @Test fun matchingIsLiteralAndDoesNotOverlap() = runBlocking {
+        suspend fun offsets(text: String, term: String) = buildList {
+            StudioFindPattern(term).scan(text) { add(it) }
+        }
+        assertEquals(listOf(0, 3), offsets("a.bA.B", "a.b"))
+        assertEquals(listOf(0, 2), offsets("aaaaa", "aa"))
+        assertEquals(emptyList<Int>(), offsets("abc", ""))
+        assertEquals(listOf(2, 6), offsets("🧪测试🧪测试", "测试"))
+        assertEquals(listOf(2), offsets("AAaaAb", "aaab"))
+    }
+
+    @Test fun denseArchiveSupportsFirstAndRepeatedLateJumpsWithBoundedHighlights() = runBlocking {
+        val db = store()
+        val body = "a".repeat(220_000)
+        val record = db.saveDisplayedCompletion(StudioTaskRecord(scope, "query").complete(body, scope), body)
+        assertNull(record.reply())
+        val request = record.request()
+        val index = db.findInConversation(scope, request, "A")
+        assertEquals(body.length, index.total)
+        val group = index.groups.single()
+        val message = checkNotNull(db.readFindMessage(scope, request, group, "A"))
+        for (i in listOf(0, 1, 219_999, 219_998, 219_997, 110_000, 0)) {
+            val (current, occurrence) = index.position(i)
+            assertEquals(group, current)
+            assertEquals(i, message.offsets[occurrence])
+            val window = message.window(occurrence, 1)
+            var spans = 0
+            var covered = 0
+            var selected = 0
+            window.forEachHighlight(message.offsets, 1) { from, end, active ->
+                assertEquals(covered, from)
+                covered = end
+                spans++
+                if (active) {
+                    assertEquals(i, from + window.start)
+                    assertEquals(1, end - from)
+                    selected++
+                }
+            }
+            assertEquals(window.text.length, covered)
+            assertEquals(1, selected)
+            assertTrue(spans <= 3)
+        }
+        assertNull(db.readFindMessage(scope, request, group.copy(count = group.count - 1), "A"))
+        assertNull(db.readFindMessage(scope, request.copy(session = "other"), group, "A"))
+        assertTrue(request.matches(record))
+        assertFalse(request.matches(record.copy(sessionId = "other")))
+        assertFalse(request.matches(record.forNext("next", scope, false)))
+        assertFalse(request.matches(null))
+    }
+
+    @Test fun alternatingMatchesBoundTheNumberOfSeparateLayoutSpans() {
+        val message = StudioFindMessage("", "a ".repeat(110_000), IntArray(110_000) { it * 2 })
+        val window = message.window(100_000, 1)
+        var spans = 0
+        window.forEachHighlight(message.offsets, 1) { from, end, selected ->
+            assertEquals(1, end - from)
+            assertEquals(window.start + from == 200_000, selected)
+            spans++
+        }
+        assertEquals(193, spans)
+    }
+
+    @Test fun cancellationStopsWithinASingleDenseMessage() = runBlocking {
+        var matches = 0
+        val search = launch {
+            StudioFindPattern("a").scan("a".repeat(220_000)) {
+                if (++matches == 1) cancel()
+            }
+        }
+        search.join()
+        assertTrue(search.isCancelled)
+        assertTrue(matches in 1..1024)
+    }
+
+    @Test fun highlightsSkipPartialMatchesAtWindowEdgesAndKeepGaps() {
+        val window = StudioFindWindow("0123456789", start = 1, selected = 6)
+        val spans = mutableListOf<Triple<Int, Int, Boolean>>()
+        window.forEachHighlight(intArrayOf(0, 3, 7, 10), 2) { start, end, active ->
+            spans += Triple(start, end, active)
+        }
+        assertEquals(listOf(Triple(2, 4, false), Triple(6, 8, true)), spans)
     }
 
     @Test fun windowsKeepTheWholeMatchAndDoNotCutEmoji() {

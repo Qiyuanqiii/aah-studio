@@ -30,11 +30,11 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun StudioFindDialog(
     scope: StudioTaskScope, store: StudioTaskStore, request: StudioFindRequest, close: () -> Unit,
-) = key(request) {
+) = key(scope, request) {
     var query by rememberSaveable { mutableStateOf(request.initialTerm) }
     var retry by remember { mutableIntStateOf(0) }
     val term = query.trim()
-    var failure by remember(term, retry) { mutableStateOf(false) }
+    var failure by remember(term, retry) { mutableStateOf<String?>(null) }
     val index by key(term, retry) {
         produceState<StudioFindIndex?>(null) {
             if (term.isEmpty()) return@produceState
@@ -42,13 +42,13 @@ internal fun StudioFindDialog(
             try {
                 value = withContext(Dispatchers.IO) { store.findInConversation(scope, request, term) }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { failure = true }
+            catch (_: Exception) { failure = "读取失败，点此重试" }
         }
     }
     var current by rememberSaveable(term, retry) { mutableIntStateOf(0) }
     val total = index?.total ?: 0
     val position = current.coerceIn(0, (total - 1).coerceAtLeast(0))
-    val busy = term.isNotEmpty() && index == null && !failure
+    val busy = term.isNotEmpty() && index == null && failure == null
     ToolDialogFrame("搜索当前对话", StudioSymbol.Search, close, busy = busy) {
         val focus = LocalFocusManager.current
         val field = remember { FocusRequester() }
@@ -56,7 +56,7 @@ internal fun StudioFindDialog(
         LaunchedEffect(Unit) { if (query.isBlank()) field.requestFocus() }
         fun step(delta: Int) {
             focus.clearFocus()
-            if (total > 0) current = (position + delta + total) % total
+            if (total > 0) current = Math.floorMod(position + delta, total)
         }
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(query, { query = it }, Modifier.weight(1f).focusRequester(field),
@@ -78,11 +78,11 @@ internal fun StudioFindDialog(
             }
         }
         when {
-            failure -> TextButton(onClick = { retry++ }) { Text("读取失败，点此重试") }
+            failure != null -> TextButton(onClick = { retry++ }) { Text(failure.orEmpty()) }
             term.isEmpty() -> {
                 Text("搜索这段对话中的提问和 AAH 回复", color = colors.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium)
-                Text(redactTaskText(request.question).take(160), Modifier.padding(top = 12.dp),
+                Text(redactTaskText(request.question.take(160)), Modifier.padding(top = 12.dp),
                     maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
             }
             busy -> Unit
@@ -90,22 +90,14 @@ internal fun StudioFindDialog(
             else -> {
                 val (group, occurrence) = checkNotNull(index).position(position)
                 key(term, retry, group) {
-                    val match by produceState<StudioConversationTurn?>(null) {
+                    val match by produceState<StudioFindMessage?>(null) {
                         try {
-                            value = withContext(Dispatchers.IO) { store.readFindTurn(scope, request, group) }
-                            if (value == null) failure = true
+                            value = withContext(Dispatchers.IO) { store.readFindMessage(scope, request, group, term) }
+                            if (value == null) failure = "消息已更新，重新搜索"
                         } catch (cancelled: CancellationException) { throw cancelled }
-                        catch (_: Exception) { failure = true }
+                        catch (_: Exception) { failure = "读取失败，点此重试" }
                     }
-                    match?.let { turn ->
-                        val text = if (group.fromUser) turn.task else turn.reply.orEmpty()
-                        val offsets = remember(text, term) { studioFindOffsets(text, term).toList() }
-                        if (offsets.size != group.count) {
-                            TextButton(onClick = { retry++ }) { Text("消息已更新，重新搜索") }
-                        } else {
-                            FindMessage(turn, group.fromUser, text, term, offsets, occurrence)
-                        }
-                    }
+                    match?.let { FindMessage(it, group.fromUser, term.length, occurrence) }
                 }
             }
         }
@@ -113,31 +105,26 @@ internal fun StudioFindDialog(
 }
 
 @Composable
-private fun FindMessage(
-    turn: StudioConversationTurn, user: Boolean, text: String, term: String, offsets: List<Int>, occurrence: Int,
-) {
+private fun FindMessage(message: StudioFindMessage, user: Boolean, termLength: Int, occurrence: Int) {
     val colors = MaterialTheme.colorScheme
-    val window = remember(text, occurrence) { studioFindWindow(text, offsets[occurrence], term.length) }
+    val window = remember(message, occurrence) { message.window(occurrence, termLength) }
     val highlight = colors.primary.copy(alpha = .22f)
     val body = remember(window, highlight) {
         buildAnnotatedString {
             append(window.text)
             val normal = SpanStyle(background = highlight, fontWeight = FontWeight.Bold)
             val selected = SpanStyle(background = Color(0xFFFFD477), color = Color(0xFF271C05), fontWeight = FontWeight.Bold)
-            for (offset in offsets) {
-                val start = offset - window.start
-                if (start < 0) continue
-                if (start + term.length > length) break
-                addStyle(if (start == window.selected) selected else normal, start, start + term.length)
+            window.forEachHighlight(message.offsets, termLength) { start, end, active ->
+                addStyle(if (active) selected else normal, start, end)
             }
         }
     }
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(if (user) "我的提问" else "AAH 回复", color = colors.primary, style = MaterialTheme.typography.titleSmall)
-        if (!user) Text(turn.task, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+        if (!user) Text(message.question, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
             color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        if (window.text.length < text.length) Text("节选", color = colors.onSurfaceVariant,
+        if (window.text.length < message.text.length) Text("节选", color = colors.onSurfaceVariant,
             style = MaterialTheme.typography.labelMedium)
     }
     Surface(Modifier.fillMaxWidth().padding(bottom = 16.dp), shape = MaterialTheme.shapes.large,
