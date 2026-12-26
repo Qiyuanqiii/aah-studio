@@ -123,9 +123,16 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
         assertFalse(current().any { it.matches("构建 APK") || it.matches("无障碍设置") })
         back()
         find(draft)
-        click("新对话")
-        click("恢复草稿")
+        if (firstUse) {
+            // The empty workspace is already composing in the new-conversation slot.
+            click("新对话")
+            find(draft)
+        }
+        clearComposerDraft()
+        assertFalse(current().any { it.matches(draft) })
+        click("撤销")
         find(draft)
+        clearComposerDraft()
     }
 
     private fun selectSettingsPage(title: Int) {
