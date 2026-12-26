@@ -211,6 +211,12 @@ internal fun indentCode(
             }
             copied = line + skip
             if (line == first) firstDelta = delta
+            if (skip > 0 && text.getOrNull(line - 1) == '\r' && text.getOrNull(copied) == '\n') {
+                // Keep the previous CR separate by giving this empty line a CRLF of its own.
+                // A caret in the removed indent stays before the new CR, never inside CRLF.
+                append('\r')
+                if (value.selection.max > copied) delta++
+            }
             if (line >= last) break
             val nextBreak = layoutText.indexOf('\n', line)
             if (nextBreak < 0 || nextBreak >= last) break
