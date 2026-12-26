@@ -160,7 +160,7 @@ private fun offlineHtmlHead(source: String, origin: OfflinePreviewOrigin?): Stri
             if (attrs != null) {
                 if (tag.groupValues[1].equals("link", ignoreCase = true)) {
                     val style = if (attrs["rel"]?.equals("stylesheet", ignoreCase = true) == true &&
-                        "disabled" !in attrs) origin?.approvedStylesheet(attrs["href"]) else null
+                        "disabled" !in attrs) origin?.approvedStylesheet(attrs["href"]?.let(::decodePreviewAttributeAmpersands)) else null
                     if (style != null) {
                         append("""<link rel="stylesheet" href="${escapePreviewAttribute(style)}"""")
                         attrs["media"]?.takeIf { it.length <= 256 }?.let {

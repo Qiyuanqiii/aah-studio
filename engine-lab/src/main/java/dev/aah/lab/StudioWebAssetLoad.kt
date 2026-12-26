@@ -21,6 +21,15 @@ private val cssResource = Regex(
 )
 private val htmlAttributes = Regex("""([^\s/"'<>\x60=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+)))?""")
 
+// HTML attributes have already consumed these references when the browser resolves the URL.
+// Match only references to U+0026 and only once; CSS files and <style> raw text use literal '&'.
+// Without a semicolon, named references cannot precede an ASCII alphanumeric or '=' in an
+// attribute; numeric references consume all consecutive digits in their respective base.
+private val htmlAmpersand = Regex("""&(?:amp|AMP)(?:;|(?![A-Za-z0-9=]))|&#(?:0*38(?![0-9])|[xX]0*26(?![0-9A-Fa-f]));?""")
+
+internal fun decodePreviewAttributeAmpersands(value: String): String =
+    if ('&' in value) htmlAmpersand.replace(value, "&") else value
+
 /** Collect only references actually present in supported HTML/CSS syntax. No directory scan. */
 internal fun loadStudioWebAssets(
     path: String,
@@ -103,6 +112,9 @@ private fun localPreviewReference(raw: String, owner: String): String? {
 }
 
 private fun htmlResources(html: String, consume: (String) -> Unit) {
+    fun assetAttribute(raw: String?) {
+        if (raw != null) consume(decodePreviewAttributeAmpersands(raw))
+    }
     var cursor = 0
     while (cursor < html.length) {
         checkAssetInterrupt()
@@ -133,12 +145,12 @@ private fun htmlResources(html: String, consume: (String) -> Unit) {
             } else emptyMap()
             when (tag) {
                 "link" -> if (attrs["rel"]?.equals("stylesheet", ignoreCase = true) == true && "disabled" !in attrs) {
-                    attrs["href"]?.let(consume)
+                    assetAttribute(attrs["href"])
                 }
-                "img" -> attrs["src"]?.let(consume)
-                "image" -> (attrs["href"] ?: attrs["xlink:href"])?.let(consume)
+                "img" -> assetAttribute(attrs["src"])
+                "image" -> assetAttribute(attrs["href"] ?: attrs["xlink:href"])
             }
-            attrs["style"]?.let { cssResources(it, consume) }
+            attrs["style"]?.let { cssResources(decodeStyleAttribute(it), consume) }
             if (tag in setOf("style", "script", "template", "textarea", "xmp", "title")) {
                 val stop = html.indexOf("</$tag", end + 1, ignoreCase = true)
                 if (stop == -1) return
@@ -150,6 +162,22 @@ private fun htmlResources(html: String, consume: (String) -> Unit) {
         cursor = end + 1
     }
 }
+
+// In a style attribute HTML resolves references before CSS tokenization. Match supported
+// ampersands and CSS string delimiters together: "&amp;quot;" must remain literal "&quot;".
+private val inlineStyleReferences = Regex(
+    """(&(?:quot|QUOT)(?:;|(?![A-Za-z0-9=]))|&#(?:0*34(?![0-9])|[xX]0*22(?![0-9A-Fa-f]));?)""" +
+        """|(&apos;|&#(?:0*39(?![0-9])|[xX]0*27(?![0-9A-Fa-f]));?)|""" + htmlAmpersand.pattern,
+)
+
+private fun decodeStyleAttribute(value: String): String = if ('&' !in value) value else
+    inlineStyleReferences.replace(value) { match ->
+        when {
+            match.groups[1] != null -> "\""
+            match.groups[2] != null -> "'"
+            else -> "&"
+        }
+    }
 
 private fun htmlTagEnd(text: String, start: Int): Int {
     var quote = '\u0000'
