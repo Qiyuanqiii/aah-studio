@@ -696,8 +696,9 @@ open class CodingActivity : ComponentActivity() {
                         add(StudioProjectAction(StudioSymbol.Terminal, "运行工程脚本", !reserved) { editScript = true })
                     }
                 }
+                var historyRevision by remember { mutableIntStateOf(0) }
                 val recent = key(modeScope) {
-                    produceState(emptyList<StudioTaskSummary>(), wide, modeScope, savedTask?.changeId, running) {
+                    produceState(emptyList<StudioTaskSummary>(), wide, modeScope, savedTask?.changeId, running, historyRevision) {
                         if (wide && modeScope != null && !running) {
                             try {
                                 value = withContext(Dispatchers.IO) { taskStore.recent(modeScope) }
@@ -840,11 +841,14 @@ open class CodingActivity : ComponentActivity() {
                     showTestsOnly || showArtifactActions || showShizukuFiles || showGradleJobs || showDelivery
                 val visual = LocalStudioVisuals.current
                 val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+                val systemWallpaper = LocalStudioSystemWallpaper.current
                 val workspacePhoto = photo.frame(landscape).takeIf {
-                    studioPhotoVisible(wide, deskTab, panel != null, privateSurface, visual.highContrast)
+                    !systemWallpaper.selected(Build.VERSION.SDK_INT) &&
+                        studioPhotoVisible(wide, deskTab, panel != null, privateSurface, visual.highContrast)
                 }
-                val wallpaperTint = if (workspacePhoto != null) null else studioWallpaperTint(
-                    Build.VERSION.SDK_INT, visual.mode, visual.highContrast, privateSurface, LocalStudioMistAppearance.current,
+                val wallpaperTint = studioWallpaperTint(
+                    Build.VERSION.SDK_INT, visual.mode, visual.highContrast, privateSurface,
+                    systemWallpaper, LocalStudioMistAppearance.current,
                 )
                 SideEffect { wallpaperWindow.offer(wallpaperTint) }
                 StudioDestinations(
@@ -936,7 +940,7 @@ open class CodingActivity : ComponentActivity() {
                         onSelect = ::restoreSession, onNew = {
                             showConversationHistory = false
                             newConversation(mode)
-                        }, onClose = { showConversationHistory = false })
+                        }, onClose = { showConversationHistory = false }, onChanged = { historyRevision++ })
                 }
                 if (showGradleJobs && projectScope != null) {
                     val refs = displayedRecord?.takeIf { it.scope == projectScope }
