@@ -37,8 +37,9 @@ class StudioReplyCodeDeviceTest : StudioUiFixture() {
             find("退出全屏")
             assertFalse(current().any { it.matches("上一段代码") })
             click("退出全屏")
-            scrollTo(ISOLATED)
-            val prompt = find(ISOLATED) { it.isLongClickable }
+            // Compose exposes the text separately from the bubble that owns the action.
+            val prompt = generateSequence(scrollTo(ISOLATED)) { it.parent }
+                .first { it.isLongClickable && it.isEnabled && !it.isEditable }
             assertTrue(prompt.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
             find("复制全文")
             click("引用回复")
