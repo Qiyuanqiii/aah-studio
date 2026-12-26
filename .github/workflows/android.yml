@@ -69,13 +69,9 @@ jobs:
           apk=app/build/outputs/apk/debug/app-debug.apk
           tests=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
           aapt dump badging "$apk" | grep -Fx "native-code: 'arm64-v8a'"
-          for file in "$apk" "$tests"; do
-            apksigner verify --verbose --print-certs "$file" | tee "$file.signers"
-            zipalign -c -P 16 4 "$file"
-          done
-          grep -E '^Signer #1 certificate SHA-256 digest: [0-9a-f]{64}$' "$apk.signers" > app.cert
-          grep -E '^Signer #1 certificate SHA-256 digest: [0-9a-f]{64}$' "$tests.signers" > test.cert
-          cmp app.cert test.cert
+          python tools/verify_ci_results.py --apks "$apk" "$tests"
+          zipalign -c -P 16 4 "$apk"
+          zipalign -c -P 16 4 "$tests"
           python tools/verify_android_elf.py "$apk"
           mkdir -p output/apk
           cp "$apk" output/apk/AAH-Studio-arm64-v8a-debug.apk
@@ -99,7 +95,7 @@ jobs:
           category: /language:java-kotlin
 
   emulator:
-    name: Android 15 · AAH and Codex offline regressions
+    name: Android 15 · Phone, tablet and dual-engine regressions
     if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -116,7 +112,7 @@ jobs:
         run: |
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
-      - name: Exercise both engines with local protocol fixtures
+      - name: Test the phone and tablet UI and both offline engines
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
@@ -126,13 +122,13 @@ jobs:
           disk-size: 4096M
           disable-animations: true
           script: bash tools/ci_emulator.sh
-      - name: Save raw instrumentation output
+      - name: Save interaction screenshots and instrumentation logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: offline-device-results
-          path: output/device/*.log
-          if-no-files-found: warn
+          path: output/device/
+          if-no-files-found: error
           retention-days: 7
 
   static:
@@ -193,7 +189,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      # This job receives a report only. Do not check out or execute PR code with a write token.
+      # Reviewdog resolves paths from a Git root and fetches the diff via the GitHub API.
+      # Never check out or execute PR code in this job.
+      - name: Initialize empty Git root for report paths
+        run: git init --quiet
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: detekt-report

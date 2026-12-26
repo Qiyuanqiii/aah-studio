@@ -76,6 +76,7 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
             }
         }
         var before = sample(tabs.first())
+        capture("conversation")
         for (tab in tabs.drop(1) + tabs.first()) {
             tap(tab)
             val after = sample(tab)

@@ -146,9 +146,12 @@ DeepSeek 官方端点默认使用「高」思考强度和 256,000 个单次输�
 
 - 每次推送执行工作流检查、带 SDK 的 Python 测试、JVM 回归，构建 ARM64 主包和仪器包，核对签名、16 KiB ZIP 和 ELF 对齐。
 - PR、合并队列、主分支和手动运行还会在 Android 15 x86_64 模拟器上验证双引擎权限边界、读文件、Java 和 Kotlin 编译测试。模型响应使用本地协议夹具，不需要密钥。ARM64 实机和云端模型另行验收。
+- 同一模拟器分别以手机竖屏、平板横屏运行界面测试，检查底栏选中效果、输入与菜单、任务切换、设置与审批、主题持久化。每个布局都要跑完指定用例，跳过或缺少截图会阻止合并。在 `offline-device-results` 下载截图和日志。
 - CodeQL 分析 Kotlin、Java、Python 和 Actions。Reviewdog 在 PR 新增行反馈 detekt 发现的问题，外部 Fork 使用检查注释。分析任务执行失败会阻止合并，审查建议不要求另一个账号批准。
 
 本地复现时把 JDK 和 SDK Build Tools 36.0.0 放入 PATH，设置 `ANDROID_HOME`，执行 `python tools/verify_ci_results.py --python`。完成下方准备步骤后运行 `./gradlew -PlabAbi=arm64-v8a testDebugUnitTest` 和 `python tools/verify_ci_results.py`。
+
+界面回归需要一台单独启动的空白 Android 15 x86_64 模拟器，关闭系统动画并安装同一构建的 x86_64 主包与仪器包。运行 `python tools/ci_ui.py` 会改变该模拟器的显示尺寸、密度、方向和键盘设置。请使用一次性模拟器，勿保存真实密钥。
 
 ### 在电脑上构建编程助手
 

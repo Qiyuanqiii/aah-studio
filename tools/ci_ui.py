@@ -1,0 +1,108 @@
+"""Run the opted-in Studio UI tests on one disposable, model-free Android 15 emulator."""
+from pathlib import Path
+import re
+import secrets
+import struct
+import subprocess
+import time
+
+from verify_ci_results import check_instrumentation
+
+
+SHARED = [
+    "StudioInteractionPolishDeviceTest#longDraftSurvivesBothMenusAndTheSendActionFollowsInput",
+    "StudioSelectorsDeviceTest#modelChoicesAreExclusiveAndCancellingApprovalRestoresTheSavedMode",
+    "StudioTaskListDeviceTest#completedTasksKeepTheirSelectionAndPosition",
+    "StudioThemeDeviceTest#settingsNavigationShowsCurrentThemeAndDescription",
+]
+PHONE = [
+    "StudioNavigationDeviceTest#phoneTabHighlightMovesWithBothIconAndLabel",
+    "StudioNavigationDeviceTest#singleComposerKeepsDraftAcrossDestinations",
+    "StudioNavigationDeviceTest#settingsSubpagesReturnToTheSameIndex",
+    "StudioInteractionPolishDeviceTest#taskGroupsExposeOnlyTheActiveTabAndKeepItAfterCancellingBudget",
+    "StudioInteractionPolishDeviceTest#firstSendOpensModelDirectlyAndInvalidSettingsKeepTheDraft",
+    "StudioThemeDeviceTest#switchingThemesIsImmediateExclusiveAndSurvivesRelaunch",
+] + SHARED
+TABLET = [
+    "StudioNavigationDeviceTest#wideSettingsKeepTheSelectedSectionInTheRail",
+] + SHARED
+OUTPUT = Path("output/device")
+RUNNER = "dev.aah.test/androidx.test.runner.AndroidJUnitRunner"
+
+
+def adb(*args):
+    return subprocess.run(["adb", "-e", *args], stdout=subprocess.PIPE, timeout=30, check=True).stdout
+
+
+def shell(*args):
+    return adb("shell", *args).decode("utf-8").strip()
+
+
+def configure(size, density, width):
+    shell("wm", "user-rotation", "lock", "0")
+    shell("wm", "size", size)
+    shell("wm", "density", density)
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        config = shell("am", "get-config").splitlines()[0]
+        orientation = "port" if width < 600 else "land"
+        if f"-w{width}dp-" in config and f"-{orientation}-" in config:
+            return config
+        time.sleep(0.25)
+    raise RuntimeError(f"Display did not switch to {size} at {density} dpi: {config}")
+
+
+def screenshots(token, profile, size):
+    # Only read files from this invocation. Never upload the app's entire cache.
+    names = set()
+    for file in shell("run-as", "dev.aah", "ls", "cache").splitlines():
+        if match := re.fullmatch(rf"studio-ui-{token}-([a-z0-9-]+)\.png", file):
+            name = match[1]
+            data = adb("exec-out", "run-as", "dev.aah", "cat", f"cache/{file}")
+            if (not data.startswith(b"\x89PNG\r\n\x1a\n") or
+                    struct.unpack(">II", data[16:24]) != tuple(map(int, size.split("x")))):
+                raise ValueError(f"Invalid screenshot or unexpected display size: {name}")
+            (OUTPUT / f"{profile}-{name}.png").write_bytes(data)
+            names.add(name)
+    return names
+
+
+def exercise(profile, cases, size, density, width, extra_shots):
+    config = configure(size, density, width)
+    token = f"{profile}-{secrets.token_hex(4)}"
+    log = OUTPUT / f"{profile}.log"
+    selection = ",".join("dev.aah." + case for case in cases)
+    with log.open("wb") as out:
+        out.write((config + "\n").encode())
+        out.flush()
+        result = subprocess.run([
+            "adb", "-e", "shell", "am", "instrument", "-w", "-r", "-e", "class", selection,
+            "-e", "studioUi", "true", "-e", "studioUiEmpty", "true", "-e", "studioUiShots", "true",
+            "-e", "studioCiProfile", token, RUNNER,
+        ], stdout=out, stderr=subprocess.STDOUT, timeout=480)
+    seen = screenshots(token, profile, size)
+    result.check_returncode()
+    check_instrumentation(log.read_text(encoding="utf-8"), len(cases), cases)
+    required = {"draft", "tools", "approval-draft", "reasoning", "task-list", "settings-current-theme"}
+    if missing := (required | extra_shots) - seen:
+        raise ValueError(f"Missing {profile} screenshots: {sorted(missing)}")
+    print(f"- {profile} · {size} · {len(cases)} interaction tests passed · {len(seen)} screenshots")
+
+
+if __name__ == "__main__":
+    if shell("getprop", "ro.kernel.qemu") != "1" or shell("getprop", "ro.product.cpu.abi") != "x86_64":
+        raise SystemExit("A disposable x86_64 emulator is required")
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
+    failures = []
+    for args in [
+        ("phone", PHONE, "1080x2340", "440", 393,
+         {"conversation", "settings-compact-model", "task-pending", "invalid-endpoint"}),
+        ("tablet", TABLET, "1920x1200", "240", 1280, {"settings-wide-appearance"}),
+    ]:
+        try:
+            exercise(*args)
+        except (RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            failures.append(f"{args[0]}: {error}")
+    if failures:
+        raise SystemExit("\n".join(failures))

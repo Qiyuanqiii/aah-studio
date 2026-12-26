@@ -96,11 +96,15 @@ class StudioInteractionPolishDeviceTest : StudioUiFixture() {
         click("连接模型后发送")
         find(app.getString(R.string.studio_settings_model))
         edit("Base URL", "not-an-https-endpoint")
+        // Changing the destination intentionally replaces the key state. Wait for the new form.
+        find("Base URL") { it.control()?.text?.toString() == "not-an-https-endpoint" }
         edit("API Key", "test-only-key")
+        ui.waitForIdle(180, 5000)
         val saveAndSend = app.getString(R.string.studio_settings_save_send)
         scrollTo(saveAndSend)
         click(saveAndSend)
         find(app.getString(R.string.studio_settings_invalid_endpoint))
+        capture("invalid-endpoint")
         assertTrue(vault.load() == null)
         click(app.getString(R.string.studio_settings_close))
         find(draft)

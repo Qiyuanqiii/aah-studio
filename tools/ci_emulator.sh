@@ -8,6 +8,7 @@ adb -e install -r app/build/outputs/apk/debug/app-debug.apk
 adb -e install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 
 mkdir -p output/device
+python tools/ci_ui.py | tee -a "$GITHUB_STEP_SUMMARY"
 runner=dev.aah.test/androidx.test.runner.AndroidJUnitRunner
 adb -e shell am instrument -w -r -e class dev.aah.DualEngineBoundaryDeviceTest \
     -e aahDual true "$runner" | tee output/device/boundaries.log

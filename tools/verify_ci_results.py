@@ -1,7 +1,9 @@
 """Fail closed when Gradle or Android instrumentation reports incomplete coverage."""
 import argparse
+from collections import Counter
 from pathlib import Path
 import re
+import sys
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -40,21 +42,44 @@ def check_jvm(root):
         print(f"- {module} · {count} JVM tests passed")
 
 
-def check_device(directory):
+def check_instrumentation(log, minimum, expected=()):
     # adb shell can exit with 0 even when the runner failed or an assumption skipped a test.
-    log = (directory / "boundaries.log").read_text(encoding="utf-8")
     codes = re.findall(r"^INSTRUMENTATION_STATUS_CODE: (-?\d+)\s*$", log, re.M)
     final = re.findall(r"^INSTRUMENTATION_CODE: (-?\d+)\s*$", log, re.M)
     count = codes.count("0")
-    if (count < 9 or codes.count("1") != count or set(codes) != {"0", "1"}
+    if (count < minimum or codes != ["1", "0"] * count
             or final != ["-1"] or not re.search(rf"^OK \({count} tests\)\s*$", log, re.M)):
-        raise ValueError("Incomplete, skipped or failed engine boundary tests")
+        raise ValueError("Incomplete, skipped or failed Android tests")
+    if expected:
+        names = re.findall(r"^INSTRUMENTATION_STATUS: test=(\w+)\s*$", log, re.M)
+        required = [case.split("#")[-1] for case in expected]
+        if (count != len(required) or Counter(names[::2]) != Counter(required)
+                or names[::2] != names[1::2]):
+            raise ValueError(f"Unexpected UI test selection: {names}")
+    return count
+
+
+def check_device(directory):
+    count = check_instrumentation((directory / "boundaries.log").read_text(encoding="utf-8"), 9)
     print(f"- {count} engine boundary tests passed")
     rows, clean = compare_engines.read_log(directory / "workloads.log")
     compare_engines.validate(rows, ["read", "java", "kotlin"], pairs=1, warmup=False)
     if not clean or not all(r["source"] == "fixture" and r["passed"] for r in rows):
         raise ValueError("Expected successful offline workloads on both engines")
     print("- 6 paired offline checks passed · AAH and Codex × read, Java, Kotlin")
+
+
+def check_apks(app, tests):
+    # Reuse the worker verifier's payload and single-signer checks without requiring a worker APK.
+    sys.path.insert(0, str(Path(__file__).resolve().parent / "gradle-worker"))
+    import verify_pair
+
+    signer = verify_pair.certificate(app)
+    if verify_pair.certificate(tests) != signer:
+        raise ValueError("The application and instrumentation APKs use different certificates")
+    entries, _ = verify_pair.payload(app, verify_pair.APP, "arm64-v8a")
+    print(f"Matching signer SHA-256: {signer}")
+    print(f"Verified ARM64 payload and {len(entries)} bundled runtime files")
 
 
 def check_python():
@@ -70,8 +95,11 @@ if __name__ == "__main__":
     mode = cli.add_mutually_exclusive_group()
     mode.add_argument("--device", type=Path, help="Check instrumentation logs instead of JVM reports")
     mode.add_argument("--python", action="store_true", help="Run Python regression tests with the Android SDK")
+    mode.add_argument("--apks", nargs=2, type=Path, metavar=("APP", "TESTS"), help="Verify ARM64 APKs")
     args = cli.parse_args()
-    if args.python:
+    if args.apks:
+        check_apks(*args.apks)
+    elif args.python:
         check_python()
     elif args.device:
         check_device(args.device)

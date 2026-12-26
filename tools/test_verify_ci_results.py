@@ -55,3 +55,14 @@ class CiResultsTest(unittest.TestCase):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 self.write_device_log(**options)
                 ci.check_device(self.root)
+
+    def test_ui_success_requires_each_named_case_without_skips(self):
+        cases = ["Navigation#phone", "Theme#compact"]
+        log = "".join(f"INSTRUMENTATION_STATUS: test={name}\r\nINSTRUMENTATION_STATUS_CODE: {code}\r\n"
+                      for name in ("compact", "phone") for code in (1, 0))
+        log += "OK (2 tests)\r\nINSTRUMENTATION_CODE: -1\r\n"
+        self.assertEqual(2, ci.check_instrumentation(log, 2, cases))
+        for invalid in (log.replace("CODE: 0", "CODE: -4", 1), log.replace("phone", "compact"),
+                        log.replace("compact", "other", 1), log.split("OK (")[0]):
+            with self.subTest(log=invalid), self.assertRaises(ValueError):
+                ci.check_instrumentation(invalid, 2, cases)
