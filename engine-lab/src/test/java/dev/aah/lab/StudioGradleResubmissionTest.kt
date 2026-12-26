@@ -20,17 +20,18 @@ class StudioGradleResubmissionTest {
     private var source = "v1"
     private var failSubmit = false
     private var interruptSubmit = false
+    private var returnedJob: String? = null
     private var lookup: (String) -> String? = { jobs[it] }
     private var patchResult = ProjectPatchResult()
     private var failWrite = false
     private val tools = object : SampleTools {
         override suspend fun startGradleJob(operation: String, tasks: List<String>, testFilter: String): String {
             val id = "job-${jobs.size + 1}"
-            execution.recordGradleJob(id, requireNotNull(scope.target))
+            execution.recordGradleJob(id, requireNotNull(scope.target), operation = operation)
             jobs[id] = "running"
             if (interruptSubmit) throw CancellationException("interrupted")
             check(!failSubmit) { "launch uncertain" }
-            return buildJsonObject { put("job_id", id); put("state", "submitted") }.toString()
+            return buildJsonObject { put("job_id", returnedJob ?: id); put("state", "submitted") }.toString()
         }
 
         override suspend fun gradleJobStatus(id: String, waitSeconds: Int) = buildJsonObject {
@@ -172,6 +173,46 @@ class StudioGradleResubmissionTest {
         assertNull(state.fact("tests"))
         retry("write_file", write("v2"))
         retry("gradle_start_job", args)
+        assertEquals(2, jobs.size)
+    }
+
+    @Test fun evictedListingDoesNotInvalidateTheNextTestLaunchReceipt() = runBlocking {
+        val call = entry()
+        for (index in 1..7) {
+            call("gradle_start_job", JsonObject(args + ("test_filter" to JsonPrimitive("sample.Test$index"))))
+            jobs["job-$index"] = if (index == 1) "failed" else "succeeded"
+        }
+        call("gradle_start_job", buildJsonObject { put("operation", "list") })
+        jobs["job-8"] = "succeeded"
+        call("gradle_start_job", args)
+        jobs["job-9"] = "succeeded"
+        execution = StudioTaskExecution(store, requireNotNull(store.load()))
+        val refs = execution.record.gradleJobs.map { it.jobId }
+        assertEquals((1..7).map { "job-$it" } + "job-9", refs)
+        assertFalse(execution.record.hasGradleHistoryGap(null))
+        val outcome = runCatching { execution.record.selectGradleOutcome(scope.target!!) { id ->
+            GradleOutcomeStatus("test", listOf(":core:test"), id, jobs.getValue(id), jobs.getValue(id), null, "")
+        } }.exceptionOrNull()
+        assertTrue(outcome is TaskHold && "job-1" in outcome.message.orEmpty())
+        val resumed = entry()
+        held { resumed("gradle_start_job", args) }
+        resumed("write_file", write("v2"))
+        resumed("gradle_start_job", args)
+        assertEquals("job-10", execution.record.gradleJobs.last().jobId)
+        assertTrue(execution.record.isCurrentGradleJob("job-10"))
+        held { resumed("gradle_start_job", args) }
+    }
+
+    @Test fun anOldIdInASubmissionReplyDoesNotUnlockAnotherLaunch() = runBlocking {
+        val call = entry()
+        call("gradle_start_job", args)
+        jobs["job-1"] = "succeeded"
+        val filtered = JsonObject(args + ("test_filter" to JsonPrimitive("sample.Second")))
+        returnedJob = "job-1"
+        call("gradle_start_job", filtered)
+        jobs["job-2"] = "succeeded"
+        call("write_file", write("v2"))
+        held { call("gradle_start_job", filtered) }
         assertEquals(2, jobs.size)
     }
 }

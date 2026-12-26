@@ -109,4 +109,30 @@ class GradleHistoryRetentionTest {
             else assertEquals("已列出 Gradle 任务", actual.getOrNull())
         }
     }
+
+    @Test fun lateFailureOfADifferentSelectionRemainsActionableAfterResume() = runBlocking {
+        val ex = start()
+        ex.recordGradleJob("failed", b.uri, b, "test")
+        ex.recordGradleJob("passed", b.uri, b, "test")
+        ex.recordGradleJob("list", b.uri, b, "list")
+        val dev = StudioDevelopment(ex)
+        dev.facts(crossProjectFact(b.id, "testJob") to "passed")
+        val row = reopen(ex)
+        val statuses = mapOf("list" to listed, "passed" to test("B"), "failed" to test("A", true))
+        val hold = runCatching {
+            row.crossProjectGradleOutcome(b, statuses::get, { it }) { id, _ ->
+                assertEquals("failed", id)
+                dev.crossProjectResult(b, "gradle_job_status", true,
+                    """{"job_id":"failed","state":"failed","message":"broken A"}""", finalGradleFailure = true)
+            }
+        }.exceptionOrNull()
+        assertTrue(hold is TaskHold && "--tests A" in hold.message.orEmpty())
+        val restored = StudioTaskExecution(StudioTaskStore(files), reopen(ex))
+        val resumed = StudioDevelopment(restored)
+        resumed.crossProjectResult(b, "gradle_job_status", true,
+            """{"job_id":"passed","state":"succeeded","tests":1,"failures":0,"errors":0,"skipped":0}""")
+        assertTrue("broken A" in resumed.crossProjectProblems(listOf(b)).toString())
+        assertTrue(resumed.crossProjectProblems(listOf(a)).isEmpty())
+        assertEquals("failed", restored.record.run!!.fact(crossProjectFact(b.id, "failedJob")))
+    }
 }
