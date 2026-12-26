@@ -39,6 +39,26 @@ class OfflineCacheTest(unittest.TestCase):
         with ZipFile(self.result) as archive:
             self.assertNotIn("gradle.properties", archive.namelist())
 
+    def test_out_of_range_cache_timestamps_export_and_check_from_cli(self):
+        self.artifact.write_bytes(b"library")
+        self.index.write_bytes(b"index")
+        os.utime(self.artifact, (0, 0))
+        future = 4417977600  # 2110, beyond the last year representable in ZIP.
+        os.utime(self.index, (future, future))
+        cli = [sys.executable, str(TOOLS / "gradle-worker" / "package_dependencies.py")]
+        subprocess.run([*cli, "--gradle-user-home", str(self.home), "--output", str(self.result)],
+                       check=True, capture_output=True)
+        subprocess.run([*cli, "--check", str(self.result)], check=True, capture_output=True)
+        name = self.artifact.relative_to(self.home / "caches").as_posix()
+        with ZipFile(self.result) as archive:
+            self.assertEqual(1980, archive.getinfo(name).date_time[0])
+            self.assertEqual(b"library", archive.read(name))
+            index = self.index.relative_to(self.home / "caches").as_posix()
+            self.assertEqual(2107, archive.getinfo(index).date_time[0])
+            self.assertEqual(b"index", archive.read(index))
+        self.assertEqual(0, self.artifact.stat().st_mtime)
+        self.assertEqual(future, self.index.stat().st_mtime)
+
     def test_invalid_input_never_replaces_a_previous_export(self):
         self.result.write_bytes(b"original")
         for data, index in ((b"", b""), (b"library", b""), (b"wrong", b"index")):
@@ -110,15 +130,12 @@ class SignedManifestTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
-    def run_tool(self, *args):
-        subprocess.run([str(arg) for arg in args], check=True, capture_output=True)
-
     def fixture(self, package, key="first", protection="signature"):
         store = self.root / f"{key}.jks"
         if not store.exists():
-            self.run_tool("keytool", "-genkeypair", "-keystore", store, "-storepass", "android",
-                          "-keypass", "android", "-alias", "fixture", "-keyalg", "RSA", "-validity", "2",
-                          "-dname", "CN=Android Debug Fixture")
+            pair.sdk("keytool", "-genkeypair", "-keystore", store, "-storepass", "android",
+                     "-keypass", "android", "-alias", "fixture", "-keyalg", "RSA", "-validity", "2",
+                     "-dname", "CN=Android Debug Fixture")
         worker = package == pair.WORKER
         owner, client, peer = (pair.BUILD, pair.BIND, pair.APP) if worker else (pair.BIND, pair.BUILD, pair.WORKER)
         code, version = pair.VERSIONS[package]
@@ -143,9 +160,9 @@ class SignedManifestTest(unittest.TestCase):
             <application android:debuggable="true">{components}</application>
         </manifest>""", encoding="utf-8")
         source = self.root / "manifest.apk"
-        self.run_tool("aapt", "package", "-f", "-M", manifest, "-I", ANDROID_JAR, "-F", source)
+        pair.sdk("aapt", "package", "-f", "-M", manifest, "-I", ANDROID_JAR, "-F", source)
         signed = self.root / f"{package}-{key}-{protection}.apk"
-        self.run_tool("apksigner", "sign", "--ks", store, "--ks-pass", "pass:android", "--out", signed, source)
+        pair.sdk("apksigner", "sign", "--ks", store, "--ks-pass", "pass:android", "--out", signed, source)
         return signed
 
     def test_signatures_permissions_and_incomplete_payload(self):

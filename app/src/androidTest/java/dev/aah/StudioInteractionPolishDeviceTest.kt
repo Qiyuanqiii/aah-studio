@@ -93,14 +93,21 @@ class StudioInteractionPolishDeviceTest : StudioUiFixture() {
             }))
         }
         edit("任务指令", draft)
+        find(draft)
         click("连接模型后发送")
         find(app.getString(R.string.studio_settings_model))
         edit("Base URL", "not-an-https-endpoint")
-        edit("API Key", "test-only-key")
+        // Changing the destination intentionally replaces the key state. Wait for the new form.
+        find("Base URL") { it.control()?.text?.toString() == "not-an-https-endpoint" }
+        val fixtureKey = "test-only-key"
+        edit("API Key", fixtureKey)
+        // ACTION_SET_TEXT returns before Compose publishes the masked value and reflows the form.
+        find("API Key") { it.control()?.text?.length == fixtureKey.length }
         val saveAndSend = app.getString(R.string.studio_settings_save_send)
         scrollTo(saveAndSend)
-        click(saveAndSend)
+        tap(saveAndSend)
         find(app.getString(R.string.studio_settings_invalid_endpoint))
+        capture("invalid-endpoint")
         assertTrue(vault.load() == null)
         click(app.getString(R.string.studio_settings_close))
         find(draft)

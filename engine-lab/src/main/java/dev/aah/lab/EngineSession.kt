@@ -1040,7 +1040,7 @@ class EngineSession @JvmOverloads constructor(
         private const val MAX_RPC_LINE = 512 * 1024
         private const val MAX_PENDING_MESSAGES = 64
         private const val MAX_TOOL_TEXT = 16 * 1024
-        private const val MAX_TASK_TEXT = 12 * 1024
+        internal const val MAX_TASK_TEXT = 12 * 1024
         private const val MAX_FILE_BYTES = 12 * 1024
         private const val MAX_PROJECT_WRITE_BYTES = 48 * 1024
         internal fun writeFileLimit(tools: Set<String>) =
