@@ -19,20 +19,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-/** Return a bounded window scrim, or null for the original opaque application backdrop. */
+/** Dim only the system-composited backdrop. Never change device brightness or read the wallpaper. */
 internal fun studioWallpaperTint(
     apiLevel: Int,
     mode: StudioThemeMode,
     highContrast: Boolean,
     privateSurface: Boolean,
-    appearance: StudioMistAppearance,
+    wallpaper: StudioSystemWallpaper,
+    mist: StudioMistAppearance,
 ): Int? {
-    if (apiLevel < 34 || mode != StudioThemeMode.MIST || highContrast || privateSurface ||
-        !appearance.useSystemWallpaper || appearance.opacity == 100) return null
-    // Even pure white wallpaper must not lift the backdrop past the contrast
-    // budget of the glass controls. 0% still applies the 93% gray cover in this mode.
-    val alpha = 238 + (16 * appearance.opacity + 49) / 99
-    return (alpha shl 24) or 0x303438
+    if (!wallpaper.selected(apiLevel) || highContrast || privateSurface) return null
+    val brightness = wallpaper.brightness
+    if (mode != StudioThemeMode.MIST) return (255 - (255 * brightness + 50) / 100) shl 24
+    if (mist.opacity == 100) return null
+    // The previous Mist tint exposed 17/255 of the wallpaper at zero glass opacity.
+    // Keep its exact color and rounding at the default brightness on upgrade.
+    val baseline = StudioThemeMode.MIST.defaultWallpaperBrightness
+    val oldAlpha = 238 + (16 * mist.opacity + 49) / 99
+    val original = 255 - oldAlpha
+    val maximum = (255 * (100 - mist.opacity) + 50) / 100
+    val visible = if (brightness <= baseline) original * brightness / baseline
+        else original + (maximum - original) * (brightness - baseline) / (100 - baseline)
+    return ((255 - visible) shl 24) or 0x303438
 }
 
 /**
@@ -208,7 +216,7 @@ private class WallpaperScrim(color: Int) : Drawable() {
         canvas.drawRect(bounds, paint)
     }
 
-    // Keep the proven contrast floor even if a drawable host tries to fade or tint it.
+    // The app owns the tint. Do not let the drawable host fade it independently.
     override fun setAlpha(alpha: Int) = Unit
     override fun setColorFilter(colorFilter: ColorFilter?) = Unit
     @Suppress("DEPRECATION")

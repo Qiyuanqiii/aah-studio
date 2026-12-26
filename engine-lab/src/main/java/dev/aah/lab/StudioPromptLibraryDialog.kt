@@ -1,0 +1,257 @@
+package dev.aah.lab
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+internal fun StudioPromptLibraryDialog(draft: String, onDismiss: () -> Unit, onInsert: (String) -> Unit) {
+    val context = LocalContext.current
+    val store = remember(context) { StudioPromptStore(context.noBackupFilesDir) }
+    val scope = rememberCoroutineScope()
+    var prompts by remember { mutableStateOf<List<StudioSavedPrompt>?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
+    var category by rememberSaveable { mutableStateOf<String?>(null) }
+    var starsOnly by rememberSaveable { mutableStateOf(false) }
+    var editing by rememberSaveable { mutableStateOf<String?>(null) }
+    var fromDraft by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(store) {
+        try {
+            prompts = withContext(Dispatchers.IO) { store.load() }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { error = "无法读取提示词，请关闭后重试。原文件已保留。" }
+    }
+
+    fun back() {
+        if (busy) return
+        if (editing == null) onDismiss()
+        else {
+            editing = null
+            error = ""
+        }
+    }
+
+    fun save(next: List<StudioSavedPrompt>, reveal: Boolean = false) {
+        val previous = prompts ?: return
+        if (busy) return
+        busy = true
+        error = ""
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { store.save(previous, next) }
+                prompts = next
+                editing = null
+                if (reveal) {
+                    query = ""
+                    starsOnly = false
+                }
+                if (reveal || next.none { it.category == category }) category = null
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { error = "保存失败，请检查存储空间或重新打开收藏夹。" }
+            finally { busy = false }
+        }
+    }
+
+    val current = prompts.orEmpty()
+    val selected = current.find { it.id == editing }
+    ToolDialogFrame(
+        when {
+            editing == null -> "提示词收藏夹"
+            selected != null -> "编辑提示词"
+            fromDraft -> "收藏当前草稿"
+            else -> "新建提示词"
+        },
+        StudioSymbol.Bookmark, onDismiss = onDismiss, busy = busy || (prompts == null && error.isEmpty()),
+        dismissEnabled = !busy, onBack = if (editing != null) ::back else null,
+        backEnabled = !busy, onRequestDismiss = ::back,
+    ) {
+        if (error.isNotBlank()) Text(error, Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.error)
+        if (prompts == null) return@ToolDialogFrame
+        val categories = current.map { it.category }.filter { it.isNotEmpty() }.distinct()
+        if (editing != null) {
+            PromptEditor(selected, if (fromDraft) draft else "", categories, !busy,
+                onSave = { updated -> save(listOf(updated) + current.filterNot { it.id == updated.id }, reveal = true) },
+                onDelete = { save(current - it) })
+            return@ToolDialogFrame
+        }
+        val results = remember(current, query, category, starsOnly) {
+            current.matchingPrompts(query, category, starsOnly)
+        }
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val compact = maxHeight < 290.dp && WindowInsets.ime.getBottom(LocalDensity.current) > 0
+            val focus = LocalFocusManager.current
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(query, { query = it }, modifier = Modifier.weight(1f), singleLine = true,
+                        label = { Text("搜索提示词") },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+                        trailingIcon = if (query.isEmpty()) null else ({
+                            StudioIconButton(StudioSymbol.Close, "清空搜索", onClick = { query = "" })
+                        }))
+                    StudioButton(onClick = { error = ""; fromDraft = false; editing = "" }, enabled = !busy) {
+                        StudioMark(StudioSymbol.Plus, Modifier.size(17.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("新建")
+                    }
+                }
+                if (!compact) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (draft.isNotBlank()) {
+                        StudioToolAction(StudioSymbol.Bookmark, "收藏草稿", enabled = !busy) {
+                            error = ""; fromDraft = true; editing = ""
+                        }
+                    }
+                    FilterChip(category == null && !starsOnly, { category = null; starsOnly = false }, label = { Text("全部") })
+                    FilterChip(starsOnly, { starsOnly = !starsOnly }, label = { Text("星标") },
+                        leadingIcon = { StudioMark(if (starsOnly) StudioSymbol.StarFilled else StudioSymbol.Star, Modifier.size(16.dp)) })
+                    categories.forEach { name ->
+                        FilterChip(category == name, { category = name.takeUnless { it == category } }, label = { Text(name) })
+                    }
+                }
+                if (compact) Spacer(Modifier.height(8.dp))
+                if (results.isEmpty()) {
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Text(if (current.isEmpty()) "还没有提示词，点「新建」添加第一条" else "没有匹配的提示词，请调整搜索词或筛选条件",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else key(query, category, starsOnly) {
+                    LazyVerticalGrid(GridCells.Adaptive(320.dp), modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp)) {
+                        items(results, key = { it.id }) { item ->
+                            PromptCard(item, !busy, compact,
+                                onStar = { save(current.map { if (it.id == item.id) it.copy(starred = !it.starred) else it }) },
+                                onEdit = { error = ""; fromDraft = false; editing = item.id },
+                                onInsert = {
+                                    val next = appendStudioPrompt(draft, item.body)
+                                    if (next != null) onInsert(next)
+                                    else error = "插入后超过 ${EngineSession.MAX_TASK_TEXT} 字，请先缩短草稿或提示词。"
+                                })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PromptCard(
+    item: StudioSavedPrompt, enabled: Boolean, compact: Boolean,
+    onStar: () -> Unit, onEdit: () -> Unit, onInsert: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(onClick = onInsert, enabled = enabled, shape = MaterialTheme.shapes.large,
+        color = colors.surfaceContainerLow, border = BorderStroke(1.dp, colors.outlineVariant)) {
+        if (compact) {
+            Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(item.title, style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(item.body, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                StudioToolAction(StudioSymbol.Down, "插入", enabled, action = onInsert)
+            }
+            return@Surface
+        }
+        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(item.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                StudioIconButton(if (item.starred) StudioSymbol.StarFilled else StudioSymbol.Star,
+                    if (item.starred) "取消星标 · ${item.title}" else "加星标 · ${item.title}",
+                    tint = if (item.starred) colors.primary else colors.onSurfaceVariant,
+                    onClick = onStar, enabled = enabled)
+            }
+            Text(item.body, Modifier.padding(end = 8.dp), style = MaterialTheme.typography.bodyMedium,
+                color = colors.onSurfaceVariant, minLines = 3, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(item.category.ifBlank { "未分类" }, Modifier.weight(1f), color = colors.primary,
+                    style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                StudioToolAction(StudioSymbol.Edit, "编辑", enabled, action = onEdit)
+                StudioToolAction(StudioSymbol.Down, "插入", enabled, action = onInsert)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PromptEditor(
+    item: StudioSavedPrompt?, initialBody: String, categories: List<String>, enabled: Boolean,
+    onSave: (StudioSavedPrompt) -> Unit, onDelete: (StudioSavedPrompt) -> Unit,
+) {
+    var title by rememberSaveable { mutableStateOf(item?.title.orEmpty()) }
+    var category by rememberSaveable { mutableStateOf(item?.category.orEmpty()) }
+    var body by rememberSaveable { mutableStateOf(item?.body ?: initialBody) }
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    val tooLong = body.length > EngineSession.MAX_TASK_TEXT
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), enabled = enabled,
+            label = { Text("标题") }, singleLine = true)
+        OutlinedTextField(category, { category = it }, Modifier.fillMaxWidth(), enabled = enabled,
+            label = { Text("分类（选填）") }, singleLine = true)
+        if (categories.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                categories.forEach { name ->
+                    FilterChip(category == name, { category = if (category == name) "" else name },
+                        label = { Text(name) }, enabled = enabled)
+                }
+            }
+        }
+        OutlinedTextField(body, { body = it }, Modifier.fillMaxWidth(), enabled = enabled,
+            label = { Text("提示词内容") }, minLines = 5, maxLines = 10, isError = tooLong,
+            supportingText = { Text("仅保存在本机 · ${body.length} / ${EngineSession.MAX_TASK_TEXT}") })
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (item != null) TextButton(onClick = { confirm = true }, enabled = enabled) {
+                Text("删除", color = MaterialTheme.colorScheme.error)
+            }
+            Spacer(Modifier.weight(1f))
+            StudioButton(enabled = enabled && title.isNotBlank() && body.isNotBlank() && !tooLong,
+                onClick = {
+                    onSave(StudioSavedPrompt(item?.id ?: UUID.randomUUID().toString(), title.trim(), category.trim(),
+                        body, item?.starred ?: true))
+                }) { Text("保存") }
+        }
+    }
+    if (confirm && item != null) AlertDialog(onDismissRequest = { confirm = false },
+        title = { Text("删除提示词？") },
+        text = { Text("将从本机删除「${item.title}」，已插入的草稿会保留。") },
+        confirmButton = {
+            TextButton(onClick = { confirm = false; onDelete(item) }) {
+                Text("删除", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } })
+}

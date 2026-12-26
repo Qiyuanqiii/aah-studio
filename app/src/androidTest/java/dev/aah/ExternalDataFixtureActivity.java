@@ -9,8 +9,11 @@ import android.system.StructStat;
 import android.util.Log;
 import android.widget.TextView;
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.Locale;
 import java.util.Objects;
@@ -21,19 +24,20 @@ public final class ExternalDataFixtureActivity extends Activity {
         super.onCreate(saved);
         try {
             String run = Objects.requireNonNull(getIntent().getStringExtra("run"));
-            if (!run.matches("aah-qa-[a-z0-9]{8,40}")) throw new IllegalArgumentException("Invalid fixture name");
-            File files = new File(Objects.requireNonNull(getExternalFilesDir(null)), run);
-            File cache = new File(Objects.requireNonNull(getExternalCacheDir()), run);
-            if ("verify".equals(getIntent().getStringExtra("action"))) {
+            boolean verify = "verify".equals(getIntent().getStringExtra("action"));
+            File files = runDirectory(getExternalFilesDir(null), run, verify);
+            File cache = runDirectory(getExternalCacheDir(), run, verify);
+            if (verify) {
                 for (File dir : new File[]{files, cache}) {
-                    byte[] data = Files.readAllBytes(new File(dir, "from-aah.txt").toPath());
+                    byte[] data = Files.readAllBytes(regularFile(dir, "from-aah.txt"));
                     if (!new String(data, StandardCharsets.UTF_8).equals("AAH verified " + run + "\n"))
                         throw new IllegalStateException("Readback mismatch in " + dir.getName());
-                    byte[] edited = Files.readAllBytes(new File(dir, "from-owner.txt").toPath());
+                    Path owner = regularFile(dir, "from-owner.txt");
+                    byte[] edited = Files.readAllBytes(owner);
                     if (!new String(edited, StandardCharsets.UTF_8).equals("edited by AAH " + run + "\n"))
                         throw new IllegalStateException("Owner file mismatch in " + dir.getName());
-                    StructStat actual = Os.stat(new File(dir, "from-owner.txt").getPath());
-                    if (!identity(actual).equals(new String(Files.readAllBytes(new File(dir, "identity.txt").toPath()), StandardCharsets.UTF_8)))
+                    StructStat actual = Os.stat(owner.toString());
+                    if (!identity(actual).equals(new String(Files.readAllBytes(regularFile(dir, "identity.txt")), StandardCharsets.UTF_8)))
                         throw new IllegalStateException("Owner, inode or mode changed");
                 }
             } else {
@@ -60,12 +64,32 @@ public final class ExternalDataFixtureActivity extends Activity {
                 for (byte b : digest) hex.append(String.format(Locale.ROOT, "%02x", b & 255));
                 Files.write(new File(files, "owner-sha256.txt").toPath(), hex.toString().getBytes(StandardCharsets.US_ASCII));
             }
-            display("OK " + ("verify".equals(getIntent().getStringExtra("action")) ? "verify" : "prepare")
+            display("OK " + (verify ? "verify" : "prepare")
                 + " " + getPackageName() + " uid=" + Process.myUid() + " " + run);
         } catch (Exception error) {
             display("FAILED " + error);
         }
     }
+
+    static File runDirectory(File base, String run, boolean verify) throws IOException {
+        if (!run.matches("aah-qa-[a-z0-9]{8,40}")) throw new IllegalArgumentException("Invalid fixture name");
+        Path root = Objects.requireNonNull(base).toPath().toRealPath();
+        Path dir = root.resolve(run).normalize();
+        if (!dir.startsWith(root) || !root.equals(dir.getParent()))
+            throw new IOException("Invalid fixture directory");
+        // Preparation uses createDirectory, which never reuses an existing entry.
+        if (verify && (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS) || !dir.toRealPath().equals(dir)))
+            throw new IOException("Invalid fixture directory");
+        return dir.toFile();
+    }
+
+    private static Path regularFile(File dir, String name) throws IOException {
+        Path path = dir.toPath().resolve(name);
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Expected a regular fixture file");
+        return path;
+    }
+
     private static String identity(StructStat stat) {
         return stat.st_dev + ":" + stat.st_ino + ":" + stat.st_uid + ":" + stat.st_gid + ":" + stat.st_mode;
     }

@@ -93,6 +93,7 @@ class ComposeSdkCompiler(context: Context) {
     private fun install(cache: File, image: File, revision: String) {
         val stage = Files.createTempDirectory(cache.toPath(), "install-").toFile()
         try {
+            val files = ArchiveDirectory(stage)
             val digest = MessageDigest.getInstance("SHA-256")
             app.assets.open("compose-sdk/sdk.zip").use { asset ->
                 val checked = DigestInputStream(asset.buffered(), digest)
@@ -100,13 +101,8 @@ class ComposeSdkCompiler(context: Context) {
                     while (true) {
                         if (Thread.currentThread().isInterrupted) throw InterruptedException()
                         val entry = zip.nextEntry ?: break
-                        val file = File(stage, entry.name)
-                        check(file.canonicalFile == file && file.toPath().startsWith(stage.toPath()) && !entry.isDirectory) {
-                            "Compose SDK 包含无效路径 ${entry.name}"
-                        }
-                        check(file.parentFile?.let { it.isDirectory || it.mkdirs() } == true)
-                        check(file.createNewFile()) { "Compose SDK 包含重复路径 ${entry.name}" }
-                        file.outputStream().use { zip.copyTo(it) }
+                        check(!entry.isDirectory) { "Compose SDK 包含无效路径 ${entry.name}" }
+                        files.copy(entry.name, zip) { "Compose SDK 包含重复路径 ${entry.name}" }
                         zip.closeEntry()
                     }
                     val buffer = ByteArray(8192)
@@ -114,7 +110,7 @@ class ComposeSdkCompiler(context: Context) {
                 }
             }
             check(digest.digest().joinToString("") { "%02x".format(it) } == revision) { "Compose SDK 资产校验失败" }
-            expandAarClasspath(stage)
+            expandAarClasspath(stage, files)
             ComposeSdk(stage)
             Files.move(stage.toPath(), image.toPath(), ATOMIC_MOVE)
         } finally {
@@ -122,24 +118,29 @@ class ComposeSdkCompiler(context: Context) {
         }
     }
 
-    private fun expandAarClasspath(stage: File) {
+    private fun expandAarClasspath(stage: File, files: ArchiveDirectory) {
         val aars = File(stage, "aar").walkTopDown().filter { it.isFile && it.extension == "aar" }
         for (aar in aars) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
-            val destination = File(stage, "classpath/${checkNotNull(aar.parentFile).name}")
+            val destination = "classpath/${checkNotNull(aar.parentFile).name}"
             ZipFile(aar).use { archive ->
                 for (entry in archive.entries()) {
-                    if (entry.name != "classes.jar" && !(entry.name.startsWith("libs/") && entry.name.endsWith(".jar"))) continue
-                    check(destination.isDirectory || destination.mkdirs())
-                    val jar = File(destination, entry.name.substringAfterLast('/'))
-                    check(jar.createNewFile()) { "Compose SDK 包含重复依赖 ${entry.name}" }
-                    archive.getInputStream(entry).use { source -> jar.outputStream().use { source.copyTo(it) } }
+                    val name = aarClasspathJar(entry.name) ?: continue
+                    archive.getInputStream(entry).use { source ->
+                        files.copy("$destination/$name", source) { "Compose SDK 包含重复依赖 ${entry.name}" }
+                    }
                 }
             }
         }
     }
 
     private companion object { val installLock = Any() }
+}
+
+internal fun aarClasspathJar(name: String): String? {
+    if (name != "classes.jar" && !(name.startsWith("libs/") && name.endsWith(".jar"))) return null
+    check(ArchiveDirectory.validPath(name)) { "Compose SDK 包含无效依赖路径 $name" }
+    return name.substringAfterLast('/')
 }
 
 internal fun dexFiles(directory: File): List<File> = directory.listFiles().orEmpty()
