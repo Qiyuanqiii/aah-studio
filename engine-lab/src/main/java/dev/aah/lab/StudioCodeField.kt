@@ -56,15 +56,13 @@ internal fun editorHighlightForExtension(
     else -> VisualTransformation.None
 }
 
-internal fun highlightedCode(content: String, keyword: Color, string: Color, comment: Color, markup: Boolean = false) =
-    buildHighlightedCode(content, keyword, string, comment, markup, source = null)
-
-private fun buildHighlightedCode(
-    content: String, keyword: Color, string: Color, comment: Color, markup: Boolean, source: EditorSourceLanguage?,
+internal fun highlightedCode(
+    content: String, keyword: Color, string: Color, comment: Color, markup: Boolean = false,
+    source: EditorSourceLanguage? = null, tokens: Regex? = null,
 ): AnnotatedString {
     // Keep large, minified documents editable without creating thousands of spans per keystroke.
     if (content.length > HIGHLIGHT_LIMIT) return AnnotatedString(content)
-    val pattern = when {
+    val pattern = tokens ?: when {
         markup -> markupToken
         source == EditorSourceLanguage.KOTLIN -> kotlinSourceToken
         source != null -> sourceToken
@@ -90,8 +88,8 @@ private fun buildHighlightedCode(
             else -> matcher.end()
         }
         val style = when (content[start]) {
-            '/' -> commentStyle
-            '"', '\'' -> stringStyle
+            '/', '#', '-' -> commentStyle
+            '"', '\'', '`' -> stringStyle
             '<' -> if (content.startsWith("<!--", start)) commentStyle else keywordStyle
             else -> keywordStyle
         }
@@ -112,7 +110,7 @@ private fun sourceTransformation(
     return VisualTransformation { value ->
         val cached = last
         if (cached != null && cached.text.text === value.text) cached
-        else TransformedText(buildHighlightedCode(value.text, keyword, string, comment, markup, source), OffsetMapping.Identity)
+        else TransformedText(highlightedCode(value.text, keyword, string, comment, markup, source), OffsetMapping.Identity)
             .also { last = it.takeIf { value.length <= HIGHLIGHT_LIMIT } }
     }
 }

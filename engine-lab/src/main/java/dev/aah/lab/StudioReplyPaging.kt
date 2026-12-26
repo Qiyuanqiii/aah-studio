@@ -5,13 +5,18 @@ private const val ARCHIVED_SECTION_CHARS = 8192
 // count alone does not bound layout work for short prose alternating with code fences.
 private const val ARCHIVED_SECTION_BLOCKS = 96
 
-internal data class ReplyBlock(val content: String, val code: Boolean)
+internal data class ReplyBlock(
+    val content: String, val code: Boolean, val language: String = "",
+    // Split pages share the original fence for copying, full screen and line numbering.
+    val codeText: String = content, val offset: Int = 0,
+)
 
 // Keep fenced code as literal text. No model-provided markup is run as HTML.
 internal fun replyBlocks(text: String): List<ReplyBlock> = buildList {
     // Match lineSequence()'s CR/LF normalization, but only slice the final blocks.
     val body = if ('\r' in text) text.replace("\r\n", "\n").replace('\r', '\n') else text
     var openingFenceLength = 0
+    var language = ""
     var blockStart = -1
     var blockEnd = 0
     var nonblank = false
@@ -24,7 +29,7 @@ internal fun replyBlocks(text: String): List<ReplyBlock> = buildList {
                 while (start < end && body[start] == '\n') start++
                 while (end > start && body[end - 1] == '\n') end--
             }
-            add(ReplyBlock(body.substring(start, end), code))
+            add(ReplyBlock(body.substring(start, end), code, language))
         }
         blockStart = -1
         nonblank = false
@@ -48,7 +53,9 @@ internal fun replyBlocks(text: String): List<ReplyBlock> = buildList {
         val closes = openingFenceLength > 0 && fenceLength >= openingFenceLength && fenceEnd == lineEnd
         if (opens || closes) {
             flush()
-            openingFenceLength = if (openingFenceLength == 0) fenceLength else 0
+            openingFenceLength = if (opens) fenceLength else 0
+            language = if (opens) body.substring(fenceEnd, fenceEnd + minOf(64, lineEnd - fenceEnd))
+                .trimStart().takeWhile { !it.isWhitespace() } else ""
         } else {
             if (blockStart < 0) blockStart = lineStart
             blockEnd = lineEnd
@@ -112,7 +119,8 @@ internal fun studioArchivedReplyPages(text: String, segmentChars: Int = ARCHIVED
             var from = 0
             while (from < body.length) {
                 val end = studioArchivedMessageEnd(body, from, available)
-                page.add(ReplyBlock(body.substring(from, end), block.code))
+                val part = body.substring(from, end)
+                page.add(if (block.code) block.copy(content = part, offset = from) else ReplyBlock(part, false))
                 available -= end - from
                 from = end
                 if (from < body.length) nextPage()

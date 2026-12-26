@@ -11,6 +11,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -156,21 +157,27 @@ internal fun StudioArchivedMessageText(text: String, content: @Composable (Strin
 internal fun StudioArchivedReply(text: String, onActions: (() -> Unit)? = null) {
     val pages = remember(text) { studioArchivedReplyPages(text) }
     StudioMessageSections(text, pages.size) { section ->
-        // A new page's horizontal code scroller must not inherit the previous page's offset.
-        key(section) { StudioReply(pages[section], onActions) }
+        StudioReply(pages[section], onActions, allowCodeCopy = onActions != null)
     }
 }
 
 @Composable
-private fun StudioMessageSections(text: String, count: Int, content: @Composable (Int) -> Unit) {
-    var section by remember(text) { mutableStateOf(0) }
-    content(section)
+internal fun StudioMessageSections(
+    text: String, count: Int, initialPage: Int = 0, live: Boolean = false, code: Boolean = false,
+    content: @Composable (Int) -> Unit,
+) {
+    // Follow the growing tail until the reader explicitly pages back.
+    var chosen by remember(if (live) null else text) { mutableIntStateOf(if (live) -1 else initialPage) }
+    val section = if (chosen < 0) count - 1 else chosen.coerceAtMost(count - 1)
+    key(section) { content(section) }
     if (count > 1) {
         StudioChroniclePager(
-            onEarlier = if (section > 0) { { section-- } } else null,
-            onLater = if (section + 1 < count) { { section++ } } else null,
-            earlier = stringResource(R.string.studio_public_work_earlier_text),
-            later = stringResource(R.string.studio_public_work_later_text),
+            onEarlier = if (section > 0) { { chosen = section - 1 } } else null,
+            onLater = if (section + 1 < count) {
+                { chosen = if (live && section + 2 == count) -1 else section + 1 }
+            } else null,
+            earlier = if (code) "上一段代码" else stringResource(R.string.studio_public_work_earlier_text),
+            later = if (code) "下一段代码" else stringResource(R.string.studio_public_work_later_text),
         )
     }
 }

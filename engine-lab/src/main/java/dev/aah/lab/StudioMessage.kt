@@ -2,7 +2,6 @@ package dev.aah.lab
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -16,7 +15,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -167,10 +165,15 @@ internal fun replyStyles(text: String, literal: SpanStyle): AnnotatedString {
 }
 
 @Composable
-internal fun StudioReply(text: String) = StudioReply(remember(text) { replyBlocks(text) })
+internal fun StudioReply(text: String) {
+    val pages = remember(text) { studioArchivedReplyPages(text) }
+    StudioMessageSections(text, pages.size, live = true) { section -> StudioReply(pages[section]) }
+}
 
 @Composable
-internal fun StudioReply(blocks: List<ReplyBlock>, onActions: (() -> Unit)? = null) {
+internal fun StudioReply(
+    blocks: List<ReplyBlock>, onActions: (() -> Unit)? = null, allowCodeCopy: Boolean = true,
+) {
     val colors = MaterialTheme.colorScheme
     val literal = SpanStyle(fontFamily = FontFamily.Monospace, color = colors.onPrimaryContainer,
         background = colors.primaryContainer.copy(alpha = .62f))
@@ -179,10 +182,7 @@ internal fun StudioReply(blocks: List<ReplyBlock>, onActions: (() -> Unit)? = nu
         Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             for (block in blocks) {
                 if (block.code) {
-                    Box(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).background(colors.surfaceContainerLow)) {
-                        Text(block.content, Modifier.horizontalScroll(rememberScrollState()).padding(14.dp),
-                            style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
-                    }
+                    StudioReplyCode(block, allowCodeCopy)
                 } else {
                     val body = remember(block.content, literal) { replyStyles(block.content, literal) }
                     Text(body, style = MaterialTheme.typography.bodyMedium)
