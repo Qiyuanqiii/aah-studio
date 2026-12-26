@@ -11,10 +11,15 @@ import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.CancellationException
 
 internal const val STUDIO_LOCAL_MEDIA_MAX_BYTES = 48L * 1024 * 1024
+
+// Android's MPEG4Extractor probes top-level boxes beginning before byte 128.
+private const val MP4_PROBE_LIMIT = 128
+private const val MP4_MAX_BOX_HEADER = 16
 
 internal enum class StudioLocalMediaKind(val mimeType: String, val isVideo: Boolean) {
     MP4_VIDEO("video/mp4", true),
@@ -22,11 +27,16 @@ internal enum class StudioLocalMediaKind(val mimeType: String, val isVideo: Bool
     WAV("audio/wav", false),
     MP3("audio/mpeg", false);
 
-    internal fun recognizes(data: ByteArray): Boolean {
+    internal val probeBytes get() = when (this) {
+        MP4_VIDEO, MP4_AUDIO -> MP4_PROBE_LIMIT + MP4_MAX_BOX_HEADER
+        WAV, MP3 -> 12
+    }
+
+    internal fun recognizes(data: ByteArray, fileBytes: Long): Boolean {
         fun token(start: Int, value: String) = data.size >= start + value.length &&
             value.indices.all { data[start + it] == value[it].code.toByte() }
         return when (this) {
-            MP4_VIDEO, MP4_AUDIO -> data.size >= 12 && token(4, "ftyp")
+            MP4_VIDEO, MP4_AUDIO -> recognizesMp4(data, fileBytes)
             WAV -> token(0, "RIFF") && token(8, "WAVE")
             MP3 -> token(0, "ID3") ||
                 data.size >= 4 && data[0] == 0xff.toByte() && (data[1].toInt() and 0xe0) == 0xe0 &&
@@ -53,6 +63,37 @@ internal enum class StudioLocalMediaKind(val mimeType: String, val isVideo: Bool
                 else -> null
             }
     }
+}
+
+// Only skip explicit, bounded top-level padding. Do not scan payloads for magic
+// strings or try to validate codecs; the platform decoder remains authoritative.
+private fun recognizesMp4(prefix: ByteArray, fileBytes: Long): Boolean {
+    val data = ByteBuffer.wrap(prefix) // ISO BMFF sizes and box types are big endian.
+    var offset = 0
+    while (offset < MP4_PROBE_LIMIT && offset + 8 <= data.limit()) {
+        val shortSize = data.getInt(offset).toLong() and 0xffff_ffffL
+        val headerSize = if (shortSize == 1L) 16 else 8
+        if (offset + headerSize > data.limit()) return false
+        val remaining = fileBytes - offset
+        val size = when (shortSize) {
+            0L -> remaining // This box extends to EOF.
+            1L -> data.getLong(offset + 8)
+            else -> shortSize
+        }
+        if (size < headerSize || size > remaining) return false
+        when (data.getInt(offset + 4)) {
+            0x66747970 -> { // ftyp: major brand, minor version, zero or more brands.
+                val payload = size - headerSize
+                return payload >= 8 && payload % 4 == 0L
+            }
+            0x66726565 -> { // free
+                if (size >= MP4_PROBE_LIMIT - offset) return false
+                offset += size.toInt()
+            }
+            else -> return false
+        }
+    }
+    return false
 }
 
 internal fun String.isStudioMediaPreview() = StudioLocalMediaKind.fromPath(this) != null
@@ -124,7 +165,7 @@ internal class StudioLocalMedia private constructor(
                     throw StudioLocalMediaException("无法读取媒体，文件不能为空或超过 48 MiB")
                 val source = FileInputStream(temp)
                 acquired = source
-                val header = ByteArray(minOf(12L, bytes).toInt())
+                val header = ByteArray(minOf(kind.probeBytes.toLong(), bytes).toInt())
                 var read = 0
                 while (read < header.size) {
                     mediaCancellation()
@@ -132,7 +173,7 @@ internal class StudioLocalMedia private constructor(
                     if (count <= 0) throw unsupportedLocalMedia()
                     read += count
                 }
-                if (!kind.recognizes(header)) throw unsupportedLocalMedia()
+                if (!kind.recognizes(header, bytes)) throw unsupportedLocalMedia()
                 mediaCancellation()
                 val remaining = temp.takeUnless(File::delete)
                 val safeName = name.substringAfterLast('/').substringAfterLast('\\')

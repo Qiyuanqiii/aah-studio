@@ -38,6 +38,33 @@ class StudioLocalMediaTest {
         }
     }
 
+    @Test fun previewAcceptsAnMp4FileTypeBoxAfterBoundedTopLevelPadding() = inCache { cache ->
+        fun box(type: String, payload: ByteArray) = ByteBuffer.allocate(8 + payload.size)
+            .putInt(8 + payload.size).put(type.toByteArray(Charsets.US_ASCII)).put(payload).array()
+        val fileType = box("ftyp", "isom".toByteArray() + ByteArray(4))
+        val padding = box("free", ByteArray(0))
+        val longFormPadding = ByteBuffer.allocate(16)
+            .putInt(1).put("free".toByteArray(Charsets.US_ASCII)).putLong(16).array()
+        val nearLimit = box("free", ByteArray(112))
+        // Starting offsets 0, 8, 16 and 120 are within the initial probe.
+        for (prefix in listOf(ByteArray(0), padding, padding + padding, longFormPadding, nearLimit)) {
+            val bytes = prefix + fileType
+            StudioLocalMedia.openProjectSnapshot("movies/clip.mp4", cache) { out ->
+                out.write(bytes)
+                bytes.size.toLong()
+            }.use { assertEquals(bytes.size.toLong(), it.byteCount) }
+            StudioLocalMedia.openSnapshot("sample.m4a", StudioLocalMediaKind.MP4_AUDIO, bytes.inputStream(), cache)
+                .use { assertEquals(StudioLocalMediaKind.MP4_AUDIO, it.kind) }
+        }
+        // An ftyp inside a padding payload is not a top-level box; neither is a
+        // file-type box beyond the probe window evidence for this bounded check.
+        for (bytes in listOf(box("free", fileType), nearLimit + padding + fileType, box("mdat", fileType), wave())) {
+            assertThrows(StudioLocalMediaException::class.java) {
+                StudioLocalMedia.openSnapshot("clip.mp4", StudioLocalMediaKind.MP4_VIDEO, bytes.inputStream(), cache)
+            }
+        }
+    }
+
     @Test fun rejectsStaleOrOversizedSnapshotCopiesEvenIfMetadataClaimsOtherwise() = inCache { cache ->
         val wave = wave()
         assertThrows(StudioLocalMediaException::class.java) {
