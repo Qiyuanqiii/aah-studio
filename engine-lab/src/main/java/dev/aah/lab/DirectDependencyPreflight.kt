@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 private val taskPath = Regex(""":(?:([A-Za-z][A-Za-z0-9_-]{0,63}):)?(assemble(?:Debug|Release)?|build|test(?:DebugUnitTest|ReleaseUnitTest)?)""")
 private val namedTask = Regex("""(?<![\w:-])(?::[A-Za-z][A-Za-z0-9_-]{0,63}){1,6}(?![\w:-])""")
 private val bareGradleTask = Regex("""\bgradlew?(?:\.bat)?\s+([A-Za-z][A-Za-z0-9_-]{0,63})\b""")
+private val commandBoundary = Regex("""&&|\|\||[;,，。；！？]|(?<!\S)then(?=\s)|(?=(?<![\w:-])gradlew?(?:\.bat)?\s)""", RegexOption.IGNORE_CASE)
 // A task exclusion changes the graph and its argument is not another requested task.
 private const val exclusionSegment = """[A-Za-z][\w-]*(?:\.[\w-]+)*"""
 private val excludedTask = Regex(
@@ -25,25 +26,41 @@ private val literal = Regex(
 private val quotedString = Regex(""""[^"]*"|'[^']*'""")
 
 /** null selects the app's default build; an empty list deliberately skips the optional lookup. */
-internal fun StudioTaskRecord.dependencyTasks(): List<String>? {
+internal fun StudioTaskRecord.dependencyTasks(hasApp: () -> Boolean): List<String>? {
     if (!needsProjectBuild()) return emptyList()
     if (run?.kind == RunKind.BUILD) return null
-    val request = buildRequestText(task)
-    val exclusions = excludedTask.findAll(request).map { it.groupValues[1] }.toSet()
-    val command = if (exclusions.isEmpty()) request else excludedTask.replace(request, " ")
-    val named = namedTask.findAll(command).map { it.value }.take(9).toList()
-    val selected = named.ifEmpty { bareGradleTask.find(command)?.let { listOf(it.groupValues[1]) }.orEmpty() }
-    if (exclusions.isEmpty()) return selected.ifEmpty { null }
-    // These are scopes for the optional index lookup, never the tasks to execute. An exclusion
-    // removes its operand; it does not cancel production dependencies of the remaining build.
-    return selected.mapNotNull { target ->
-        val leaf = target.substringAfterLast(':')
-        when {
-            exclusions.any { if (':' in it) it.trimStart(':') == target.trimStart(':') else it == leaf } -> null
-            leaf == "build" -> target.removeSuffix("build") + "assemble" // production-only scope
-            else -> target
+    val selected = mutableListOf<String>()
+    var explicit = false
+    val defaultPrefix by lazy {
+        try {
+            if (hasApp()) ":app:" else ":"
+        } catch (_: IOException) {
+            null // An optional lookup cannot decide whether the excluded path is in scope.
         }
     }
+    val commands = task.lineSequence().flatMap { commandBoundary.splitToSequence(buildRequestText(it)) }
+    for (request in commands) {
+        val exclusions = excludedTask.findAll(request).map {
+            val path = it.groupValues[1]
+            if (':' in path) ":" + path.removePrefix(":") else path
+        }.toSet()
+        val command = if (exclusions.isEmpty()) request else excludedTask.replace(request, " ")
+        val bare = bareGradleTask.find(command)?.groupValues?.get(1)
+        val targets = listOfNotNull(bare).asSequence() + namedTask.findAll(command).map { it.value }
+        if (exclusions.isNotEmpty()) explicit = true
+        for (target in targets) {
+            explicit = true
+            val leaf = target.substringAfterLast(':')
+            if (leaf in exclusions) continue
+            val absolute = if (target.startsWith(':') || exclusions.none { ':' in it }) target
+                else (defaultPrefix ?: return emptyList()) + target
+            if (absolute in exclusions) continue
+            // The optional cache lookup still needs production dependencies when the graph changes.
+            selected += if (leaf == "build" && exclusions.isNotEmpty()) absolute.removeSuffix("build") + "assemble" else absolute
+            if (selected.size > 8) return emptyList()
+        }
+    }
+    return selected.takeIf { explicit }
 }
 
 internal data class DirectCacheReport(

@@ -18,7 +18,8 @@ class JavaBuildPreflightTest {
         val module = "$header\nrepositories { mavenCentral() }\ndependencies {\n" +
             "    testImplementation(\"$testOnly\")\n$production\n}"
         val files = mapOf(scriptPath to module)
-        return ready.checkDirectDependencies(record(task).dependencyTasks(), { false }, files::get) { hashes ->
+        val app = scriptPath.startsWith("app/")
+        return ready.checkDirectDependencies(record(task).dependencyTasks { app }, { app }, files::get) { hashes ->
             DirectCacheReport(1, "9.3.1", state, if (cached) emptyList() else hashes)
         }
     }
@@ -87,5 +88,31 @@ class JavaBuildPreflightTest {
         val shared = preflight(production = "    implementation '$testOnly'")
         assertTrue(shared.blocked)
         assertEquals(listOf(testOnly), shared.unindexed)
+    }
+
+    @Test fun unqualifiedTaskExclusionsMatchTheResolvedModule() {
+        for (exclude in listOf("-x :app:test", "--exclude-task=app:test", "-xapp:test")) {
+            assertSame(exclude, ready, preflight("test $exclude", scriptPath = "app/build.gradle"))
+            assertTrue(exclude, preflight("test $exclude", scriptPath = "build.gradle").blocked)
+        }
+        assertTrue(preflight("test -x :test", scriptPath = "app/build.gradle").blocked)
+        assertSame(ready, preflight("test -x :test", scriptPath = "build.gradle"))
+        assertTrue(preflight("test -x :other:test", scriptPath = "app/build.gradle").blocked)
+        val unreadable = record("test -x :app:test").dependencyTasks { throw java.io.IOException("unavailable") }
+        assertEquals(emptyList<String>(), unreadable)
+    }
+
+    @Test fun eachCommandHasItsOwnExclusionsAndBuildHint() {
+        for (separator in listOf(" && ", "; ", "\n", "，然后运行 ", " then run ")) {
+            assertTrue(preflight(":core:test -x test" + separator + "./gradlew :core:test").blocked)
+            assertTrue(preflight("test -x :app:test" + separator + "./gradlew test", scriptPath = "app/build.gradle").blocked)
+            assertTrue(preflight(":core:test" + separator + "./gradlew :core:build -x test").blocked)
+            val hint = preflight(":core:build -x test" + separator + "./gradlew :core:build")
+            assertFalse(hint.blocked)
+            assertEquals(listOf(testOnly), hint.unindexed)
+        }
+        assertSame(ready, preflight(":core:test -x test && ./gradlew :core:assemble"))
+        assertTrue(preflight(":core:test -x test\n运行 :core:test").blocked)
+        assertTrue(preflight(":then:test", scriptPath = "then/build.gradle").blocked)
     }
 }
