@@ -317,7 +317,9 @@ internal fun checkSvgDocument(text: String) {
     require(!text.contains("<!DOCTYPE", ignoreCase = true)) { "SVG 不允许外部声明" }
     var root = false
     val parser = javax.xml.parsers.SAXParserFactory.newInstance().apply { isNamespaceAware = true }.newSAXParser()
-    parser.parse(org.xml.sax.InputSource(text.reader()), object : org.xml.sax.helpers.DefaultHandler() {
+    // SAX receives decoded characters, not a byte stream: consume only an initial UTF-8
+    // signature for validation. Keep the original document unchanged for display and export.
+    parser.parse(org.xml.sax.InputSource(text.removePrefix("\uFEFF").reader()), object : org.xml.sax.helpers.DefaultHandler() {
         override fun startElement(uri: String, localName: String, qName: String, attributes: org.xml.sax.Attributes) {
             if (!root) {
                 require(localName == "svg" && uri == "http://www.w3.org/2000/svg") { "缺少有效 SVG 根元素或命名空间" }
