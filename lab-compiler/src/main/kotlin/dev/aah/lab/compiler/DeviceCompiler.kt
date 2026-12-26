@@ -207,6 +207,7 @@ class DeviceCompiler(context: Context) {
         val output = File(build, "test")
         val classes = File(output, "test-classes")
         val dexOutput = File(output, "test-dex")
+        val testClasspath = classpath + mainClasses + junit + sdk.androidJar
         var compiledNames: List<String>? = null
         cache.materialize("test", testKey, output) {
             val compiled = compileSourceFiles(
@@ -214,7 +215,7 @@ class DeviceCompiler(context: Context) {
                 compose = true, friendPaths = mainClasses,
             )
             val tests = classFiles(compiled).toList()
-            val names = testNames(tests)
+            val names = testNames(tests, testClasspath)
             compiledNames = names
             if (names.isEmpty()) return@materialize false
             val dex = dexCompose(tests.map { it.file }, dexClasspath + mainClasses + junit,
@@ -222,7 +223,7 @@ class DeviceCompiler(context: Context) {
             dex.length() in 1..TestIpc.MAX_DEX_BYTES.toLong()
         }
         // Rediscover the classes on every hit. Only the isolated runner can produce a result.
-        val names = compiledNames ?: testNames(classFiles(classDirectories(classes)).toList())
+        val names = compiledNames ?: testNames(classFiles(classDirectories(classes)).toList(), testClasspath)
         if (names.isEmpty()) return Result(
             "test", false, 0, 0, "No JUnit classes named *Test were found under app/src/test.", noTests = true,
         )
@@ -236,8 +237,8 @@ class DeviceCompiler(context: Context) {
 
     private fun classDirectories(root: File) = listOf(File(root, "kotlin"), File(root, "java")).filter(File::isDirectory)
 
-    private fun testNames(classes: List<CompiledClass>): List<String> {
-        val names = classes.filter { it.name.endsWith("Test") && '$' !in it.file.name }.map { it.name }.sorted()
+    private fun testNames(classes: List<CompiledClass>, classpath: List<File>): List<String> {
+        val names = compiledJUnitTargets(classes, classpath)
         require(names.size <= TestIpc.MAX_CLASSES && names.all {
             it.length <= TestIpc.MAX_CLASS_NAME && TestIpc.className.matches(it)
         }) { "Use at most ${TestIpc.MAX_CLASSES} valid JUnit test class names." }
@@ -302,8 +303,7 @@ class DeviceCompiler(context: Context) {
 
             stage = "test"
             val compiledTests = classFiles(testClasses).take(MAX_COMPILED_CLASSES + 1).toList()
-            val testNames = compiledTests.filter { it.name.endsWith("Test") && '$' !in it.file.name }
-                .map { it.name }.sorted()
+            val testNames = compiledJUnitTargets(compiledTests, mainClasses + libraries + bootClasspath)
             if (testNames.isEmpty()) return failed("No JUnit classes named *Test were found under src/test/java or src/test/kotlin.")
             require(testNames.size <= TestIpc.MAX_CLASSES) { "Use at most ${TestIpc.MAX_CLASSES} test classes." }
             require(testNames.all { it.length <= TestIpc.MAX_CLASS_NAME && TestIpc.className.matches(it) }) {
@@ -479,7 +479,6 @@ class DeviceCompiler(context: Context) {
         val javaCount get() = main.java.size + tests.java.size
         val kotlinCount get() = main.kotlin.size + tests.kotlin.size
     }
-    private data class CompiledClass(val name: String, val file: File)
     private class SourceBudget(var files: Int = 0, var directories: Int = 0, var bytes: Int = 0)
 
     private fun readProjectFile(workspace: File, path: String): String {
