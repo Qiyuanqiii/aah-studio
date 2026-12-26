@@ -10,9 +10,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class AahPublicRefusalTest {
+    @get:Rule val files = TemporaryFolder()
     private val note = "I can’t open that document. Please choose a file first."
     private fun refusal(text: JsonElement) = buildJsonObject {
         put("type", "refusal"); put("refusal", text)
@@ -130,6 +133,47 @@ class AahPublicRefusalTest {
             assertEquals("failed", result.status)
             assertFalse(note in result.message)
         }
+    }
+
+    @Test fun redactsAcrossRefusalPartsAndTheDisplayBoundaryBeforeSavingTheFailure() = runBlocking {
+        val key = "custom!credential.that.crosses.the.limit"
+        val prefix = "a".repeat(279) + "📄" + "b".repeat(100)
+        val scope = StudioTaskScope(TaskMode.PROJECT, "content://test/tree/project", "https://example.test/responses", "fixture")
+        val run = StudioRun(RunKind.MODEL, "Files", ApprovalMode.AUTO, phase = RunPhase.ACTIVE)
+        val file = files.root.resolve("task.json")
+        val task = StudioTaskExecution(StudioTaskStore(file), StudioTaskRecord(scope, "Read a file", run = run))
+        task.start()
+        var requests = 0
+        val result = AahEngine.withTransport(redactionKey = key) {
+            requests++
+            AahResponse(JsonArray(listOf(message(refusal(JsonPrimitive(prefix + key.take(6)))),
+                message(refusal(JsonPrimitive(key.drop(6) + "!"))))))
+        }.run(aahTestTurn(mode = TaskMode.PROJECT, repair = { error("Unexpected repair") },
+            log = { line -> task.checkpoint { it.note(line) } }))
+        val expected = prefix + "[credential]!"
+        assertEquals(RunResult("refused", expected), result)
+        assertEquals(1, requests)
+        val failure = assertThrows(IllegalStateException::class.java) {
+            run.requireCompletedModelResult(result, true, RelayFailure.upstream(503), "failed")
+        }
+        val reason = requireNotNull(failure.message)
+        task.checkpoint { it.copy(reason = reason).note(reason) }
+        task.finish(StudioTaskStatus.FAILED, reason)
+        val restored = requireNotNull(StudioTaskStore(file).load())
+        assertEquals(StudioTaskStatus.FAILED, restored.status)
+        assertEquals(expected, restored.run?.reason)
+        assertEquals("AAH 回合已开始\n$expected\n", restored.run?.log)
+        assertEquals("a".repeat(279), restored.endNote)
+        assertFalse(file.readText().contains(key.take(6)))
+    }
+
+    @Test fun redactsBeforeApplyingTheLongerFinalAnswerLimitToo() = runBlocking {
+        val key = "custom!credential.that.crosses.the.limit"
+        val prefix = "x".repeat(16 * 1024 - 20)
+        val result = AahEngine.withTransport(redactionKey = key) {
+            AahResponse(JsonArray(listOf(aahTestMessage(prefix + key))))
+        }.run(aahTestTurn())
+        assertEquals(RunResult("completed", prefix + "[credential]"), result)
     }
 
     @Test fun appliesTheExistingUnicodeSafeUserFacingDisplayLimitToRefusals() = runBlocking {

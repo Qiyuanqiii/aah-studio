@@ -12,6 +12,7 @@ internal const val AAH_REFUSED = "refused"
 internal class AahEngine private constructor(
     private val reportLocalLimit: (String) -> Unit,
     private val transport: Transport,
+    private val redactionKey: String = "",
 ) : AgentEngine {
     private fun interface Transport {
         suspend fun request(request: ModelRequest): AahResponse
@@ -21,8 +22,9 @@ internal class AahEngine private constructor(
         this(reportLocalLimit, Transport { AahResponse(request(it.body)) })
 
     companion object {
-        fun withTransport(reportLocalLimit: (String) -> Unit = {}, request: suspend (ModelRequest) -> AahResponse) =
-            AahEngine(reportLocalLimit, Transport { request(it) })
+        fun withTransport(reportLocalLimit: (String) -> Unit = {}, redactionKey: String = "",
+            request: suspend (ModelRequest) -> AahResponse) =
+            AahEngine(reportLocalLimit, Transport { request(it) }, redactionKey)
     }
 
     override suspend fun run(turn: AgentTurn): RunResult {
@@ -121,7 +123,9 @@ internal class AahEngine private constructor(
         transport.request(responses.measuredRequest(limit))
     }
 
-    private fun displayedAnswer(answer: String, limit: Int = 16 * 1024): String {
+    private fun displayedAnswer(raw: String, limit: Int = 16 * 1024): String {
+        // Redact the joined response before either display limit can split a credential.
+        val answer = redactTaskText(raw, redactionKey)
         if (answer.length <= limit) return answer
         val marker = "\n[答复已截断]"
         return answer.take(limit - marker.length).dropLastWhile(Character::isHighSurrogate) + marker

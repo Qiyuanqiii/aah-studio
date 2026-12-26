@@ -596,7 +596,7 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
         reason: String? = null,
         work: StudioPublicWorkAttempt? = null,
     ) {
-        val note = reason?.let { redactTaskText(it).take(280) }
+        val note = reason?.let { redactTaskText(it).take(280).trimEnd(Char::isHighSurrogate) }
         if (!started && status == StudioTaskStatus.CANCELLED && record.status == StudioTaskStatus.RUNNING) {
             current.value = record.copy(status = status, receipts = emptyList(), endNote = note)
         } else {

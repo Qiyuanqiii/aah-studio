@@ -226,6 +226,7 @@ class CodexProvider @JvmOverloads internal constructor(
     // An unsent failure must supersede the previous attempt before Studio classifies the run.
     internal fun aahEngine() = AahEngine.withTransport(
         reportLocalLimit = { detail -> recordFailure(RelayFailure(RelayFailureKind.LOCAL_REQUEST, 413, detail)) },
+        redactionKey = liveTextRedactionKey,
         request = ::respond,
     )
 
