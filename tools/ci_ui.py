@@ -38,16 +38,18 @@ def shell(*args):
     return adb("shell", *args).decode("utf-8").strip()
 
 
-def configure(size, density, width):
+def configure(size, density, width, log):
     shell("wm", "user-rotation", "lock", "0")
     shell("wm", "size", size)
     shell("wm", "density", density)
+    pixels = "x".join(map(str, sorted(map(int, size.split("x")), reverse=True)))
+    orientation = "port" if width < 600 else "land"
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         config = shell("am", "get-config").splitlines()[0]
-        orientation = "port" if width < 600 else "land"
-        if f"-w{width}dp-" in config and f"-{orientation}-" in config:
-            return config
+        log.write_text(config + "\n", encoding="utf-8")
+        if all(item in config for item in (f"-w{width}dp-", f"-{orientation}-", f"-{pixels}-")):
+            return
         time.sleep(0.25)
     raise RuntimeError(f"Display did not switch to {size} at {density} dpi: {config}")
 
@@ -55,26 +57,30 @@ def configure(size, density, width):
 def screenshots(token, profile, size):
     # Only read files from this invocation. Never upload the app's entire cache.
     names = set()
+    issues = []
     for file in shell("run-as", "dev.aah", "ls", "cache").splitlines():
         if match := re.fullmatch(rf"studio-ui-{token}-([a-z0-9-]+)\.png", file):
             name = match[1]
             data = adb("exec-out", "run-as", "dev.aah", "cat", f"cache/{file}")
-            if (not data.startswith(b"\x89PNG\r\n\x1a\n") or
-                    struct.unpack(">II", data[16:24]) != tuple(map(int, size.split("x")))):
-                raise ValueError(f"Invalid screenshot or unexpected display size: {name}")
+            if not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) < 24:
+                issues.append(f"{name}: invalid PNG")
+                continue
             (OUTPUT / f"{profile}-{name}.png").write_bytes(data)
+            actual = "x".join(map(str, struct.unpack(">II", data[16:24])))
+            if actual != size:
+                issues.append(f"{name}: expected {size}, got {actual}")
             names.add(name)
+    if issues:
+        raise ValueError(", ".join(issues))
     return names
 
 
 def exercise(profile, cases, size, density, width, extra_shots):
-    config = configure(size, density, width)
     token = f"{profile}-{secrets.token_hex(4)}"
     log = OUTPUT / f"{profile}.log"
+    configure(size, density, width, log)
     selection = ",".join("dev.aah." + case for case in cases)
-    with log.open("wb") as out:
-        out.write((config + "\n").encode())
-        out.flush()
+    with log.open("ab") as out:
         result = subprocess.run([
             "adb", "-e", "shell", "am", "instrument", "-w", "-r", "-e", "class", selection,
             "-e", "studioUi", "true", "-e", "studioUiEmpty", "true", "-e", "studioUiShots", "true",

@@ -118,6 +118,8 @@ jobs:
           api-level: 35
           target: default
           arch: x86_64
+          # The default 320x640 AVD clamps the requested phone display to 1080x1920.
+          profile: pixel_5
           ram-size: 4096M
           disk-size: 4096M
           disable-animations: true
