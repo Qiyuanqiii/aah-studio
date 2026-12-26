@@ -24,6 +24,28 @@ class DeviceAlarmToolsTest {
         }
     }
 
+    @Test fun nextAlarmUsesTheEarliestStrictlyFutureInstantInAnOverlap() {
+        val alarm = parseAlarmTime(Json.parseToJsonElement("""{"hour":1,"minute":30}""").jsonObject)
+        fun ny(time: String) = ZonedDateTime.parse("2026-11-${time}[America/New_York]")
+        for ((now, expected) in listOf(
+            "01T01:10-04:00" to "01T01:30-04:00",
+            "01T01:30-04:00" to "01T01:30-05:00",
+            "01T01:40-04:00" to "01T01:30-05:00",
+            "01T01:10-05:00" to "01T01:30-05:00",
+            "01T01:30-05:00" to "02T01:30-05:00",
+        )) assertEquals("requested at $now", ny(expected), alarm.nextOccurrence(ny(now)))
+    }
+
+    @Test fun nextAlarmHandlesAHalfHourOverlapAndRetainsSpringGapPolicy() {
+        val now = ZonedDateTime.parse("2026-04-05T01:50+11:00[Australia/Lord_Howe]")
+        assertEquals(ZonedDateTime.parse("2026-04-05T01:45+10:30[Australia/Lord_Howe]"),
+            DeviceAlarmTime(1, 45).nextOccurrence(now))
+
+        val beforeGap = ZonedDateTime.parse("2026-03-08T01:55-05:00[America/New_York]")
+        val shifted = ZonedDateTime.parse("2026-03-08T03:30-04:00[America/New_York]")
+        assertEquals(shifted, DeviceAlarmTime(2, 30).nextOccurrence(beforeGap))
+    }
+
     @Test fun miuiOnlySelectsTheSwitchInTheUniqueMatchingAlarmRow() {
         val other = row("0.0", "Existing alarm", checked = true)
         val target = row("0.1", "AAH-new", checked = false)
