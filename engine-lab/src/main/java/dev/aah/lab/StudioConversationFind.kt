@@ -1,0 +1,174 @@
+package dev.aah.lab
+
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+
+internal data class StudioFindRequest(
+    val session: String,
+    val initialTerm: String,
+    val changeId: String,
+    val question: String,
+    val liveText: String?,
+) {
+    fun matches(record: StudioTaskRecord?) =
+        record != null && record.sessionId == session && record.changeId == changeId
+}
+
+// Keep counts rather than a copy of every message or an object per occurrence.
+internal data class StudioFindGroup(val changeId: String, val fromUser: Boolean, val count: Int)
+internal data class StudioFindIndex(val groups: List<StudioFindGroup>) {
+    private val ends = IntArray(groups.size).apply {
+        var total = 0
+        groups.forEachIndexed { index, group ->
+            total = Math.addExact(total, group.count)
+            this[index] = total
+        }
+    }
+    val total = ends.lastOrNull() ?: 0
+
+    fun position(index: Int): Pair<StudioFindGroup, Int> {
+        require(index in 0 until total)
+        val group = ends.lowerBound(index + 1)
+        return groups[group] to (index - ends.getOrElse(group - 1) { 0 })
+    }
+}
+
+private fun IntArray.lowerBound(value: Int): Int {
+    val result = binarySearch(value)
+    return if (result < 0) result.inv() else result
+}
+
+// Literal, case-insensitive KMP. A long repeated prefix or a message without hits must
+// also be cancellable. Reset after each full match to preserve non-overlapping results.
+internal class StudioFindPattern(private val term: String) {
+    private val prefix = IntArray(term.length)
+
+    private fun advance(matched: Int, char: Char): Int {
+        var length = matched
+        while (length > 0 && !term[length].equals(char, ignoreCase = true)) length = prefix[length - 1]
+        return if (term[length].equals(char, ignoreCase = true)) length + 1 else 0
+    }
+
+    init {
+        for (i in 1 until term.length) prefix[i] = advance(prefix[i - 1], term[i])
+    }
+
+    suspend fun scan(text: String, onMatch: ((Int) -> Unit)? = null): Int {
+        if (term.isEmpty() || term.length > text.length) return 0
+        val context = currentCoroutineContext()
+        var matched = 0
+        var count = 0
+        for (i in text.indices) {
+            if (i % 1024 == 0) context.ensureActive()
+            matched = advance(matched, text[i])
+            if (matched == term.length) {
+                onMatch?.invoke(i + 1 - matched)
+                count++
+                matched = 0
+            }
+        }
+        return count
+    }
+}
+
+private fun StudioFindRequest.display(turn: StudioConversationTurn): StudioConversationTurn {
+    // Empty is a snapshot of a running turn before its first token. Only null means read the ledger.
+    val answer = if (turn.changeId == changeId) liveText ?: turn.reply else turn.reply
+    return turn.copy(task = redactTaskText(turn.task), reply = answer?.let { redactTaskText(it) })
+}
+
+internal suspend fun StudioTaskStore.findInConversation(
+    scope: StudioTaskScope, request: StudioFindRequest, term: String,
+): StudioFindIndex {
+    if (term.isBlank()) return StudioFindIndex(emptyList())
+    val pattern = StudioFindPattern(term)
+    val groups = mutableListOf<StudioFindGroup>()
+    val seen = hashSetOf<String>()
+    var cursor: String? = null
+    do {
+        currentCoroutineContext().ensureActive()
+        val page = conversationPage(scope, request.session, before = cursor)
+        for (raw in page.turns.asReversed()) {
+            currentCoroutineContext().ensureActive()
+            if (!seen.add(raw.changeId)) continue
+            val turn = request.display(raw)
+            suspend fun add(text: String?, user: Boolean) {
+                val count = text?.let { pattern.scan(it) } ?: 0
+                if (count > 0) groups += StudioFindGroup(turn.changeId, user, count)
+            }
+            // Same order as the conversation history snippet: newest turn, question before answer.
+            add(turn.task, true)
+            add(turn.reply, false)
+        }
+        cursor = page.before
+    } while (cursor != null && cursor !in seen)
+    return StudioFindIndex(groups)
+}
+
+internal fun StudioTaskStore.readFindTurn(
+    scope: StudioTaskScope, request: StudioFindRequest, group: StudioFindGroup,
+): StudioConversationTurn? {
+    // The ledger cursor is inclusive. Check the identity again after any concurrent history edits.
+    val turn = conversationPage(scope, request.session, before = group.changeId, limit = 1)
+        .turns.singleOrNull()?.takeIf { it.changeId == group.changeId } ?: return null
+    return request.display(turn)
+}
+
+// Keep one compact offset array for the displayed message, shared across next/previous.
+internal class StudioFindMessage(val question: String, val text: String, val offsets: IntArray) {
+    fun window(occurrence: Int, length: Int): StudioFindWindow {
+        // Bound layout work even for alternating hits that cannot share a highlight span.
+        val start = offsets.getOrNull(occurrence - 64) ?: 0
+        val end = offsets.getOrNull(occurrence + 129) ?: text.length
+        return studioFindWindow(text, offsets[occurrence], length, start, end)
+    }
+}
+
+internal suspend fun StudioTaskStore.readFindMessage(
+    scope: StudioTaskScope, request: StudioFindRequest, group: StudioFindGroup, term: String,
+): StudioFindMessage? {
+    currentCoroutineContext().ensureActive()
+    val turn = readFindTurn(scope, request, group) ?: return null
+    val text = if (group.fromUser) turn.task else turn.reply ?: return null
+    val offsets = IntArray(group.count)
+    var next = 0
+    val count = StudioFindPattern(term).scan(text) {
+        if (next < offsets.size) offsets[next++] = it
+    }
+    if (count != group.count) return null
+    return StudioFindMessage(turn.task.take(160), text, offsets)
+}
+
+internal data class StudioFindWindow(val text: String, val start: Int, val selected: Int)
+
+// The previous hits may be hundreds of thousands of characters away. Seek straight to
+// the window, then merge adjacent equal highlights so dense results stay cheap to lay out.
+internal fun StudioFindWindow.forEachHighlight(
+    offsets: IntArray, length: Int, highlight: (start: Int, end: Int, selected: Boolean) -> Unit,
+) {
+    var i = offsets.lowerBound(start)
+    val last = text.length - length
+    while (i < offsets.size) {
+        val from = offsets[i++] - start
+        if (from > last) break
+        var end = from + length
+        if (from != selected) {
+            while (i < offsets.size && end <= last && end != selected && offsets[i] - start == end) {
+                end += length
+                i++
+            }
+        }
+        highlight(from, end, from == selected)
+    }
+}
+
+// Keep the entire match together, even across archive page boundaries or a long unbroken line.
+internal fun studioFindWindow(
+    text: String, offset: Int, length: Int, lower: Int = 0, upper: Int = text.length,
+): StudioFindWindow {
+    var start = (offset - 2048).coerceAtLeast(lower)
+    var end = (offset + length + 4096).coerceAtMost(upper)
+    if (start > 0 && text[start].isLowSurrogate()) start--
+    if (end < text.length && text[end].isLowSurrogate()) end++
+    return StudioFindWindow(text.substring(start, end), start, offset - start)
+}

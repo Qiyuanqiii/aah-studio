@@ -58,6 +58,7 @@ internal fun StudioDeskFrame(
     panel: Pair<StudioPage, String>?,
     overlays: @Composable (Pair<StudioPage, String>) -> Unit,
     onHistory: (() -> Unit)?,
+    onFind: (() -> Unit)?,
     onReturn: () -> Unit,
     sessions: List<StudioTaskSummary>,
     selectedId: String?,
@@ -100,6 +101,7 @@ internal fun StudioDeskFrame(
                     panel = panel?.first,
                     dismiss = if (permanentSidebar) null else ::closeDrawer,
                     onHistory = onHistory?.let { history -> { closeDrawer(); history() } },
+                    onFind = onFind?.let { find -> { closeDrawer(); find() } },
                     sessions = sessions, selectedId = selectedId,
                     onSelect = { closeDrawer(); onSelect(it) },
                     taskTitle = taskTitle,
@@ -159,6 +161,7 @@ private fun DeskSidebar(
     panel: StudioPage?,
     dismiss: (() -> Unit)?,
     onHistory: (() -> Unit)?,
+    onFind: (() -> Unit)?,
     taskTitle: String,
     activeTask: Boolean,
     sessions: List<StudioTaskSummary>,
@@ -202,6 +205,7 @@ private fun DeskSidebar(
                     verticalAlignment = Alignment.CenterVertically) {
                     Text("最近对话", Modifier.weight(1f).semantics { heading() },
                         style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    if (onFind != null) StudioIconButton(StudioSymbol.Search, "搜索当前对话", onClick = onFind)
                     if (onHistory != null) {
                         StudioIconButton(StudioSymbol.History, "历史对话", enabled = canChangeProject, onClick = onHistory)
                     }
