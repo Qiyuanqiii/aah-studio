@@ -3,7 +3,9 @@ package dev.aah.lab
 import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.dircache.DirCacheEditor
 import org.eclipse.jgit.dircache.DirCacheEntry
+import org.eclipse.jgit.lib.Constants
 import org.eclipse.jgit.lib.FileMode
+import org.eclipse.jgit.lib.ObjectInserter
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -119,10 +121,14 @@ class ProjectGitStatusTest {
             assertEquals(" A $path", readStatus(project))
             assertEquals("", patch(true))
             assertTrue("new file mode" in patch(false))
-            file.writeText("first line\n")
+            project.resolve(".git/info").mkdirs()
+            project.resolve(".git/info/attributes").writeText("nested/*.txt text eol=lf\n")
+            file.writeText("first line\r\n")
             project.resolve("nested/untracked.txt").writeText("not part of the patch\n")
             val working = patch(false)
-            assertTrue(working, "--- /dev/null\n+++ b/$path" in working && "+first line" in working)
+            assertTrue(working, "--- /dev/null\n+++ b/$path" in working && "+first line\n" in working)
+            assertEquals("", patch(true))
+            assertEquals("first line\r\n", file.readText())
             assertFalse(working, "untracked" in working)
             assertEquals(working, patch(false, "nested"))
             assertEquals("", patch(false, "nested/untracked.txt"))
@@ -309,19 +315,56 @@ class ProjectGitStatusTest {
         }
     }
 
-    @Test fun replacingTextWithALargeBinaryFileStillShowsTheBinaryMarker() {
+    @Test fun explicitTextUsesTheNormalizedBlobEvenWithAnEarlyOrLateNul() {
         val project = temporary.newFolder()
         Git.init().setDirectory(project).call().use { git ->
             project.resolve(".gitattributes").writeText("*.dat text eol=lf\n")
             val file = project.resolve("asset.dat")
             file.writeText("placeholder\n")
             git.add().addFilepattern(".").call()
-            // Above JGit's small-content buffer, it hashes binary working input unchanged.
-            val binary = byteArrayOf(0) + ByteArray(70_000) { 65 } + "\r\n".toByteArray()
-            file.writeBytes(binary)
-            val patch = reader().diff(project.entry(), false, "asset.dat", 0).text
-            assertTrue(patch, "Binary files differ" in patch)
-            assertArrayEquals(binary, file.readBytes())
+            for (nul in listOf(0, 70 * 1024)) {
+                val body = ByteArray(72 * 1024) { 65 }.apply { this[nul] = 0 }
+                val raw = body + "\r\n".toByteArray()
+                val normalized = body + '\n'.code.toByte()
+                val expected = ObjectInserter.Formatter().use { it.idFor(Constants.OBJ_BLOB, normalized) }
+                file.writeBytes(raw)
+                val index = project.resolve(".git/index").readBytes()
+                val patch = reader().diff(project.entry(), false, file.name, 0).text
+                assertTrue(patch, "Binary files differ" in patch)
+                assertTrue(patch, ".." + expected.name.take(7) in patch)
+                assertArrayEquals(raw, file.readBytes())
+                assertArrayEquals(index, project.resolve(".git/index").readBytes())
+                file.writeBytes(normalized)
+                git.add().addFilepattern(file.name).call()
+                git.commit().setMessage("normalized").setAuthor("Test", "test@example.com").call()
+                file.writeBytes(raw)
+                assertEquals("", readStatus(project))
+                assertEquals("", reader().diff(project.entry(), false, file.name, 0).text)
+            }
+        }
+    }
+
+    @Test fun unsupportedWorkingTreeEncodingCannotPublishAnEolOnlyPreview() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            val dir = project.resolve("docs").apply { mkdir() }
+            val file = dir.resolve("asset.dat").apply { writeText("staged\n") }
+            val attrs = dir.resolve(".gitattributes").apply { writeText("*.dat text eol=lf working-tree-encoding=UTF-8\n") }
+            git.add().addFilepattern(".").call()
+            attrs.writeText("*.dat text eol=lf working-tree-encoding=UTF-16LE\n")
+            val raw = "\u0D15\n".toByteArray(Charsets.UTF_16LE)
+            file.writeBytes(raw)
+            val index = project.resolve(".git/index").readBytes()
+            val path = "docs/asset.dat"
+            val error = assertThrows(ProjectAccessException::class.java) {
+                reader().diff(project.entry(), false, path, 0)
+            }
+            assertTrue(error.message.orEmpty().contains("working-tree-encoding"))
+            assertTrue(error.message.orEmpty().contains(path))
+            assertThrows(ProjectAccessException::class.java) { readStatus(project) }
+            assertTrue("+staged\n" in reader().diff(project.entry(), true, path, 0).text)
+            assertArrayEquals(index, project.resolve(".git/index").readBytes())
+            assertArrayEquals(raw, file.readBytes())
         }
     }
 

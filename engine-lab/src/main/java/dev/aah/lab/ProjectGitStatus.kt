@@ -23,7 +23,6 @@ import org.eclipse.jgit.treewalk.CanonicalTreeParser
 import org.eclipse.jgit.treewalk.EmptyTreeIterator
 import org.eclipse.jgit.treewalk.TreeWalk
 import org.eclipse.jgit.treewalk.WorkingTreeIterator
-import org.eclipse.jgit.treewalk.WorkingTreeOptions
 import org.eclipse.jgit.treewalk.filter.PathFilterGroup
 import org.eclipse.jgit.treewalk.filter.TreeFilter
 import org.eclipse.jgit.util.FS
@@ -531,21 +530,18 @@ internal class ProjectGitStatus(
             }
     }
 
-    private inner class ProviderTreeIterator : WorkingTreeIterator {
+    private inner class ProviderTreeIterator : GitCheckinIterator {
         private val patchContents: MutableMap<String, PatchContent>?
         var omitted: MutableSet<String>? = null
 
         constructor(repository: Repository, entries: Array<Entry>, patchContents: MutableMap<String, PatchContent>? = mutableMapOf()) :
-            super(repository.config.get(WorkingTreeOptions.KEY)) {
+            super(repository, entries) {
             this.patchContents = patchContents
-            init(entries)
-            initRootIterator(repository)
         }
 
-        constructor(parent: ProviderTreeIterator, entries: Array<Entry>) : super(parent) {
+        constructor(parent: ProviderTreeIterator, entries: Array<Entry>) : super(parent, entries) {
             patchContents = parent.patchContents
             omitted = parent.omitted
-            init(entries)
         }
 
         override fun createSubtreeIterator(reader: ObjectReader?): AbstractTreeIterator {
@@ -559,12 +555,6 @@ internal class ProjectGitStatus(
             ))
         }
 
-        override fun compareMetadata(entry: DirCacheEntry): MetadataDiff = when {
-            entry.isAssumeValid -> MetadataDiff.EQUAL
-            (entry.rawMode and FileMode.TYPE_MASK) != (entryRawMode and FileMode.TYPE_MASK) -> MetadataDiff.DIFFER_BY_METADATA
-            else -> MetadataDiff.DIFFER_BY_TIMESTAMP // SAF metadata cannot be compared to the repository's stat cache.
-        }
-
         // DiffFormatter compares with an index/attribute-aware walk, then reopens each
         // changed path with a worktree-only walk. Keep the check-in conversion and byte
         // length from the comparison, not the checkout bytes or a global newline rule.
@@ -574,8 +564,7 @@ internal class ProjectGitStatus(
             // automatic text guess missed a real modification. Do not open the file again.
             val statusOnly = patchContents == null
             if (file != null && entry != null && !entry.isAssumeValid && !entry.isSkipWorkTree &&
-                entryFileMode != FileMode.TREE &&
-                (omitted != null || (statusOnly && eolStreamType == CoreConfig.EolStreamType.AUTO_LF))) {
+                entryFileMode != FileMode.TREE && eolStreamType == CoreConfig.EolStreamType.AUTO_LF) {
                 file.watchLength = entryLength
             }
             val modified = super.isModified(entry, forceContentCheck, reader)
@@ -626,13 +615,6 @@ internal class ProjectGitStatus(
 
         private fun changedPatch(): Nothing {
             throw ProjectAccessException("读取期间 Git 工作区文件发生变化：$entryPathString，请重新读取差异")
-        }
-
-        override fun getCleanFilterCommand(): String? {
-            if (super.getCleanFilterCommand() != null) {
-                throw UncheckedIOException(ProjectAccessException("Git 工作区文件 ${entryPathString} 需要运行外部内容过滤器"))
-            }
-            return null
         }
     }
 
