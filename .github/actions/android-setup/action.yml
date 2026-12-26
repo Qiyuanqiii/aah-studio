@@ -1,0 +1,43 @@
+name: AAH Android build tools
+description: Prepare the pinned SDK, NDK, runtime downloads and Codex for one ABI.
+inputs:
+  abi:
+    description: Target Android ABI
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+    - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with:
+        distribution: temurin
+        java-version: "17"
+    - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+    - name: Prepare Android SDK and NDK
+      shell: bash
+      env:
+        BUILD_TOOLS: 36.0.0
+        NDK_VERSION: 27.3.13750724
+      run: |
+        "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+          "platforms;android-36" "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION"
+        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+        echo "$ANDROID_HOME/build-tools/$BUILD_TOOLS" >> "$GITHUB_PATH"
+
+    - name: Cache pinned downloads by ABI
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cache/aah-engine
+          ~/.cache/aah-kotlin-runtime
+          ~/.cache/aah-aapt2
+        key: termux-${{ inputs.abi }}-${{ hashFiles('engine-lab/tools/prepare_codex.py', 'tools/kotlin-runtime/prepare_jre.py', 'tools/apk-pack/prepare_aapt2.py', 'tools/apk-pack/termux-packages.json') }}
+
+    - name: Prepare Codex and OpenSSL
+      shell: bash
+      env:
+        ABI: ${{ inputs.abi }}
+      run: python engine-lab/tools/prepare_codex.py --abi "$ABI"
