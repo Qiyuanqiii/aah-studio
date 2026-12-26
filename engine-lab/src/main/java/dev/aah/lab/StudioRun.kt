@@ -70,6 +70,8 @@ internal data class StudioRun(
     val stepProjectId: String? = null,
     val touchedProjectIds: Set<String> = emptySet(),
     val requestMetrics: Map<ModelRequestKind, StudioRequestMetrics> = emptyMap(),
+    // Assigned by the task store when a turn joins the queue, not by the wall clock.
+    val queueOrder: Long? = null,
 ) {
     init { require(!releaseBuild || kind == RunKind.BUILD) { "仅手动构建可选择自有签名" } }
 
@@ -104,6 +106,7 @@ internal data class StudioRun(
         put("minutes", minutes)
         put("rounds", rounds)
         put("queued", queued)
+        queueOrder?.let { put("queueOrder", it) }
         put("phase", phase.name)
         put("attempt", attempt)
         put("elapsed", elapsed)
@@ -141,6 +144,7 @@ internal data class StudioRun(
             minutes = value.getValue("minutes").jsonPrimitive.int,
             rounds = value.getValue("rounds").jsonPrimitive.int,
             queued = value.getValue("queued").jsonPrimitive.long,
+            queueOrder = value["queueOrder"]?.jsonPrimitive?.long,
             phase = RunPhase.valueOf(value.getValue("phase").jsonPrimitive.content),
             attempt = value.getValue("attempt").jsonPrimitive.int,
             elapsed = value.getValue("elapsed").jsonPrimitive.long,

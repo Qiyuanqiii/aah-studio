@@ -331,7 +331,17 @@ internal class StudioTaskStore @JvmOverloads constructor(
         val next = if (starting && record.restarted) checkNotNull(sameTurn).copy(restarted = true) else record
         val sideEffect = sameTurn?.sideEffect ?: next.sideEffect
         val saved = next.copy(
-            run = next.run?.copy(phase = next.phase),
+            run = next.run?.let { run ->
+                // The same store lock serializes admission and writes the rank atomically with the turn.
+                // Deliberate resume joins the tail. A checkpoint or read-only crash recovery keeps its slot.
+                val admitted = next.phase == RunPhase.QUEUED && (sameTurn == null || sameTurn.run?.phase?.group == 1)
+                val order = if (admitted) {
+                    val last = state.records.asSequence().filter { it.status == StudioTaskStatus.RUNNING }
+                        .mapNotNull { it.run?.queueOrder }.maxOrNull() ?: 0L
+                    Math.addExact(last, 1L)
+                } else sameTurn?.run?.queueOrder ?: run.queueOrder
+                run.copy(phase = next.phase, queueOrder = order)
+            },
             updatedAtMillis = System.currentTimeMillis(),
             gradleJobs = previous?.gradleJobs ?: next.gradleJobs.takeLast(MAX_GRADLE_JOB_REFS),
             sideEffect = sideEffect,
