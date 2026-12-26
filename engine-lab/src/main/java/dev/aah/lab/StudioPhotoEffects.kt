@@ -57,6 +57,7 @@ internal data class StudioPhotoFrame(
     val image: ImageBitmap, val effects: StudioPhotoEffects, val crop: StudioPhotoCrop,
 )
 
+internal val LocalStudioSystemWallpaperVisible = compositionLocalOf { false }
 internal val LocalStudioPhoto = compositionLocalOf<StudioPhotoFrame?> { null }
 
 // Keep more of the photo visible in open areas than behind small labels and messages.
@@ -67,9 +68,13 @@ internal fun studioPhotoBackingAlpha(photoAlpha: Float, maxPhotoAlpha: Float): F
 internal fun Modifier.studioPhotoBacking(
     horizontal: Dp = 0.dp, vertical: Dp = 0.dp, maxPhotoAlpha: Float = .20f,
 ): Modifier {
-    val photo = LocalStudioPhoto.current ?: return this
     val visual = LocalStudioVisuals.current
-    val alpha = studioPhotoBackingAlpha(photo.effects.alpha(visual.isDark), maxPhotoAlpha)
+    val alpha = if (LocalStudioSystemWallpaperVisible.current) {
+        systemWallpaperBacking(visual.mode, LocalStudioSystemWallpaper.current.brightness)
+    } else {
+        val photo = LocalStudioPhoto.current ?: return this
+        studioPhotoBackingAlpha(photo.effects.alpha(visual.isDark), maxPhotoAlpha)
+    }
     if (alpha == 0f) return this
     val color = visual.colors.background.copy(alpha = alpha)
     val shape = if (horizontal == 0.dp) RectangleShape else MaterialTheme.shapes.medium
