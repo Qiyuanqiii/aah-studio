@@ -36,7 +36,8 @@ internal fun readProjectDirectoryPages(
     if (count <= 0) return current
     val entries = current.files.toMutableList()
     var after = current.after
-    for (i in 0 until count) {
+    var remaining = count
+    while (remaining-- > 0) {
         val page = list(target, after.orEmpty())
         entries.addAll(page.files)
         after = page.after

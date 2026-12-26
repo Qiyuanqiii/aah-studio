@@ -19,7 +19,12 @@ internal enum class RunKind { MODEL, BUILD, TEST }
 internal const val STUDIO_FAILURE_LIMIT = 400
 internal const val STUDIO_RETRY_NOTE = "手动重试 · 保留上次执行回执"
 
-internal class TaskHold(val phase: RunPhase, reason: String) : CancellationException(reason)
+internal class TaskHold(val phase: RunPhase, reason: String) : CancellationException(reason) {
+    // Retain the failure site without chaining an exception whose message may contain private data.
+    constructor(phase: RunPhase, safeReason: String, failure: Throwable) : this(phase, safeReason) {
+        stackTrace = failure.stackTrace
+    }
+}
 
 internal fun studioDigest(value: String) = value.toByteArray().studioDigest()
 internal fun ByteArray.studioDigest() = MessageDigest.getInstance("SHA-256").digest(this).toHexString()

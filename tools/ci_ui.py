@@ -6,7 +6,10 @@ import struct
 import subprocess
 import time
 
-from verify_ci_results import check_instrumentation
+if __package__:
+    from .verify_ci_results import check_instrumentation
+else:
+    from verify_ci_results import check_instrumentation
 
 
 SHARED = [
@@ -36,6 +39,34 @@ def adb(*args):
 
 def shell(*args):
     return adb("shell", *args).decode("utf-8").strip()
+
+
+def await_launcher():
+    """Require a responsive home screen before starting instrumentation on the API 35 image."""
+    shell("am", "wait-for-broadcast-idle")
+    deadline = time.monotonic() + 30
+    restarted = False
+    ready = False
+    focus = ""
+    while time.monotonic() < deadline:
+        windows = shell("dumpsys", "window", "displays")
+        focus = next((line.strip() for line in windows.splitlines() if "mCurrentFocus=" in line), "")
+        if " u0 com.android.launcher3/" in focus:
+            if ready:
+                return
+            ready = True
+        else:
+            ready = False
+            # Only the disposable AOSP launcher may be recovered. Never dismiss an app failure.
+            if focus.endswith(" u0 Application Not Responding: com.android.launcher3}") and not restarted:
+                print("- Quickstep ANR before instrumentation. Restarting the emulator launcher once.", flush=True)
+                restarted = True
+                shell("am", "force-stop", "com.android.launcher3")
+                shell("am", "start", "-W", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME")
+            elif "Application Not Responding:" in focus or "Application Error:" in focus:
+                raise RuntimeError(f"Blocked by a system error before instrumentation: {focus}")
+        time.sleep(0.5)
+    raise RuntimeError(f"Emulator home screen did not become ready: {focus}")
 
 
 def configure(size, density, width, log):
@@ -79,6 +110,7 @@ def exercise(profile, cases, size, density, width, extra_shots):
     token = f"{profile}-{secrets.token_hex(4)}"
     log = OUTPUT / f"{profile}.log"
     configure(size, density, width, log)
+    await_launcher()
     selection = ",".join("dev.aah." + case for case in cases)
     with log.open("ab") as out:
         result = subprocess.run([

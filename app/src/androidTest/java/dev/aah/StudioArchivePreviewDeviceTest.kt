@@ -102,7 +102,8 @@ class StudioArchivePreviewDeviceTest : StudioUiFixture() {
             assertTrue("Expected the system's document picker, got ${ui.rootInActiveWindow?.packageName}", owner != null)
             // DocumentsUI can reopen a nested directory. Back first navigates its parents.
             // Only dismiss the picker we observed, never a subsequent app window.
-            for (level in 0 until 8) {
+            var remaining = 8
+            while (remaining-- > 0) {
                 ui.waitForIdle(400, 5000)
                 if (Build.VERSION.SDK_INT >= 34) ui.clearCache()
                 val window = ui.rootInActiveWindow ?: break
