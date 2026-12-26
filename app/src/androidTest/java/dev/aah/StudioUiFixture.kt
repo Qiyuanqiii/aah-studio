@@ -147,6 +147,14 @@ abstract class StudioUiFixture {
         ui.waitForIdle(180, 5000)
     }
 
+    // Drafts survive Activity.finish() and the CI phone/tablet profiles share one install.
+    // Only remove the draft created by the current scenario, through the composer.
+    protected fun clearComposerDraft() {
+        click("添加附件")
+        click("清空草稿")
+        find("已清空草稿")
+    }
+
     protected fun back() {
         assertTrue(ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK))
         ui.waitForIdle(180, 5000)

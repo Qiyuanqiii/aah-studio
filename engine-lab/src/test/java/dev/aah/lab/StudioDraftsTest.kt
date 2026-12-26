@@ -1,0 +1,75 @@
+package dev.aah.lab
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class StudioDraftsTest {
+    private val scope = StudioTaskScope(TaskMode.CODE, null, "https://example.test/v1", "demo")
+    private val namespace = scope.draftNamespace()
+    private val first = draftKey(namespace, "a")
+    private val second = draftKey(namespace, "b")
+    private val fresh = draftKey(namespace, null)
+    private val saved = mutableMapOf<String, String>()
+    private fun open() = StudioDrafts(saved::get, saved::containsKey) { key, value ->
+        if (value == null) saved.remove(key) else saved[key] = value
+    }
+
+    @Test fun isolatesConversationWorkspaceProviderAndAccount() {
+        val otherScopes = listOf(scope.copy(mode = TaskMode.PROJECT, target = "a"),
+            scope.copy(mode = TaskMode.PROJECT, target = "b"), scope.copy(mode = TaskMode.NEW_PROJECT, target = "b"),
+            scope.copy(planProfile = "other"), scope.copy(endpoint = "different"), scope.copy(model = "other"), scope)
+        assertEquals(otherScopes.size, otherScopes.map { draftKey(it.draftNamespace(), "a") }.distinct().size)
+        assertEquals(first, draftKey(scope.copy().draftNamespace(), "a"))
+        assertNotEquals(fresh, draftKey(namespace, "new"))
+        assertFalse(first.contains(scope.endpoint))
+    }
+
+    @Test fun quickSwitchAndRestartPreserveLatestTextAndQuotation() {
+        val drafts = open()
+        val a = StudioDraft("  写一段\n  \"代码\" 🚀\n", StudioMessage("引用\n第二行", false))
+        val b = StudioDraft(quote = StudioMessage("我的消息", true))
+        drafts[first] = StudioDraft("旧输入")
+        drafts[second] = b
+        drafts[first] = a
+        drafts[fresh] = StudioDraft("还没发送")
+        assertTrue(saved.isEmpty())
+        assertTrue(drafts.has(second))
+        assertEquals(a, drafts[first])
+        drafts.flush()
+        val restored = open()
+        assertEquals(a, restored[first])
+        assertEquals(b, restored[second])
+        assertEquals("还没发送", restored[fresh].text)
+        assertTrue(restored.has(first))
+    }
+
+    @Test fun clearingOrSendingRemovesOnlyTargetAndCannotResurrectPendingEdit() {
+        val drafts = open()
+        drafts[first] = StudioDraft("发出前")
+        drafts[second] = StudioDraft("保留")
+        drafts.flush()
+        drafts[first] = StudioDraft("最后一次修改")
+        drafts[first] = StudioDraft()
+        assertFalse(open().has(first))
+        drafts.flush()
+        assertEquals(StudioDraft(), open()[first])
+        assertEquals("保留", open()[second].text)
+    }
+
+    @Test fun removingQuoteKeepsTextAndRemovingFinalCharacterDeletesEntry() {
+        val drafts = open()
+        drafts[first] = StudioDraft("问题", StudioMessage("引用", false))
+        drafts[first] = drafts[first].copy(quote = null)
+        drafts.flush()
+        assertEquals(StudioDraft("问题"), open()[first])
+        drafts[first] = drafts[first].copy(text = "")
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test fun brokenEntryDoesNotBlockOtherConversations() {
+        saved[first] = "{"
+        saved[second] = StudioDraft("完好").encode()
+        assertEquals(StudioDraft(), open()[first])
+        assertEquals("完好", open()[second].text)
+    }
+}

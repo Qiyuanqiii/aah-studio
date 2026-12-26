@@ -77,6 +77,7 @@ internal fun StudioSession(
     inputFocus: FocusRequester,
     quote: StudioMessage?,
     changeQuote: (StudioMessage?) -> Unit,
+    draftKey: String,
     focusDraft: () -> Unit,
     live: StudioLiveSnapshot? = null,
     conversationStore: StudioTaskStore? = null,
@@ -198,11 +199,13 @@ internal fun StudioSession(
                     if (short) StudioUsageStrip(record)
                 }
                 if (!short) StudioUsageStrip(record)
-                StudioComposer(task, changeTask, mode, controlsEnabled, running, resources, tools, attachments,
-                    onRun, onCancel, onChangeRequirements, model, engine, onSettings, short, blank, inputFocus,
-                    quote, { changeQuote(null) },
-                    Modifier.padding(top = if (short) 0.dp else 6.dp,
-                        bottom = if (short) 2.dp else if (wide) 16.dp else 6.dp))
+                key(draftKey) {
+                    StudioComposer(task, changeTask, mode, controlsEnabled, running, resources, tools, attachments,
+                        onRun, onCancel, onChangeRequirements, model, engine, onSettings, short, blank, inputFocus,
+                        quote, { changeQuote(null) },
+                        Modifier.padding(top = if (short) 0.dp else 6.dp,
+                            bottom = if (short) 2.dp else if (wide) 16.dp else 6.dp))
+                }
             }
             if (preview != null && projectUri != null) {
                 StudioPreviewPane(projectUri, preview, revision, onClose = { closed = true },

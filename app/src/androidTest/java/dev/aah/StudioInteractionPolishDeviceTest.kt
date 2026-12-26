@@ -79,6 +79,7 @@ class StudioInteractionPolishDeviceTest : StudioUiFixture() {
         find(draft)
         edit("   ")
         find(send) { it.control()?.isEnabled == false }
+        clearComposerDraft()
     }
 
     @Test fun firstSendOpensModelDirectlyAndInvalidSettingsKeepTheDraft() = withStudio {
@@ -116,6 +117,7 @@ class StudioInteractionPolishDeviceTest : StudioUiFixture() {
         scrollTo(saveAndSend)
         click(app.getString(R.string.studio_settings_close))
         find(draft)
+        clearComposerDraft()
     }
 
     @Test fun backgroundTaskDisablesApprovalChangesUntilIdle() = withStudio(phone = true) {

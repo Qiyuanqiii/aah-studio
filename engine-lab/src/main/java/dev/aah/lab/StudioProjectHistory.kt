@@ -52,6 +52,7 @@ internal fun StudioProjectHistoryDialog(
     taskScope: StudioTaskScope,
     store: StudioTaskStore,
     selected: String?,
+    hasDraft: (String?) -> Boolean,
     onSelect: (StudioTaskRecord, String) -> Unit,
     onNew: () -> Unit,
     onClose: () -> Unit,
@@ -132,7 +133,7 @@ internal fun StudioProjectHistoryDialog(
                 trailingIcon = if (query.isEmpty()) null else ({
                     StudioIconButton(StudioSymbol.Close, "清空搜索", onClick = { query = "" })
                 }))
-            StudioToolAction(StudioSymbol.Plus, "新对话", enabled = !busy, action = onNew)
+            StudioToolAction(StudioSymbol.Plus, if (hasDraft(null)) "继续草稿" else "新对话", enabled = !busy, action = onNew)
         }
         LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 10.dp)) {
             if (error.isNotBlank()) item { HistoryError(error) { refresh++ } }
@@ -150,7 +151,7 @@ internal fun StudioProjectHistoryDialog(
                     }
                 }
                 items(rows, key = { it.sessionId }) { session ->
-                    HistoryRow(session, term, selected == session.sessionId, enabled = !busy, onOpen = {
+                    HistoryRow(session, term, selected == session.sessionId, hasDraft(session.sessionId), enabled = !busy, onOpen = {
                         // A nickname is not necessarily part of the conversation.
                         open(session.sessionId, if (session.match != null) term else "")
                     },
@@ -166,8 +167,19 @@ internal fun StudioProjectHistoryDialog(
 }
 
 @Composable
+internal fun StudioDraftBadge(selected: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    Surface(shape = MaterialTheme.shapes.small,
+        color = if (selected) LocalStudioVisuals.current.onSelection.copy(alpha = .13f) else colors.secondaryContainer,
+        contentColor = if (selected) LocalStudioVisuals.current.onSelection else colors.onSecondaryContainer) {
+        Text("草稿", Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+            style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
 private fun HistoryRow(
-    session: StudioTaskSummary, term: String, chosen: Boolean, enabled: Boolean,
+    session: StudioTaskSummary, term: String, chosen: Boolean, draft: Boolean, enabled: Boolean,
     onOpen: () -> Unit, onPin: () -> Unit, onRename: () -> Unit,
 ) {
     val state = when (session.status) {
@@ -202,8 +214,11 @@ private fun HistoryRow(
                     Text(highlight(session.task), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                     session.match?.let { Text(highlight(it), maxLines = 2, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodyMedium, color = muted) }
-                    Text("$state  ·  ${studioTime(session.updatedAtMillis)}", style = MaterialTheme.typography.bodySmall,
-                        color = muted)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (draft) StudioDraftBadge(chosen)
+                        Text("$state  ·  ${studioTime(session.updatedAtMillis)}", style = MaterialTheme.typography.bodySmall,
+                            color = muted)
+                    }
                 }
                 if (chosen) StudioMark(StudioSymbol.Check, Modifier.size(18.dp))
             }

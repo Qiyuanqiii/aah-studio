@@ -61,6 +61,7 @@ internal fun StudioDeskFrame(
     onFind: (() -> Unit)?,
     onReturn: () -> Unit,
     sessions: List<StudioTaskSummary>,
+    hasDraft: (String?) -> Boolean,
     selectedId: String?,
     onSelect: (String) -> Unit,
     tab: DeskTab,
@@ -102,7 +103,7 @@ internal fun StudioDeskFrame(
                     dismiss = if (permanentSidebar) null else ::closeDrawer,
                     onHistory = onHistory?.let { history -> { closeDrawer(); history() } },
                     onFind = onFind?.let { find -> { closeDrawer(); find() } },
-                    sessions = sessions, selectedId = selectedId,
+                    sessions = sessions, hasDraft = hasDraft, selectedId = selectedId,
                     onSelect = { closeDrawer(); onSelect(it) },
                     taskTitle = taskTitle,
                     activeTask = !drafting && tab == DeskTab.SESSION && panel == null,
@@ -165,6 +166,7 @@ private fun DeskSidebar(
     taskTitle: String,
     activeTask: Boolean,
     sessions: List<StudioTaskSummary>,
+    hasDraft: (String?) -> Boolean,
     selectedId: String?,
     onSelect: (String) -> Unit,
     onTask: () -> Unit,
@@ -191,7 +193,7 @@ private fun DeskSidebar(
                 if (dismiss != null) StudioIconButton(StudioSymbol.Close, "关闭导航", onClick = dismiss)
             }
             Spacer(Modifier.height(if (compact) 4.dp else 12.dp))
-            DeskNewTask(canChangeProject, onNew)
+            DeskNewTask(canChangeProject, hasDraft(null), onNew)
             Spacer(Modifier.height(8.dp))
             DeskSidebarAction(StudioSymbol.FolderOpen, "打开工程", onOpen, enabled = canChangeProject)
             Column(Modifier.selectableGroup()) {
@@ -212,7 +214,8 @@ private fun DeskSidebar(
                 }
                 Column(Modifier.selectableGroup()) {
                     if (taskTitle.isNotBlank() && sessions.none { it.sessionId == selectedId }) {
-                        DeskSessionItem(taskTitle, activeTask, onClick = onTask)
+                        DeskSessionItem(taskTitle, activeTask, onClick = onTask,
+                            draft = selectedId != null && hasDraft(selectedId))
                     }
                     rememberConversationGroups(sessions).forEach { (group, rows) ->
                         Text(group, Modifier.padding(start = 10.dp, top = 10.dp, bottom = 4.dp),
@@ -221,6 +224,7 @@ private fun DeskSidebar(
                             key(session.sessionId) {
                                 val current = selectedId == session.sessionId
                                 DeskSessionItem(session.task, activeTask && current, enabled = canChangeProject,
+                                    draft = hasDraft(session.sessionId),
                                     pinned = session.pinned, onClick = { if (current) onTask() else onSelect(session.sessionId) })
                             }
                         }
@@ -255,7 +259,7 @@ internal fun DeskBrandMark(size: Dp, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun DeskNewTask(enabled: Boolean, onClick: () -> Unit) {
+private fun DeskNewTask(enabled: Boolean, draft: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val visual = LocalStudioVisuals.current
     // The workbench's new-conversation shortcut shares the current-thread treatment.
@@ -299,14 +303,15 @@ private fun DeskNewTask(enabled: Boolean, onClick: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             StudioMark(StudioSymbol.Edit, Modifier.size(19.dp))
-            Text("新对话", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Text(if (draft) "新对话 · 继续草稿" else "新对话", style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold)
         }
     }
 }
 
 @Composable
 private fun DeskSessionItem(taskTitle: String, active: Boolean, onClick: () -> Unit, enabled: Boolean = true,
-    pinned: Boolean = false) {
+    draft: Boolean, pinned: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     val visual = LocalStudioVisuals.current
     val shape = studioSelectionShape()
@@ -330,6 +335,7 @@ private fun DeskSessionItem(taskTitle: String, active: Boolean, onClick: () -> U
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StudioMark(if (pinned) StudioSymbol.Pinned else StudioSymbol.Chat, Modifier.size(17.dp), tint)
+        if (draft) StudioDraftBadge(active)
         Text(taskTitle, color = tint, style = MaterialTheme.typography.bodyMedium, maxLines = 2,
             overflow = TextOverflow.Ellipsis, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal)
     }

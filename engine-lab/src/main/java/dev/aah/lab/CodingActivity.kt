@@ -62,6 +62,7 @@ open class CodingActivity : ComponentActivity() {
     private var latestProjectUri by mutableStateOf<String?>(null)
     private val sessionSummary by lazy { getSharedPreferences("studio-last-task", MODE_PRIVATE) }
     private val taskStore get() = queue.store
+    private val drafts by lazy { StudioDrafts(getSharedPreferences("studio-drafts", MODE_PRIVATE)) }
     private var savedTask by mutableStateOf<StudioTaskRecord?>(null)
     private val vault by lazy { ModelVault(this) }
     private val directory by lazy { File(filesDir, "workspace") }
@@ -164,7 +165,6 @@ open class CodingActivity : ComponentActivity() {
                 }
                 var removal by remember { mutableStateOf<ProjectGrantRemoval?>(null) }
                 var submitAfterSettings by rememberSaveable { mutableStateOf(false) }
-                var task by rememberSaveable { mutableStateOf("") }
                 var database by rememberSaveable { mutableStateOf<Uri?>(null) }
                 var previewDatabase by rememberSaveable { mutableStateOf(false) }
                 var editScript by rememberSaveable { mutableStateOf(false) }
@@ -241,12 +241,6 @@ open class CodingActivity : ComponentActivity() {
                     }
                 }
                 val currentProject = project.uri?.toString()
-                // leaveDraft clears the quote on session switches. Keep the state alive for undo.
-                var quote by rememberSaveable(mode, modeScope, currentProject,
-                    stateSaver = androidx.compose.runtime.saveable.listSaver<StudioMessage?, Any>(
-                        save = { if (it == null) emptyList() else listOf(it.text, it.fromUser) },
-                        restore = { StudioMessage(it[0] as String, it[1] as Boolean) },
-                    )) { mutableStateOf<StudioMessage?>(null) }
                 val projectMode = mode == TaskMode.PROJECT
                 var primaryOnlyFor by rememberSaveable(currentProject) { mutableStateOf<String?>(null) }
                 var primaryOnlyReason by remember(currentProject) { mutableStateOf<StudioPrimaryOnlyReason?>(null) }
@@ -266,6 +260,25 @@ open class CodingActivity : ComponentActivity() {
                 val title = if (sameScope) latestTitle else ""
                 val showRecord = sameScope && !drafting
                 val displayedRecord = visibleRecord?.takeIf { showRecord && title == displayText(it.task) }
+                val draftTarget = when (mode) {
+                    TaskMode.PROJECT -> currentProject
+                    TaskMode.NEW_PROJECT -> project.workspaceUri?.toString()
+                    else -> null
+                }
+                val namespace = remember(modeScope, mode, draftTarget) {
+                    (modeScope ?: StudioTaskScope(mode, draftTarget, "", "")).draftNamespace()
+                }
+                val inputKey = draftKey(namespace, displayedRecord?.sessionId)
+                val draft by remember(inputKey) { derivedStateOf { drafts[inputKey] } }
+                val task = draft.text
+                val quote = draft.quote
+                fun changeTask(text: String) { drafts[inputKey] = drafts[inputKey].copy(text = text) }
+                fun hasDraft(id: String?) = drafts.has(draftKey(namespace, id))
+                LaunchedEffect(inputKey, draft) {
+                    delay(350)
+                    drafts.flush()
+                }
+                DisposableEffect(inputKey) { onDispose { drafts.flush() } }
                 val displayedExecution = activeTask?.takeIf { it.record.changeId == displayedRecord?.changeId }
                 val running = displayedRecord != null && liveRecord?.phase?.let { it.busy || it == RunPhase.QUEUED ||
                     it == RunPhase.WAITING && displayedExecution != null } == true
@@ -448,9 +461,10 @@ open class CodingActivity : ComponentActivity() {
                 }
 
                 fun submit(): Boolean {
-                    val instruction = studioInstruction(task, quote)
+                    val current = drafts[inputKey]
+                    val instruction = studioInstruction(current.text, current.quote)
                     if (!controlsEnabled || running || instruction.isEmpty()) return false
-                    if (quote != null && instruction.length > EngineSession.MAX_TASK_TEXT) {
+                    if (current.quote != null && instruction.length > EngineSession.MAX_TASK_TEXT) {
                         notice = "加上引用后超过 ${EngineSession.MAX_TASK_TEXT} 字，请缩短问题或移除引用"
                         return false
                     }
@@ -473,8 +487,7 @@ open class CodingActivity : ComponentActivity() {
                             primaryOnly = projects == StudioTurnProjects.PRIMARY_ONLY)) {
                             drafting = false
                             primaryOnlyFor = null
-                            task = ""
-                            quote = null
+                            drafts[inputKey] = StudioDraft()
                             clearDocuments()
                             return true
                         }
@@ -483,30 +496,38 @@ open class CodingActivity : ComponentActivity() {
                 }
 
                 val snackbar = remember { SnackbarHostState() }
+                fun clearDraft() {
+                    val previous = drafts[inputKey]
+                    if (previous.empty) return
+                    drafts[inputKey] = StudioDraft()
+                    scope.launch {
+                        snackbar.currentSnackbarData?.dismiss()
+                        val result = snackbar.showSnackbar("已清空草稿", actionLabel = "撤销",
+                            duration = SnackbarDuration.Long)
+                        if (result == SnackbarResult.ActionPerformed && !drafts.has(inputKey)) {
+                            drafts[inputKey] = previous
+                            drafts.flush()
+                        }
+                    }
+                }
                 fun leaveDraft() {
                     val previousPrimary = primaryOnlyFor
                     primaryOnlyFor = null
-                    if (task.isEmpty() && !hasAttachments && quote == null) return
-                    val previous = task
-                    val previousQuote = quote
-                    quote = null
+                    if (!hasAttachments) return
                     val other = attachments.copy(projectAttachment = null)
                     val undo = draftFile.holdForUndo()
-                    task = ""
                     clearDocuments()
                     scope.launch {
                         try {
                             snackbar.currentSnackbarData?.dismiss()
-                            val result = snackbar.showSnackbar("已清空输入", actionLabel = "恢复草稿",
+                            val result = snackbar.showSnackbar("已移除附件", actionLabel = "恢复附件",
                                 duration = SnackbarDuration.Long)
-                            if (result == SnackbarResult.ActionPerformed && task.isEmpty() && quote == null && document == null &&
+                            if (result == SnackbarResult.ActionPerformed && document == null &&
                                 database == null && shizukuDocument == null && !draftFile.visible && draftFile.pending == null) {
                                 if (undo != null && !draftFile.restore(undo, attachmentTarget()?.toString())) {
                                     notice = "工程或附件已更改，请重新选择附件"
                                     return@launch
                                 }
-                                task = previous
-                                quote = previousQuote
                                 primaryOnlyFor = previousPrimary?.takeIf { it == attachmentTarget()?.toString() }
                                 document = other.document
                                 shizukuDocument = other.shizukuDocument
@@ -554,7 +575,7 @@ open class CodingActivity : ComponentActivity() {
 
                 fun prepareAcceptanceDraft() {
                     showMode(TaskMode.PROJECT)
-                    if (task.isBlank()) task = "验收本工程已安装的应用，读取并概括可见控件。"
+                    if (task.isBlank()) changeTask("验收本工程已安装的应用，读取并概括可见控件。")
                 }
 
                 fun prepareUiCheck() {
@@ -574,6 +595,8 @@ open class CodingActivity : ComponentActivity() {
                     add(StudioProjectAction(StudioSymbol.Database,
                         if (database == null) "添加 SQLite 数据库" else "更换 SQLite 数据库", run = ::chooseDatabase))
                     add(StudioProjectAction(StudioSymbol.FolderOpen, "Shizuku 文件") { showShizukuFiles = true })
+                    if (!draft.empty) add(StudioProjectAction(StudioSymbol.Close, "清空草稿",
+                        startsGroup = true, run = ::clearDraft))
                 }
                 val target = when (mode) {
                     TaskMode.NEW_PROJECT -> "新建工程"
@@ -770,11 +793,12 @@ open class CodingActivity : ComponentActivity() {
                     StudioSession(
                         mode, project, if (showRecord) title else "",
                         if (showRecord) output else "", if (showRecord) reply else "",
-                        running, task, { task = it }, controlsEnabled,
+                        running, task, ::changeTask, controlsEnabled,
                         settings?.let { if (it.chatGpt == null) it.model else "ChatGPT 方案 · ${it.model}" },
                         displayedRecord?.run?.takeIf { running && it.kind == RunKind.MODEL }?.engine ?: defaultEngine,
                         resources = resourceActions, tools = tools, attachments = attachmentChips,
-                        quote = quote, changeQuote = { quote = it }, focusDraft = { focusComposer = true },
+                        quote = quote, changeQuote = { drafts[inputKey] = drafts[inputKey].copy(quote = it) },
+                        draftKey = inputKey, focusDraft = { focusComposer = true },
                         onSettings = ::openSettings, onCreate = ::beginProject,
                         onOpen = { chooseTree.launch(project.uri) }, onBuild = ::localBuild,
                         onWorkspace = { chooseWorkspace.launch(project.workspaceUri) },
@@ -887,6 +911,7 @@ open class CodingActivity : ComponentActivity() {
                             projectName = project.name.takeIf { project.uri != null }, taskTitle = title,
                             target = target, targets = targets, panel = panel, overlays = overlays,
                             onHistory = history, onFind = find, onReturn = ::closePanel, sessions = recent,
+                            hasDraft = ::hasDraft,
                             selectedId = displayedRecord?.sessionId ?: savedTask?.takeIf {
                                 drafting && it.scope == modeScope
                             }?.sessionId, onSelect = ::selectSession,
@@ -968,7 +993,7 @@ open class CodingActivity : ComponentActivity() {
                     } else SideEffect { findRequest = null }
                 }
                 if (showConversationHistory && modeScope != null) {
-                    StudioProjectHistoryDialog(modeScope, taskStore, savedTask?.sessionId,
+                    StudioProjectHistoryDialog(modeScope, taskStore, displayedRecord?.sessionId, hasDraft = ::hasDraft,
                         onSelect = { record, term ->
                             restoreSession(record)
                             if (term.isNotEmpty()) findIn(record, term)
@@ -1239,6 +1264,7 @@ open class CodingActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        drafts.flush()
         wallpaperController?.setResumed(false)
         interactions.detach()
         super.onPause()
