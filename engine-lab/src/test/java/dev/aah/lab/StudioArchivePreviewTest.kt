@@ -77,6 +77,20 @@ class StudioArchivePreviewTest {
         }
     }
 
+    @Test fun aBlankLineAtThePageBoundaryKeepsTheEditorAndArchiveInSync() = inCache { cache ->
+        val first = "a".repeat(2046) + "\r"
+        val text = first + "\r\nb"
+        val data = archive("blank.txt" to text.toByteArray())
+        StudioArchivePreview.openSnapshot("lines.zip", data.inputStream(), cache).use { zip ->
+            val source = zip.readText("blank.txt")
+            assertEquals(first, source.page(1))
+            assertEquals("\r\nb", source.page(2))
+            assertEquals(2, source.firstLine(2))
+            val cursor = StudioCodeLines(source.page(2)).cursorAt(2)
+            assertEquals(3, source.firstLine(2) + cursor.lineBreaks)
+        }
+    }
+
     @Test fun stablePageOffsetsListAllEntriesAndEmptyZipIsBrowsable() = inCache { cache ->
         val names = (0 until 99).map { "notes/note-%03d.txt".format(it) }
         val zip = archive(*names.asReversed().map { it to "测试".toByteArray() }.toTypedArray())
