@@ -8,6 +8,8 @@ import java.nio.file.StandardCopyOption.*
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.zip.ZipFile
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.*
 
 internal data class StudioVersion(
@@ -167,6 +169,12 @@ internal data class LibraryBrowseResult(val versions: List<StudioVersion>, val u
 
 /** Private version directory is the commit unit. Readers never enumerate staging directories. */
 internal class StudioLibrary(private val root: File) {
+    private val changes = MutableStateFlow(0L)
+    val revision = changes.asStateFlow()
+
+    // All writers take lock. Publish only after the new index/directory becomes visible to list().
+    private fun changed() { changes.value++ }
+
     private fun folder(id: String): File {
         require(UUID.fromString(id).toString() == id)
         return root.resolve(id)
@@ -253,7 +261,10 @@ internal class StudioLibrary(private val root: File) {
                 packageName, certificate, redactTaskText(tests).take(1600), outputs.values.firstOrNull()?.name.orEmpty(),
                 archiveOrder = order)
             writeIndex(tmp, version)
-            val makeVisible = { Files.move(tmp.toPath(), folder(id).toPath(), ATOMIC_MOVE); Unit }
+            val makeVisible = {
+                Files.move(tmp.toPath(), folder(id).toPath(), ATOMIC_MOVE)
+                changed()
+            }
             if (publishArchive == null) makeVisible() else publishArchive(version, makeVisible)
             version
         } finally { if (tmp.exists()) tmp.deleteRecursively() }
@@ -271,6 +282,7 @@ internal class StudioLibrary(private val root: File) {
     fun evidence(change: String, file: String, key: String, receipt: String) = synchronized(lock) {
         val version = list().firstOrNull { it.change == change && it.buildFile == file } ?: return@synchronized
         writeIndex(folder(version.id), version.copy(evidence = version.evidence + (key to redactTaskText(receipt).take(6000))))
+        changed()
     }
 
     private fun storedFile(version: StudioVersion, path: String, source: Boolean): File {
@@ -309,6 +321,7 @@ internal class StudioLibrary(private val root: File) {
         check(image.inputStream().studioHash() == hash)
         writeIndex(dir, v.copy(evidence = v.evidence + ("window" to hash),
             sizes = v.sizes + ("window" to bytes.size.toString())))
+        changed()
         v.evidence["window"]?.takeIf { it != hash && it.matches(Regex("[0-9a-f]{64}")) }?.let { dir.resolve("$it.jpg").delete() }
     }
 
@@ -337,6 +350,7 @@ internal class StudioLibrary(private val root: File) {
         val dir = folder(version.id)
         val trash = root.resolve(".deleted-${version.id}")
         Files.move(dir.toPath(), trash.toPath(), ATOMIC_MOVE)
+        changed()
         check(trash.deleteRecursively()) { "部分文件未能回收" }
     }
     private companion object { val lock = Any() }

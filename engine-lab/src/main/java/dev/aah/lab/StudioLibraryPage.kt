@@ -37,6 +37,7 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
     onProject: (StudioTaskRecord?) -> Unit, onTask: (String) -> Unit, selectVersion: (String) -> Unit,
     startWorkEnabled: Boolean, startWork: () -> Unit) {
     val library = queue.library
+    val libraryRevision by library.revision.collectAsState()
     val app = LocalContext.current
     val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
@@ -61,7 +62,7 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
             if (!result.isNullOrBlank()) snackbar.showSnackbar(result)
         }
     }
-    LaunchedEffect(revision, records.firstOrNull()?.phase, records.firstOrNull()?.run?.evidence) {
+    LaunchedEffect(revision, libraryRevision) {
         loadError = ""
         try { listing = withContext(Dispatchers.IO) { library.browse() } }
         catch (e: CancellationException) { throw e }
