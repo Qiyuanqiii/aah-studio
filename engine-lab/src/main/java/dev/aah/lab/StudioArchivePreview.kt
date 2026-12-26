@@ -61,7 +61,29 @@ internal class StudioArchiveText private constructor(private val bytes: ByteArra
         }
     }
 
+    // Index once while the source is opened. CRLF is never split by a page boundary,
+    // and no byte of a multibyte UTF-8 code point can be mistaken for CR or LF.
+    private val firstLines = IntArray(bounds.lastIndex).apply {
+        var line = 1
+        for (page in indices) {
+            archiveCancellation()
+            this[page] = line
+            if (page == lastIndex) break
+            for (i in bounds[page] until bounds[page + 1]) {
+                when (bytes[i].toInt()) {
+                    13 -> line++
+                    10 -> if (i == 0 || bytes[i - 1].toInt() != 13) line++
+                }
+            }
+        }
+    }
+
     val pageCount = bounds.lastIndex
+    fun firstLine(number: Int): Int {
+        require(number in 1..pageCount) { "ZIP 文本页码超出范围" }
+        return firstLines[number - 1]
+    }
+
     fun page(number: Int): String {
         require(number in 1..pageCount) { "ZIP 文本页码超出范围" }
         return String(bytes, bounds[number - 1], bounds[number] - bounds[number - 1], Charsets.UTF_8)
