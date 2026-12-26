@@ -1,6 +1,7 @@
 package dev.aah.gradleworker
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -27,6 +28,26 @@ class GradleJobLogTest {
         }
         assertEquals(output, result)
         assertEquals(file.length(), offset)
+    }
+
+    @Test fun offsetsInsideMultibyteCharactersReportTheStartForAnExactRetry() {
+        val file = folder.newFile()
+        val symbols = listOf("a", "é", "測", "🧪", "z")
+        file.writeText(symbols.joinToString(""))
+        var start = 0L
+        for ((index, symbol) in symbols.withIndex()) {
+            val width = symbol.toByteArray(Charsets.UTF_8).size
+            for (inside in 1 until width) {
+                val error = assertThrows(IllegalArgumentException::class.java) {
+                    readGradleLog(file, start + inside, 8192)
+                }
+                assertTrue(error.message.orEmpty().contains("offset=$start "))
+            }
+            val page = readGradleLog(file, start, 8192)
+            assertEquals(symbols.drop(index).joinToString(""), page.data.toString(Charsets.UTF_8))
+            start += width
+        }
+        assertTrue(readGradleLog(file, start, 8192).data.isEmpty())
     }
 
     @Test fun anUnfinishedCodePointCanBeReadAfterTheNextWrite() {
