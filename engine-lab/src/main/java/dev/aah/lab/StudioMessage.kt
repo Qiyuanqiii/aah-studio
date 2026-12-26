@@ -75,13 +75,18 @@ internal fun StudioTextDialog(
     ToolDialogFrame(title, symbol, onClose) {
         val visual = LocalStudioVisuals.current
         val terminal = symbol == StudioSymbol.Terminal
-        Column(Modifier.fillMaxSize().then(if (terminal) Modifier.background(visual.terminal) else Modifier)
+        if (terminal) Column(Modifier.fillMaxSize().background(visual.terminal)
             .verticalScroll(scroll).padding(vertical = 16.dp)) {
-            if (terminal) SelectionContainer {
+            SelectionContainer {
                 Text(text, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace,
                     color = visual.onTerminal))
-            } else StudioArchivedMessageText(text) { part ->
-                SelectionContainer { Text(part, style = MaterialTheme.typography.bodyLarge) }
+            }
+        } else Column(Modifier.fillMaxSize().padding(vertical = 16.dp)) {
+            StudioArchivedMessageText(text) { part ->
+                SelectionContainer(Modifier.fillMaxWidth().weight(1f)) {
+                    Text(part, Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        style = MaterialTheme.typography.bodyLarge)
+                }
             }
         }
     }

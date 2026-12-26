@@ -148,7 +148,7 @@ internal fun StudioHistoricalConversation(
 internal fun StudioArchivedMessageText(text: String, content: @Composable (String) -> Unit) {
     val breaks = remember(text) { studioArchivedMessageBreaks(text) }
     StudioMessageSections(text, breaks.lastIndex) { section ->
-        content(text.substring(breaks[section], breaks[section + 1]))
+        key(section) { content(text.substring(breaks[section], breaks[section + 1])) }
     }
 }
 

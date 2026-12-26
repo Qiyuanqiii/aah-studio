@@ -224,7 +224,10 @@ private fun PromptEditor(
     var category by rememberSaveable {
         mutableStateOf(item?.category ?: if (sourceMessage?.fromUser == false) "AAH 回复" else "")
     }
-    var body by rememberSaveable { mutableStateOf(item?.body ?: initialBody) }
+    // A selected reply can be much larger than an Android saved-state transaction.
+    // Its parent message menu is transient, so keep this edit in memory with that menu.
+    var body by if (sourceMessage != null) remember(sourceMessage) { mutableStateOf(initialBody) }
+        else rememberSaveable { mutableStateOf(item?.body ?: initialBody) }
     var confirm by rememberSaveable { mutableStateOf(false) }
     val tooLong = body.length > EngineSession.MAX_TASK_TEXT
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 14.dp),
