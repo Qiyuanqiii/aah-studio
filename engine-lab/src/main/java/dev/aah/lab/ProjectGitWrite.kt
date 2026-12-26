@@ -20,7 +20,6 @@ import org.eclipse.jgit.storage.file.FileRepositoryBuilder
 import org.eclipse.jgit.treewalk.AbstractTreeIterator
 import org.eclipse.jgit.treewalk.TreeWalk
 import org.eclipse.jgit.treewalk.WorkingTreeIterator
-import org.eclipse.jgit.treewalk.WorkingTreeOptions
 import org.eclipse.jgit.treewalk.filter.PathFilterGroup
 import org.eclipse.jgit.treewalk.filter.TreeFilter
 import org.eclipse.jgit.util.FS
@@ -139,11 +138,13 @@ internal class ProjectGitWrite(
         }
     }
 
+    private class Checkin(val type: CoreConfig.EolStreamType, val unavailable: String?)
+
     private class Review(
         val snapshot: GitCommitSnapshot,
         val index: Map<String, DirCacheEntry>,
         val staged: Map<String, DirCacheEntry?>,
-        val checkinTypes: Map<String, CoreConfig.EolStreamType?>,
+        val checkinTypes: Map<String, Checkin>,
     )
 
     private fun review(
@@ -190,11 +191,8 @@ internal class ProjectGitWrite(
                 val document = worktreeFiles[path]
                 // A working copy that cannot be checked in here is not a selectable version.
                 // It must not hide a perfectly usable staged copy or block unrelated files.
-                var unavailable = when {
-                    document == null || excluded -> null
-                    path in checkinTypes && checkinTypes[path] == null -> "工作区需要外部内容过滤器"
-                    else -> null
-                }
+                val checkin = checkinTypes[path]
+                var unavailable = checkin?.unavailable
                 val bytes = if (document != null && !excluded && unavailable == null) {
                     readIfWithinBlobLimit(document, path).also { if (it == null) unavailable = "工作区超过 16 MiB 的单文件上限" }
                 } else null
@@ -203,9 +201,8 @@ internal class ProjectGitWrite(
                     path !in unstaged || entry?.isAssumeValid == true || entry?.isSkipWorkTree == true -> null
                     document == null -> if (head == null) null else GitCommitChange.DELETE
                     head == null -> GitCommitChange.ADD
-                    bytes != null && (entry?.fileMode ?: head.fileMode) == head.fileMode && checkinTypes[path]?.let {
-                        formatter.idFor(Constants.OBJ_BLOB, checkinBytes(bytes, it)) == head.objectId
-                    } == true -> null
+                    bytes != null && checkin != null && (entry?.fileMode ?: head.fileMode) == head.fileMode &&
+                        formatter.idFor(Constants.OBJ_BLOB, checkinBytes(bytes, checkin.type)) == head.objectId -> null
                     else -> GitCommitChange.MODIFY
                 }
                 if (stagedChange == null && workingChange == null && unavailable == null) return@mapNotNull null
@@ -217,8 +214,9 @@ internal class ProjectGitWrite(
         val controls = studioDigest(buildString {
             append(head)
             // The same provider bytes can represent a different Git blob if the project changes its EOL policy.
-            for ((path, type) in checkinTypes.toSortedMap()) {
-                append('\u0000').append(path).append('\u0000').append(type?.name ?: "external-filter")
+            for ((path, checkin) in checkinTypes.toSortedMap()) {
+                append('\u0000').append(path).append('\u0000').append(checkin.type.name)
+                if (checkin.unavailable != null) append("-unavailable")
             }
             for ((path, bytes) in (originals + referenceOriginals).toSortedMap()) {
                 append('\u0000').append(path).append('\u0000').append(bytes.studioDigest())
@@ -236,9 +234,9 @@ internal class ProjectGitWrite(
         children: Map<String, GitStatusEntry>,
         index: DirCache,
         paths: List<String>,
-    ): Map<String, CoreConfig.EolStreamType?> {
+    ): Map<String, Checkin> {
         if (paths.isEmpty()) return emptyMap()
-        val types = mutableMapOf<String, CoreConfig.EolStreamType?>()
+        val types = mutableMapOf<String, Checkin>()
         TreeWalk(repository).use { walk ->
             walk.operationType = TreeWalk.OperationType.CHECKIN_OP
             val cached = walk.addTree(DirCacheIterator(index))
@@ -251,8 +249,8 @@ internal class ProjectGitWrite(
                 checkCancelled()
                 val item = walk.getTree(wt, ProviderTreeIterator::class.java) ?: changed()
                 if (item.entryFileMode == FileMode.TREE) changed()
-                // Untracked files with external filters must not prevent an unrelated staged-only commit.
-                types[walk.pathString] = if (item.requiresExternalFilter()) null else item.eolStreamType
+                // Include untracked paths, which did not pass through the index comparison.
+                types[walk.pathString] = Checkin(item.eolStreamType, item.checkinUnavailable())
             }
         }
         if (types.size != paths.size) changed()
@@ -322,8 +320,7 @@ internal class ProjectGitWrite(
                             val document = worktreeFiles[path] ?: changed()
                             val bytes = (readIfWithinBlobLimit(document, path) ?: changed())
                             if (bytes.studioDigest() != file.worktreeHash) changed()
-                            val type = review.checkinTypes[path]
-                                ?: throw ProjectAccessException("Git 工作区文件 $path 需要运行外部内容过滤器")
+                            val type = review.checkinTypes[path]?.takeIf { it.unavailable == null }?.type ?: changed()
                             val entry = DirCacheEntry(path).apply {
                                 fileMode = review.index[path]?.fileMode ?: tree[path]?.fileMode ?: FileMode.REGULAR_FILE
                                 setObjectId(inserter.insert(Constants.OBJ_BLOB, checkinBytes(bytes, type)))
@@ -819,15 +816,10 @@ internal class ProjectGitWrite(
         }
     }
 
-    private inner class ProviderTreeIterator : WorkingTreeIterator {
-        constructor(repository: Repository, entries: Array<Entry>) : super(repository.config.get(WorkingTreeOptions.KEY)) {
-            init(entries)
-            initRootIterator(repository)
-        }
+    private inner class ProviderTreeIterator : GitCheckinIterator {
+        constructor(repository: Repository, entries: Array<Entry>) : super(repository, entries)
 
-        constructor(parent: ProviderTreeIterator, entries: Array<Entry>) : super(parent) {
-            init(entries)
-        }
+        constructor(parent: ProviderTreeIterator, entries: Array<Entry>) : super(parent, entries)
 
         override fun createSubtreeIterator(reader: ObjectReader?): AbstractTreeIterator {
             if (!walksIgnoredDirectories() && isEntryIgnored && dirCacheIterator == null) return createEmptyTreeIterator()
@@ -838,12 +830,6 @@ internal class ProjectGitWrite(
             return ProviderTreeIterator(this, treeEntries(children(entry.document), entry.path + "/", entry.ancestors + entry.document.id))
         }
 
-        override fun compareMetadata(entry: DirCacheEntry): MetadataDiff = when {
-            entry.isAssumeValid -> MetadataDiff.EQUAL
-            (entry.rawMode and FileMode.TYPE_MASK) != (entryRawMode and FileMode.TYPE_MASK) -> MetadataDiff.DIFFER_BY_METADATA
-            else -> MetadataDiff.DIFFER_BY_TIMESTAMP // SAF metadata cannot be compared to the repository's stat cache.
-        }
-
         // JGit's automatic newline detection samples only the prefix. An ordinary asset
         // with a long text header can look equal after that conversion although Git keeps
         // the whole raw blob. Use a completed observation only; partial reads prove nothing.
@@ -851,23 +837,13 @@ internal class ProjectGitWrite(
             val file = current() as? ProviderFile
             if (file != null && entry != null && !entry.isAssumeValid && !entry.isSkipWorkTree &&
                 entryFileMode != FileMode.TREE) {
-                // External filters cannot be run in this provider. Report the limitation
-                // for this path only; its verified index copy remains independently usable.
-                if (requiresExternalFilter()) return true
+                // Unsupported worktree conversions leave the verified index copy usable.
+                if (checkinUnavailable() != null) return true
                 if (eolStreamType == CoreConfig.EolStreamType.AUTO_LF) file.autoLength = entryLength
             }
             val modified = super.isModified(entry, forceContentCheck, reader)
             file?.rawBinary?.let { return it != entry?.objectId }
             return modified || (file != null && (file.autoLength ?: 0L) > 0L && !file.fullyObserved)
-        }
-
-        fun requiresExternalFilter(): Boolean = super.getCleanFilterCommand() != null
-
-        override fun getCleanFilterCommand(): String? {
-            if (requiresExternalFilter()) {
-                throw UncheckedIOException(ProjectAccessException("Git 工作区文件 ${entryPathString} 需要运行外部内容过滤器"))
-            }
-            return null
         }
     }
 

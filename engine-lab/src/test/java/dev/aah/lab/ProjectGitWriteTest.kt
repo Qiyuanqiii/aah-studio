@@ -2,6 +2,7 @@ package dev.aah.lab
 
 import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.lib.Constants
+import org.eclipse.jgit.lib.ObjectInserter
 import org.eclipse.jgit.treewalk.TreeWalk
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertArrayEquals
@@ -53,7 +54,7 @@ class ProjectGitWriteTest {
         val project = temporary.newFolder()
         Git.init().setDirectory(project).call().use { git ->
             val directory = project.resolve("docs").apply { mkdir() }
-            directory.resolve(".gitattributes").writeText("*.txt text eol=crlf\n")
+            directory.resolve(".gitattributes").writeText("*.txt text eol=crlf working-tree-encoding=UTF-8\n")
             val selected = directory.resolve("chosen.txt").apply { writeText("old\n") }
             val other = project.resolve("other.txt").apply { writeText("original\n") }
             git.add().addFilepattern(".").call()
@@ -70,6 +71,105 @@ class ProjectGitWriteTest {
             assertEquals("first\r\nlast without newline", selected.readText())
             assertEquals("original\n", committedContent(project, "other.txt"))
             assertEquals("staged\n", git.repository.open(index.getEntry("other.txt").objectId).bytes.decodeToString())
+        }
+    }
+
+    @Test fun forcedTextPreviewIndexAndCommitUseTheSameBlobEvenWhenRawBytesMatchTheOldIndex() {
+        for (nul in listOf(0, 70 * 1024)) {
+            val project = temporary.newFolder()
+            Git.init().setDirectory(project).call().use { git ->
+                val file = project.resolve("asset.dat")
+                val attributes = project.resolve(".git/info").apply { mkdirs() }.resolve("attributes")
+                val body = ByteArray(72 * 1024) { 65 }.apply { this[nul] = 0 }
+                val raw = body + "\r\n".toByteArray()
+                val normalized = body + '\n'.code.toByte()
+                val expected = ObjectInserter.Formatter().use { it.idFor(Constants.OBJ_BLOB, normalized) }
+                attributes.writeText("*.dat -text\n")
+                file.writeBytes(raw)
+                git.add().addFilepattern(".").call()
+                git.commit().setMessage("base").setAuthor("Test", "t@example.com").call()
+                attributes.writeText("*.dat text eol=lf\n")
+                fun status() = ProjectGitStatus(temporary.newFolder(),
+                    { directory -> File(directory.id).listFiles()!!.map { it.entry() } }, { File(it.id).inputStream() }, {})
+                val patch = status().diff(project.entry(), false, file.name, 0).text
+                assertTrue(patch, ".." + expected.name.take(7) in patch)
+                assertEquals(" M asset.dat", status().read(project.entry(), false))
+                val op = writer(project)
+                val plan = op.plan(project.entry(), request)
+                op.commit(project.entry(), request, plan.select(plan.choice(mapOf(file.name to GitCommitSource.WORKTREE))))
+                val head = git.repository.parseCommit(git.repository.resolve(Constants.HEAD))
+                TreeWalk.forPath(git.repository, file.name, head.tree).use { tree ->
+                    assertEquals(expected, tree.getObjectId(0))
+                    assertArrayEquals(normalized, git.repository.open(tree.getObjectId(0)).bytes)
+                }
+                assertEquals(expected, git.repository.readDirCache().getEntry(file.name).objectId)
+                assertArrayEquals(raw, file.readBytes())
+                assertEquals("", status().diff(project.entry(), false, file.name, 0).text)
+                assertEquals("", status().read(project.entry(), false))
+                val empty = assertThrows(ProjectAccessException::class.java) { op.plan(project.entry(), request) }
+                assertTrue(empty.message.orEmpty().contains("没有可提交的改动"))
+            }
+        }
+    }
+
+    @Test fun unsupportedEncodingDisablesOnlyTheWorkingVersionAndPreservesTheStagedUtf8Blob() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            val dir = project.resolve("docs").apply { mkdir() }
+            val path = "docs/data.dat"
+            val file = project.resolve(path)
+            val source = "\u0D15\n"
+            val raw = source.toByteArray(Charsets.UTF_16LE)
+            file.writeText(source)
+            git.add().addFilepattern(path).call()
+            val index = project.resolve(".git/index").readBytes()
+            dir.resolve(".gitattributes").writeText("*.dat text eol=lf working-tree-encoding=UTF-16LE\n")
+            file.writeBytes(raw)
+            dir.resolve("new.dat").writeBytes(raw)
+            val written = mutableListOf<String>()
+            val op = writer(project, written)
+            val plan = op.plan(project.entry(), request)
+            for (name in listOf(path, "docs/new.dat")) {
+                val candidate = plan.files.single { it.path == name }
+                assertTrue(candidate.worktreeUnavailable.orEmpty().contains("working-tree-encoding"))
+                assertEquals(null, candidate.working)
+                assertEquals(name != path, candidate.excluded)
+                assertThrows(ToolApprovalDenied::class.java) {
+                    plan.select(plan.choice(mapOf(name to GitCommitSource.WORKTREE)))
+                }
+            }
+            assertTrue(written.isEmpty())
+            assertArrayEquals(index, project.resolve(".git/index").readBytes())
+            op.commit(project.entry(), request, plan.select(plan.choice(mapOf(path to GitCommitSource.STAGED))))
+            assertEquals(source, committedContent(project, path))
+            assertArrayEquals(source.encodeToByteArray(), git.repository.open(git.repository.readDirCache().getEntry(path).objectId).bytes)
+            assertArrayEquals(raw, file.readBytes())
+            assertArrayEquals(raw, dir.resolve("new.dat").readBytes())
+        }
+    }
+
+    @Test fun addingAnEncodingAfterReviewRefusesTheWriteBeforeUpdatingObjects() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            project.resolve(".gitignore").writeText(".gitattributes\n")
+            git.add().addFilepattern(".gitignore").call()
+            val head = git.commit().setMessage("base").setAuthor("Test", "t@example.com").call()
+            val index = project.resolve(".git/index").readBytes()
+            val attrs = project.resolve(".gitattributes").apply { writeText("*.dat text eol=lf\n") }
+            val raw = byteArrayOf(0x15, 13, 10, 0)
+            val file = project.resolve("new.dat").apply { writeBytes(raw) }
+            val written = mutableListOf<String>()
+            val op = writer(project, written)
+            val plan = op.plan(project.entry(), request)
+            val approval = plan.select(plan.choice(mapOf(file.name to GitCommitSource.WORKTREE)))
+            attrs.writeText("*.dat text eol=lf working-tree-encoding=UTF-16LE\n")
+            assertThrows(ProjectAccessException::class.java) { op.commit(project.entry(), request, approval) }
+            assertTrue(written.isEmpty())
+            assertEquals(head.id, git.repository.resolve(Constants.HEAD))
+            assertArrayEquals(index, project.resolve(".git/index").readBytes())
+            assertArrayEquals(raw, file.readBytes())
+            val error = assertThrows(ProjectAccessException::class.java) { op.plan(project.entry(), request) }
+            assertTrue(error.message.orEmpty().contains("working-tree-encoding"))
         }
     }
 
