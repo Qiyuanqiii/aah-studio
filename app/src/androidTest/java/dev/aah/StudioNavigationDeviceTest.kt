@@ -147,11 +147,14 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
         find("完全权限")
         click(app.getString(R.string.studio_settings_back))
         selectSettingsPage(R.string.studio_settings_connections)
-        scrollTo(app.getString(R.string.studio_settings_connections_open))
-        click(app.getString(R.string.studio_settings_connections_open))
-        find("MCP 端点")
+        val configure = app.getString(R.string.studio_settings_connections_open)
+        scrollTo(configure)
+        click(configure)
+        settledBounds("MCP 端点") { it.isEditable && it.isEnabled }
         back()
-        find(app.getString(R.string.studio_settings_connections_open))
+        // Accessibility can see the parent before the nested dialog finishes handing back focus.
+        // Keep both system Back events and wait for a stable, enabled parent between them.
+        settledBounds(configure) { it.isEnabled && it.isVisibleToUser }
         back()
         find(app.getString(R.string.studio_settings_title))
         click(app.getString(R.string.studio_settings_close))

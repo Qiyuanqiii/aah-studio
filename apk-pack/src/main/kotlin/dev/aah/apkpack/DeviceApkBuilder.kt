@@ -3,6 +3,7 @@ package dev.aah.apkpack
 import android.content.Context
 import android.os.Build
 import android.util.Xml
+import dev.aah.lab.compiler.ArchiveDirectory
 import dev.aah.lab.compiler.KotlinToolchain
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -215,6 +216,7 @@ internal fun mergeAssets(libraries: List<ResourceLibrary>, source: File, mergedA
 
 private fun unpackLibrary(archive: File, directory: File) {
     check(directory.mkdirs())
+    val files = ArchiveDirectory(directory)
     ZipFile(archive).use { zip ->
         for (entry in zip.entries().asSequence().filterNot { it.isDirectory }) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
@@ -222,14 +224,11 @@ private fun unpackLibrary(archive: File, directory: File) {
             if (name != "AndroidManifest.xml" && name != "R.txt" &&
                 !name.startsWith("res/") && !name.startsWith("assets/")) continue
             require(validArchivePath(name)) { "无效的资源路径 ${archive.name}: $name" }
-            val target = File(directory, name)
-            val parent = checkNotNull(target.parentFile)
-            check(parent.isDirectory || parent.mkdirs())
-            check(target.createNewFile()) { "重复 AAR 文件 ${archive.name}: $name" }
-            zip.getInputStream(entry).use { input -> target.outputStream().use { input.copyTo(it) } }
+            zip.getInputStream(entry).use { input ->
+                files.copy(name, input) { "重复 AAR 文件 ${archive.name}: $name" }
+            }
         }
     }
 }
 
-internal fun validArchivePath(name: String): Boolean =
-    '\\' !in name && ':' !in name && '\u0000' !in name && name.split('/').none { it.isEmpty() || it == "." || it == ".." }
+internal fun validArchivePath(name: String): Boolean = ArchiveDirectory.validPath(name)
