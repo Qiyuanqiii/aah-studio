@@ -12,7 +12,8 @@ class StudioMessageActionTest {
 
     @Test fun copyShareAndQuoteUseOnlyTheMatchingCompleteReply() = runBlocking {
         val scope = StudioTaskScope(TaskMode.CODE, null, "https://fixture.invalid", "model")
-        val file = File(folders.newFolder(), "studio-task.json")
+        val dir = folders.newFolder()
+        val file = File(dir, "studio-task.json")
         val store = StudioTaskStore(file)
         val body = "文".repeat(19_996) + "🧪结尾"
         val preview = body.take(STUDIO_PREVIEW_CHARS)
@@ -28,7 +29,7 @@ class StudioMessageActionTest {
         assertTrue(loadStudioReply(other).unavailable)
         val wrongTurn = StudioConversationSource(store, scope, turn.sessionId, "another")
         assertTrue(loadStudioReply(wrongTurn).unavailable)
-        val record = file.parentFile.resolve("studio-conversation-display-v1").walkTopDown()
+        val record = dir.resolve("studio-conversation-display-v1").walkTopDown()
             .single { it.name == studioDigest(turn.changeId) + ".json" }
         val original = record.readText()
         record.writeText("{")
