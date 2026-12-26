@@ -29,6 +29,40 @@ class StudioSkillImportTest {
         assertEquals(0, skill.skippedFiles)
     }
 
+    @Test fun preservesUnquotedYaml12WordNamesAcrossImportsAndDiscovery() {
+        for (word in listOf("on", "off", "yes", "no")) {
+            for (scalar in listOf(word, "'$word'", "\"$word\"")) {
+                val content = markdown.replace("build-guide", scalar)
+                for (input in listOf(content.toByteArray(), zip("package/SKILL.md" to content))) {
+                    val imported = read(input)
+                    assertEquals(word, imported.name)
+                    assertEquals(".agents/skills/$word/SKILL.md", imported.path)
+                    assertEquals(content, imported.content)
+                    assertEquals("Build. Test.", studioSkillDescription(content, word))
+                }
+            }
+        }
+    }
+
+    @Test fun onlyRecoversTheNameNotOtherMappingKeys() {
+        val extras = "name: on\nmetadata: {on: active, 'on': label}\ndescription: valid"
+        for (header in listOf(extras, "<<: {name: on, description: valid}",
+                "slug: &word on\nname: *word\ndescription: valid")) {
+            val content = "---\n$header\n---\nBody"
+            assertEquals(header, "valid", studioSkillDescription(content, "on"))
+            assertEquals("on", read(content.toByteArray()).name)
+        }
+    }
+
+    @Test fun doesNotCoerceBooleansOrOtherFieldsIntoSkillMetadata() {
+        for (name in listOf("true", "false", "!!bool on", "!!bool off", "[on]", "{name: on}")) {
+            reject("---\nname: $name\ndescription: valid\n---\nBody".toByteArray())
+        }
+        for (header in listOf("name: on\ndescription: off", "name: on\nname: no\ndescription: valid")) {
+            reject("---\n$header\n---\nBody".toByteArray())
+        }
+    }
+
     @Test fun onlyReadsOneMarkdownFromAnArchiveAndNeverUsesItsPackagingPath() {
         for (prefix in listOf("", "download-main/")) {
             val bytes = zip(
