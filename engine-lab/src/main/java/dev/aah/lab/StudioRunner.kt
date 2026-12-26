@@ -332,7 +332,7 @@ internal class StudioRunner(
             return StudioRunCompletion(summary, "已构建自有签名 APK")
         }
         val buildCheck = projectTree?.let {
-            runInterruptible { it.buildPreflight(record.dependencyTasks()) { gradleWorker } }
+            runInterruptible { it.buildPreflight(record.dependencyTasks(it::hasAppModule)) { gradleWorker } }
         }
         if (buildCheck != null) record.checkBuildPrerequisites(buildCheck) { note ->
             development.facts("preflight" to note)

@@ -151,6 +151,6 @@ internal fun StudioTaskRecord.needsProjectBuild(): Boolean {
 }
 
 internal fun StudioTaskRecord.checkBuildPrerequisites(result: ProjectBuildPreflight, report: (String) -> Unit) {
-    if (result.blocked || run?.kind == RunKind.BUILD) report("构建预检 · ${result.summary}")
+    if (result.blocked || result.unindexed.isNotEmpty() || run?.kind == RunKind.BUILD) report("构建预检 · ${result.summary}")
     if (result.blocked && needsProjectBuild()) result.requireBuild()
 }
