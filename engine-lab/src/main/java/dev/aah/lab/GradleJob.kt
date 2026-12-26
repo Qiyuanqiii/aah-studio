@@ -2,6 +2,8 @@ package dev.aah.lab
 
 import android.os.Bundle
 import java.util.UUID
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -55,6 +57,18 @@ internal class GradleJobStatus(private val result: Bundle) {
     fun asToolResult(id: String) = buildJsonObject {
         put("job_id", id)
         put("state", state)
+        // Older or incomplete worker replies still carry their status; never invent a selection.
+        val selected = result.getStringArrayList("tasks")
+        if (selected != null && selected.size <= 8) {
+            val request = try {
+                GradleJobRequest(operation, selected, testFilter)
+            } catch (_: IllegalArgumentException) { null }
+            if (request != null) {
+                put("operation", request.operation)
+                put("tasks", JsonArray(request.tasks.map(::JsonPrimitive)))
+                if (request.testFilter.isNotEmpty()) put("test_filter", request.testFilter)
+            }
+        }
         put("message", redactTaskText(message).take(1800))
         put("log_size", logSize)
         if (result.containsKey("exitCode")) put("exit_code", result.getInt("exitCode"))
