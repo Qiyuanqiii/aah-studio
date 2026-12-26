@@ -38,6 +38,14 @@ internal data class UiStep(
     }
 }
 
+/** Serialize the public step result after the GUI verifier has observed its exact text. */
+internal fun UiStep.verifiedReceipt(observed: String): JsonObject = buildJsonObject {
+    put("status", "VERIFIED")
+    put("action", action.wire)
+    if (tap.isNotEmpty()) put("clicked", tap)
+    put("observed", observed)
+}
+
 private val uiStepFields = setOf("action", "tap_label", "expected_text", "input_text", "scroll_direction")
 
 private fun enumSchema(values: List<String>) = buildJsonObject {
