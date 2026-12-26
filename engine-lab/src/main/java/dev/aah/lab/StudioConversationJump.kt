@@ -30,10 +30,32 @@ import kotlinx.coroutines.launch
 internal fun studioAwayFromTail(end: Int, position: Int, margin: Int) =
     end != Int.MAX_VALUE && end - position > margin
 
-internal data class StudioReplyUpdate(val running: Boolean, val text: String) {
+internal data class StudioReplyUpdate(
+    val running: Boolean,
+    val text: String,
+    val requestId: Long? = null,
+    val awaitingSavedReply: Boolean = false,
+) {
     // A layout change, a restored archive, and a cleared stream are not new replies.
     fun addsReplyAfter(previous: StudioReplyUpdate) =
-        (running || previous.running) && text != previous.text && text.isNotBlank()
+        (running || previous.running) && text.isNotBlank() &&
+            (text != previous.text || (running && requestId != previous.requestId))
+}
+
+/** One reader per displayed turn. A completed checkpoint can precede its full display copy. */
+internal class StudioReplyNotice(initial: StudioReplyUpdate) {
+    private var previous = initial
+    private var unread = false
+
+    fun update(away: Boolean, current: StudioReplyUpdate): Boolean {
+        if (!away) unread = false
+        // A compacted preview may be empty or a prefix of the draft. Keep the live
+        // baseline until the ledger answers, without treating a reopened turn as live.
+        if (current.awaitingSavedReply && previous.running && previous.text.startsWith(current.text)) return unread
+        if (away && current.addsReplyAfter(previous)) unread = true
+        previous = current
+        return unread
+    }
 }
 
 @Composable
@@ -41,8 +63,7 @@ internal fun StudioConversationViewport(
     modifier: Modifier,
     scroll: ScrollState,
     blank: Boolean,
-    running: Boolean,
-    reply: String,
+    update: StudioReplyUpdate,
     onReturnToLatest: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -53,7 +74,7 @@ internal fun StudioConversationViewport(
             content = content,
         )
         if (!blank && LocalStudioActive.current) key(scroll) {
-            ConversationJump(scroll, StudioReplyUpdate(running, reply), onReturnToLatest,
+            ConversationJump(scroll, update, onReturnToLatest,
                 Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp))
         }
     }
@@ -68,12 +89,11 @@ private fun ConversationJump(
         derivedStateOf { studioAwayFromTail(scroll.maxValue, scroll.value, margin) }
     }
     val latest by rememberUpdatedState(update)
+    val notice = remember { StudioReplyNotice(update) }
     var unread by remember { mutableStateOf(false) }
     LaunchedEffect(scroll, margin) {
-        var previous = latest
         snapshotFlow { away to latest }.collect { (detached, current) ->
-            unread = detached && (unread || current.addsReplyAfter(previous))
-            previous = current
+            unread = notice.update(detached, current)
         }
     }
     // Keep this scope alive after the button fades, but cancel the jump when changing sessions.

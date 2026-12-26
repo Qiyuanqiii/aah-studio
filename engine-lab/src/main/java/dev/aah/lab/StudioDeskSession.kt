@@ -81,7 +81,7 @@ internal fun StudioSession(
     val projectUri = project.uri?.takeIf { mode == TaskMode.PROJECT }
     val blank = title.isBlank() && output.isBlank() && !running
     val files = rememberStudioFiles(projectUri?.takeUnless { blank }, record, journal, running, revision)
-    val scroll = key(mode, record?.changeId, title) { rememberScrollState() }
+    val scroll = key(mode, record?.sessionId, record?.changeId, title) { rememberScrollState() }
     val liveSnapshot = if (LocalStudioActive.current) live else null
     var workExpanded by remember(record?.changeId) { mutableStateOf(false) }
     val historySource = remember(record?.scope, record?.sessionId, record?.changeId, conversationStore) {
@@ -116,7 +116,9 @@ internal fun StudioSession(
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 StudioConversationViewport(
                     modifier = Modifier.fillMaxWidth().weight(1f), scroll = scroll, blank = blank,
-                    running = running, reply = if (running) liveSnapshot?.text.orEmpty() else reply,
+                    update = if (running) StudioReplyUpdate(true, liveSnapshot?.text.orEmpty(), liveSnapshot?.requestId)
+                    else StudioReplyUpdate(false, savedReply ?: reply, awaitingSavedReply = historySource != null &&
+                        record?.status == StudioTaskStatus.COMPLETED && savedReply == null),
                     onReturnToLatest = { readingArchive = false },
                 ) {
                     if (blank && !short) {
