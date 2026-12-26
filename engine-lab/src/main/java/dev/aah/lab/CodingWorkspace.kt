@@ -58,8 +58,10 @@ class CodingWorkspace(
         content
     }
 
-    override suspend fun runScript(script: String, path: String): String =
-        runProjectScript(context, script, if (path.isEmpty()) "" else readFile(path))
+    override suspend fun runScript(script: String, path: String): String = runScriptWithReceipt(script, path).text
+
+    override suspend fun runScriptWithReceipt(script: String, path: String): ProjectScriptResult =
+        runProjectScriptWithReceipt(context, script, if (path.isEmpty()) "" else readFile(path))
 
     override fun writeFile(path: String, content: String): String = synchronized(projectLock) {
         val target = projectFile(path)

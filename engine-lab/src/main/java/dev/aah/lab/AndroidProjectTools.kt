@@ -294,7 +294,9 @@ internal class AndroidProjectTools(
         }.toString()
     }
 
-    override suspend fun runScript(script: String, path: String): String {
+    override suspend fun runScript(script: String, path: String): String = runScriptWithReceipt(script, path).text
+
+    override suspend fun runScriptWithReceipt(script: String, path: String): ProjectScriptResult {
         if (path.isEmpty() && isGitStatusCommand(script)) {
             return withContext(Dispatchers.IO) {
                 try {
@@ -308,7 +310,7 @@ internal class AndroidProjectTools(
             }
         }
         val input = if (path.isEmpty()) "" else runInterruptible(Dispatchers.IO) { tree.readScriptInput(path) }
-        return runProjectScript(context, script, input)
+        return runProjectScriptWithReceipt(context, script, input)
     }
 
     override fun replaceInFile(path: String, old: String, new: String): String {
