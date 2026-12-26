@@ -41,8 +41,12 @@ internal fun replyBlocks(text: String): List<ReplyBlock> = buildList {
         if (openingFenceLength > 0 && fenceLength >= openingFenceLength) {
             while (fenceEnd < lineEnd && body[fenceEnd].isWhitespace()) fenceEnd++
         }
-        if (fenceLength >= 3 && (openingFenceLength == 0 ||
-                (fenceLength >= openingFenceLength && fenceEnd == lineEnd))) {
+        // A backtick fence's info string cannot contain backticks: a same-line code span
+        // is prose, not an opening fence. Bound this scan to the current line.
+        val opens = openingFenceLength == 0 && fenceLength >= 3 &&
+            (fenceEnd until lineEnd).none { body[it] == '`' }
+        val closes = openingFenceLength > 0 && fenceLength >= openingFenceLength && fenceEnd == lineEnd
+        if (opens || closes) {
             flush()
             openingFenceLength = if (openingFenceLength == 0) fenceLength else 0
         } else {
