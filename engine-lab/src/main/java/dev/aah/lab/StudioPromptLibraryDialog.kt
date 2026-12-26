@@ -42,6 +42,7 @@ internal fun StudioPromptLibraryDialog(
     var starsOnly by rememberSaveable { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     var fromDraft by rememberSaveable { mutableStateOf(false) }
+    var filling by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(store) {
         try {
@@ -86,6 +87,11 @@ internal fun StudioPromptLibraryDialog(
     }
 
     val current = prompts.orEmpty()
+    val template = current.find { it.id == filling }
+    if (template != null) {
+        StudioPromptForm(template, draft, onBack = { filling = null }, onDismiss = onDismiss, onInsert = onInsert)
+        return
+    }
     val selected = current.find { it.id == editing }
     ToolDialogFrame(
         when {
@@ -156,13 +162,20 @@ internal fun StudioPromptLibraryDialog(
                         verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
                         contentPadding = PaddingValues(bottom = 16.dp)) {
                         items(results, key = { it.id }) { item ->
-                            PromptCard(item, !busy, compact,
+                            val fields = remember(item.body) { StudioPromptTemplate(item.body).defaults.size }
+                            PromptCard(item, !busy, compact, fields,
                                 onStar = { save(current.map { if (it.id == item.id) it.copy(starred = !it.starred) else it }) },
                                 onEdit = { error = ""; fromDraft = false; editing = item.id },
                                 onInsert = {
-                                    val next = appendStudioPrompt(draft, item.body)
-                                    if (next != null) onInsert(next)
-                                    else error = "插入后超过 ${EngineSession.MAX_TASK_TEXT} 字，请先缩短草稿或提示词。"
+                                    if (fields > 0) {
+                                        focus.clearFocus()
+                                        error = ""
+                                        filling = item.id
+                                    } else {
+                                        val next = appendStudioPrompt(draft, item.body)
+                                        if (next != null) onInsert(next)
+                                        else error = "插入后超过 ${EngineSession.MAX_TASK_TEXT} 字，请先缩短草稿或提示词。"
+                                    }
                                 })
                         }
                     }
@@ -174,10 +187,12 @@ internal fun StudioPromptLibraryDialog(
 
 @Composable
 private fun PromptCard(
-    item: StudioSavedPrompt, enabled: Boolean, compact: Boolean,
+    item: StudioSavedPrompt, enabled: Boolean, compact: Boolean, fields: Int,
     onStar: () -> Unit, onEdit: () -> Unit, onInsert: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val actionIcon = if (fields > 0) StudioSymbol.Brackets else StudioSymbol.Down
+    val actionLabel = if (fields > 0) "填写变量" else "插入"
     Surface(onClick = onInsert, enabled = enabled, shape = MaterialTheme.shapes.large,
         color = colors.surfaceContainerLow, border = BorderStroke(1.dp, colors.outlineVariant)) {
         if (compact) {
@@ -189,7 +204,7 @@ private fun PromptCard(
                     Text(item.body, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                StudioToolAction(StudioSymbol.Down, "插入", enabled, action = onInsert)
+                StudioToolAction(actionIcon, actionLabel, enabled, action = onInsert)
             }
             return@Surface
         }
@@ -202,13 +217,13 @@ private fun PromptCard(
                     tint = if (item.starred) colors.primary else colors.onSurfaceVariant,
                     onClick = onStar, enabled = enabled)
             }
-            Text(item.body, Modifier.padding(end = 8.dp), style = MaterialTheme.typography.bodyMedium,
+            Text(promptTemplateSummary(item.body, fields), Modifier.padding(end = 8.dp), style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant, minLines = 3, maxLines = 3, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(item.category.ifBlank { "未分类" }, Modifier.weight(1f), color = colors.primary,
                     style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 StudioToolAction(StudioSymbol.Edit, "编辑", enabled, action = onEdit)
-                StudioToolAction(StudioSymbol.Down, "插入", enabled, action = onInsert)
+                StudioToolAction(actionIcon, actionLabel, enabled, action = onInsert)
             }
         }
     }
@@ -245,9 +260,11 @@ private fun PromptEditor(
                 }
             }
         }
-        OutlinedTextField(body, { body = it }, Modifier.fillMaxWidth(), enabled = enabled,
-            label = { Text("提示词内容") }, minLines = 5, maxLines = 10, isError = tooLong,
-            supportingText = { Text("仅保存在本机 · ${body.length} / ${EngineSession.MAX_TASK_TEXT}") })
+        StudioPromptBodyEditor(body, enabled, onChange = { body = it }, onExample = {
+            if (title.isBlank()) title = "生成应用页面"
+            if (category.isBlank()) category = "开发"
+            body = "请用 {{编程语言|Kotlin}} 实现{{功能名称|登录页面}}，采用 {{设计风格|Material 3}} 风格。\n\n请为{{功能名称}}适配手机竖屏和平板横屏，并给出验证步骤。"
+        })
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (item != null) TextButton(onClick = { confirm = true }, enabled = enabled) {
                 Text("删除", color = MaterialTheme.colorScheme.error)
