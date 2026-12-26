@@ -5,12 +5,32 @@ import java.io.File
 
 internal class BuildTokens(script: String, private val path: String) {
     companion object {
-        private val pattern = Regex("""//[^\n]*|/\*[\s\S]*?\*/|"(?:[^"\\]|\\.)*"|[\w]+|[^\s]""")
-        // Desktop editors can prefix a UTF-8 script with one BOM. Keep match offsets in the
-        // original text for source diagnostics and do not strip markers inside literals.
-        private fun tokenize(script: String) = pattern.findAll(script, if (script.startsWith('\uFEFF')) 1 else 0)
-            .filterNot { it.value.startsWith("//") || it.value.startsWith("/*") || it.value == ";" }
-            .toList()
+        private val pattern = Regex("""//[^\n]*|/\*|"(?:[^"\\]|\\.)*"|[\w]+|[^\s]""")
+    }
+    private fun tokenize(script: String): List<MatchResult> = buildList {
+        // Ignore a single initial UTF-8 BOM without shifting diagnostics or changing literal contents.
+        var cursor = if (script.startsWith('\uFEFF')) 1 else 0
+        while (cursor < script.length) {
+            val token = pattern.find(script, cursor) ?: break
+            cursor = token.range.last + 1
+            when {
+                token.value == "/*" -> {
+                    var depth = 1
+                    while (cursor < script.length && depth > 0) {
+                        when {
+                            script.startsWith("/*", cursor) -> { depth++; cursor += 2 }
+                            script.startsWith("*/", cursor) -> { depth--; cursor += 2 }
+                            else -> cursor++
+                        }
+                    }
+                    if (depth != 0) {
+                        val line = 1 + script.take(token.range.first).count { it == '\n' }
+                        throw IllegalArgumentException("$path:$line · 块注释未闭合")
+                    }
+                }
+                !token.value.startsWith("//") && token.value != ";" -> add(token)
+            }
+        }
     }
     private val tokens = tokenize(script)
     private val source = script
