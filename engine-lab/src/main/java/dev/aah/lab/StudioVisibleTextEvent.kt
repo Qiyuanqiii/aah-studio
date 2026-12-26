@@ -84,11 +84,8 @@ internal class StudioVisibleTextPreview(
                 current = if (plain) Item(index, id) else null
                 highestPart = -1L
                 currentPart = null
-                if (plain) {
-                    raw.clear()
-                    lastAttempt = null
-                    publish("")
-                }
+                // One response can contain several final message items. Retain its validated
+                // text across items; a new request already gets its own preview instance.
             }
             "response.output_item.done" -> {
                 val item = event["item"] as? JsonObject ?: return

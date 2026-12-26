@@ -37,6 +37,18 @@ class StudioVisibleTextEventTest {
         ), capture.events)
     }
 
+    @Test fun nextFinalMessageExtendsTheExistingDraft() {
+        val capture = Fixture()
+        capture.read(opened + delta(8, "构建成功。") +
+            frame(9, """ "type":"response.output_item.done","output_index":1,"item":{"id":"msg","type":"message"} """) +
+            frame(10, """ "type":"response.output_item.added","output_index":2,"item":{"type":"message","role":"assistant","id":"m2","phase":"final_answer"} """) +
+            frame(11, """ "type":"response.content_part.added","output_index":2,"content_index":0,"item_id":"m2","part":{"type":"output_text"} """) +
+            frame(12, """ "type":"response.output_text.delta","output_index":2,"content_index":0,"item_id":"m2","delta":"测试通过。" """) +
+            completed)
+        assertEquals(listOf("构建成功。", "构建成功。测试通过。"),
+            capture.events.filterIsInstance<StudioVisibleTextEvent.Text>().map { it.text })
+    }
+
     @Test fun neverShowsCredentialPrefixesAcrossOutputFrames() {
         val capture = Fixture(secrets = listOf("sk-fixture!whole", "overlapAB", "ABmore"))
         capture.read(opened +
