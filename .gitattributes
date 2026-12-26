@@ -1,1 +1,2 @@
 gradlew text eol=lf
+tools/ci_emulator.sh text eol=lf
