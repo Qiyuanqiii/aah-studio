@@ -70,16 +70,10 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
     val entries = listing?.versions.orEmpty()
     val partial = listing?.complete == false
     val works = remember(entries) { entries.groupBy { it.project } }
-    val candidates = remember(works) {
-        // A newer source-only backup stays in history without hiding a deliverable.
-        works.values.map { history -> history.filter { it.files.isNotEmpty() }.ifEmpty { history } }
-    }
-    val filtered = remember(candidates, search) {
+    val filtered = remember(works, search) {
         val query = search.trim()
-        candidates.mapNotNull { history ->
-            history.firstOrNull { query.isEmpty() || it.name.contains(query, true) || it.packageName.contains(query, true) ||
-                it.files.keys.any { path -> path.contains(query, true) } }
-        }.sortedByDescending { it.date }
+        works.values.mapNotNull { history -> matchingLibraryVersion(history, query) }
+            .sortedByDescending { it.date }
     }
     val version = entries.find { it.id == selected } ?: entries.find { selected.isNotEmpty() && it.change == selected }
     BoxWithConstraints(Modifier.fillMaxSize()) {
