@@ -3,6 +3,7 @@ package dev.aah.lab
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
@@ -131,6 +132,11 @@ internal fun StudioPhotoSettings(photo: StudioPhotoWallpaper) {
     HorizontalDivider(color = colors.outlineVariant)
     Text(stringResource(R.string.photo_title), Modifier.semantics { heading() },
         style = MaterialTheme.typography.titleMedium)
+    if (!highContrast && LocalStudioSystemWallpaper.current.selected(Build.VERSION.SDK_INT)) {
+        Text(stringResource(R.string.photo_system_active), style = MaterialTheme.typography.bodyMedium,
+            color = colors.onSurfaceVariant)
+        return
+    }
     Text(stringResource(R.string.photo_hint), style = MaterialTheme.typography.bodyMedium,
         color = colors.onSurfaceVariant)
     if (image != null && !highContrast) {
