@@ -187,7 +187,8 @@ internal fun StudioReply(
         Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             for (block in blocks) {
                 if (block.code) {
-                    StudioReplyCode(block, allowCodeCopy)
+                    // Live replies can be copied, but only offer files for a complete display copy.
+                    StudioReplyCode(block, allowCodeCopy, allowSave = onActions != null)
                 } else {
                     val body = remember(block.content, literal) { replyStyles(block.content, literal) }
                     Text(body, style = MaterialTheme.typography.bodyMedium)
