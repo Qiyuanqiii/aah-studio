@@ -17,7 +17,7 @@ private const val MAX_REFERENCE_CHARS = 512
 private const val MAX_REFERENCES = 3 * MAX_OFFLINE_PREVIEW_ASSET_ENTRIES
 private val encodedSeparator = Regex("(?i)%2f|%5c")
 private val cssResource = Regex(
-    """(?i)\burl\(\s*(?:"([^"]{1,512})"|'([^']{1,512})'|([^()\s'"]{1,512}))\s*\)|@import\s+(?:"([^"]{1,512})"|'([^']{1,512})')""",
+    """(?i)\burl\(\s*(?:"([^"\\\r\n\f]{1,512})"|'([^'\\\r\n\f]{1,512})'|([^()\s'"]{1,512}))\s*\)|@import\s+(?:"([^"\\\r\n\f]{1,512})"|'([^'\\\r\n\f]{1,512})')""",
 )
 private val htmlAttributes = Regex("""([^\s/"'<>\x60=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+)))?""")
 
@@ -94,7 +94,8 @@ internal fun loadStudioWebAssets(
         if (kind.mime.substringBefore(';') == "text/css") {
             val css = try { Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString() }
             catch (_: CharacterCodingException) { incomplete = true; continue }
-            cssResources(css) { nested -> add(nested, relative) }
+            // Only a standalone sheet has a UTF-8 signature. Keep its stored bytes intact.
+            cssResources(css.removePrefix("\uFEFF")) { nested -> add(nested, relative) }
         }
     }
     return StudioWebAssetLoad(builder.build(), incomplete)
@@ -205,20 +206,48 @@ private fun htmlTagEnd(text: String, start: Int): Int {
 }
 
 private fun cssResources(css: String, consume: (String) -> Unit) {
-    var start = 0
-    while (start < css.length) {
+    // A comment opener and a resource function are ordinary characters inside CSS strings
+    // (for example generated content). Only inspect references at normal token boundaries.
+    var cursor = 0
+    while (cursor < css.length) {
         checkAssetInterrupt()
-        val commentStart = css.indexOf("/*", start)
-        val end = if (commentStart == -1) css.length else commentStart
-        cssResource.findAll(css.substring(start, end)).forEach { match ->
-            checkAssetInterrupt()
-            match.groupValues.drop(1).firstOrNull { it.isNotEmpty() }?.let(consume)
+        val c = css[cursor]
+        if (c == '/' && css.getOrNull(cursor + 1) == '*') {
+            val end = css.indexOf("*/", cursor + 2)
+            if (end < 0) return
+            cursor = end + 2
+        } else if (c == '"' || c == '\'') {
+            cursor = skipCssString(css, cursor)
+        } else {
+            val match = if ((c == 'u' || c == 'U' || c == '@') &&
+                (cursor == 0 || !isCssNameChar(css[cursor - 1]) && css[cursor - 1] !in "#@")
+            ) cssResource.matchAt(css, cursor) else null
+            if (match != null) {
+                match.groupValues.drop(1).firstOrNull { it.isNotEmpty() }?.let(consume)
+                cursor = match.range.last + 1
+            } else {
+                cursor += if (c == '\\' && cursor + 1 < css.length) 2 else 1
+            }
         }
-        if (commentStart == -1) return
-        val commentEnd = css.indexOf("*/", commentStart + 2)
-        if (commentEnd == -1) return
-        start = commentEnd + 2
     }
+}
+
+private fun isCssNameChar(c: Char): Boolean = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' ||
+    c == '-' || c == '_' || c.code >= 0x80
+
+private fun skipCssString(css: String, start: Int): Int {
+    val quote = css[start]
+    var cursor = start + 1
+    while (cursor < css.length) {
+        when (css[cursor++]) {
+            quote, '\n', '\r', '\u000c' -> return cursor
+            '\\' -> if (cursor < css.length) {
+                val escaped = css[cursor++]
+                if (escaped == '\r' && css.getOrNull(cursor) == '\n') cursor++
+            }
+        }
+    }
+    return cursor
 }
 
 internal fun InputStream.readStudioWebAsset(limit: Int): ByteArray? {
