@@ -58,8 +58,13 @@
     <string name="studio_settings_save_model">保存模型</string>
     <string name="studio_settings_invalid_endpoint">Base URL 必须为 HTTPS 服务地址，且不能包含用户名、密码、查询参数或片段。</string>
     <string name="studio_settings_invalid_model_key">请检查模型名和 API Key。</string>
+    <string name="wallpaper_brightness">系统壁纸亮度</string>
+    <string name="wallpaper_reset_brightness">重置亮度</string>
+    <string name="wallpaper_theme_hint">仅在当前主题的全屏工作区生效，关闭设置后查看效果。不会改变设备亮度。</string>
+    <string name="wallpaper_opaque_hint">玻璃不透明度为 100%，会遮住系统壁纸。调低下方的玻璃不透明度即可显示。</string>
+    <string name="photo_system_active">当前主题正在使用系统壁纸。关闭上方开关即可使用相册图片，已保存的图片和取景会保留。</string>
     <string name="photo_title">工作区壁纸</string>
-    <string name="photo_hint">对话和工程构建共用一张图片，优先于系统壁纸。仅在本机保存副本。</string>
+    <string name="photo_hint">对话和工程构建共用一张图片，仅在本机保存副本。</string>
     <string name="photo_preview">壁纸预览</string>
     <string name="photo_crop">框选壁纸</string>
     <string name="photo_crop_cancel">取消</string>
