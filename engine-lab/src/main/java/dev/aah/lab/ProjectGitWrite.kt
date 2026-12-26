@@ -20,9 +20,10 @@ import org.eclipse.jgit.storage.file.FileRepositoryBuilder
 import org.eclipse.jgit.treewalk.AbstractTreeIterator
 import org.eclipse.jgit.treewalk.TreeWalk
 import org.eclipse.jgit.treewalk.WorkingTreeIterator
-import org.eclipse.jgit.treewalk.WorkingTreeOptions
+import org.eclipse.jgit.treewalk.filter.PathFilterGroup
 import org.eclipse.jgit.treewalk.filter.TreeFilter
 import org.eclipse.jgit.util.FS
+import org.eclipse.jgit.util.io.EolStreamTypeUtil
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FilterInputStream
@@ -64,7 +65,10 @@ internal class ProjectGitWrite(
         withSnapshot(root, request) { _, git, review, _ ->
             val files = review.snapshot.files
             if (files.none { !it.excluded }) throw ProjectAccessException(
-                if (files.isEmpty()) "所选工程没有可提交的改动"
+                if (files.any { it.worktreeUnavailable != null })
+                    "没有可提交的版本；" + files.filter { it.worktreeUnavailable != null }.take(5)
+                        .joinToString { "${it.path}：${it.worktreeUnavailable}" }
+                else if (files.isEmpty()) "所选工程没有可提交的改动"
                 else "所有改动都受保护，未提交：${files.take(20).joinToString { it.path }}",
             )
             verifyControls(root, git)
@@ -134,10 +138,13 @@ internal class ProjectGitWrite(
         }
     }
 
+    private class Checkin(val type: CoreConfig.EolStreamType, val unavailable: String?)
+
     private class Review(
         val snapshot: GitCommitSnapshot,
         val index: Map<String, DirCacheEntry>,
         val staged: Map<String, DirCacheEntry?>,
+        val checkinTypes: Map<String, Checkin>,
     )
 
     private fun review(
@@ -167,6 +174,9 @@ internal class ProjectGitWrite(
         val staged = stagedDifferences(repository, index, entries)
         val untracked = diff.untracked - diff.ignoredNotInIndex
         val unstaged = diff.modified + diff.missing + untracked + intentToAdd
+        val workingPaths = unstaged.filter { it in worktreeFiles && ProjectRepositoryContext.allowsFile(it) &&
+            entries[it]?.let { entry -> entry.isAssumeValid || entry.isSkipWorkTree } != true }
+        val checkinTypes = checkinTypes(repository, root, rootChildren, index, workingPaths)
         val files = ObjectInserter.Formatter().use { formatter ->
             (staged.keys + unstaged).sorted().mapNotNull { path ->
                 checkCancelled()
@@ -179,30 +189,102 @@ internal class ProjectGitWrite(
                     else -> GitCommitChange.MODIFY
                 }
                 val document = worktreeFiles[path]
-                val bytes = if (document != null && !excluded) readAll(document, path, MAX_BLOB_BYTES) else null
+                // A working copy that cannot be checked in here is not a selectable version.
+                // It must not hide a perfectly usable staged copy or block unrelated files.
+                val checkin = checkinTypes[path]
+                var unavailable = checkin?.unavailable
+                val bytes = if (document != null && !excluded && unavailable == null) {
+                    readIfWithinBlobLimit(document, path).also { if (it == null) unavailable = "工作区超过 16 MiB 的单文件上限" }
+                } else null
                 val workingChange = when {
+                    unavailable != null -> null
                     path !in unstaged || entry?.isAssumeValid == true || entry?.isSkipWorkTree == true -> null
                     document == null -> if (head == null) null else GitCommitChange.DELETE
                     head == null -> GitCommitChange.ADD
-                    bytes != null && (entry?.fileMode ?: head.fileMode) == head.fileMode &&
-                        formatter.idFor(Constants.OBJ_BLOB, bytes) == head.objectId -> null
+                    bytes != null && checkin != null && (entry?.fileMode ?: head.fileMode) == head.fileMode &&
+                        formatter.idFor(Constants.OBJ_BLOB, checkinBytes(bytes, checkin.type)) == head.objectId -> null
                     else -> GitCommitChange.MODIFY
                 }
-                if (stagedChange == null && workingChange == null) return@mapNotNull null
+                if (stagedChange == null && workingChange == null && unavailable == null) return@mapNotNull null
                 GitCommitFile(path, stagedChange, workingChange, bytes?.studioDigest(), path in untracked,
-                    path in unstaged, excluded)
+                    path in unstaged, excluded || (unavailable != null && stagedChange == null), unavailable)
             }
         }
         val head = repository.resolve(Constants.HEAD)?.name
         val controls = studioDigest(buildString {
             append(head)
+            // The same provider bytes can represent a different Git blob if the project changes its EOL policy.
+            for ((path, checkin) in checkinTypes.toSortedMap()) {
+                append('\u0000').append(path).append('\u0000').append(checkin.type.name)
+                if (checkin.unavailable != null) append("-unavailable")
+            }
             for ((path, bytes) in (originals + referenceOriginals).toSortedMap()) {
                 append('\u0000').append(path).append('\u0000').append(bytes.studioDigest())
             }
         })
         val repositoryId = studioDigest(listOf(repositoryKey, root.id, git.id).joinToString("\u0000"))
         val snapshot = GitCommitSnapshot(repositoryId, repository.fullBranch.orEmpty(), head, controls, request.digest, files)
-        return Review(snapshot, entries, staged)
+        return Review(snapshot, entries, staged, checkinTypes)
+    }
+
+    /** Resolve built-in check-in conversion with both SAF attributes and the existing index, as Git add does. */
+    private fun checkinTypes(
+        repository: Repository,
+        root: GitStatusEntry,
+        children: Map<String, GitStatusEntry>,
+        index: DirCache,
+        paths: List<String>,
+    ): Map<String, Checkin> {
+        if (paths.isEmpty()) return emptyMap()
+        val types = mutableMapOf<String, Checkin>()
+        TreeWalk(repository).use { walk ->
+            walk.operationType = TreeWalk.OperationType.CHECKIN_OP
+            val cached = walk.addTree(DirCacheIterator(index))
+            val work = ProviderTreeIterator(repository, treeEntries(children, "", setOf(root.id)))
+            work.setDirCacheIterator(walk, cached)
+            val wt = walk.addTree(work)
+            walk.setRecursive(true)
+            walk.setFilter(PathFilterGroup.createFromStrings(paths))
+            while (walk.next()) {
+                checkCancelled()
+                val item = walk.getTree(wt, ProviderTreeIterator::class.java) ?: changed()
+                if (item.entryFileMode == FileMode.TREE) changed()
+                // Include untracked paths, which did not pass through the index comparison.
+                types[walk.pathString] = Checkin(item.eolStreamType, item.checkinUnavailable())
+            }
+        }
+        if (types.size != paths.size) changed()
+        return types
+    }
+
+    private fun checkinBytes(bytes: ByteArray, type: CoreConfig.EolStreamType): ByteArray {
+        if (type == CoreConfig.EolStreamType.DIRECT) return bytes
+        // AUTO is intentionally conservative. JGit probes a prefix, but binary markers may
+        // occur later in a normal asset. Check the complete, already bounded provider bytes.
+        val conversion = if (type == CoreConfig.EolStreamType.AUTO_LF) {
+            if (isAutoBinary(bytes)) return bytes
+            CoreConfig.EolStreamType.TEXT_LF
+        } else type
+        return EolStreamTypeUtil.wrapInputStream(bytes.inputStream(), conversion).use { it.readBytes() }
+    }
+
+    private fun isAutoBinary(bytes: ByteArray): Boolean {
+        var printable = 0
+        var nonprintable = 0
+        var i = 0
+        while (i < bytes.size) {
+            when (bytes[i++].toInt() and 0xff) {
+                0 -> return true
+                13 -> if (i < bytes.size && bytes[i] == 10.toByte()) i++ else return true
+                10 -> Unit
+                8, 9, 12, 27 -> printable++
+                // Git's auto text detection excludes one trailing DOS EOF from its control count.
+                26 -> if (i != bytes.size) nonprintable++
+                in 1..31, 127 -> nonprintable++
+                else -> printable++
+            }
+        }
+        return nonprintable > (printable shr 7)
     }
 
     private fun createCommit(
@@ -236,11 +318,12 @@ internal class ProjectGitWrite(
                             finalIndex.remove(path)
                         } else {
                             val document = worktreeFiles[path] ?: changed()
-                            val bytes = readAll(document, path, MAX_BLOB_BYTES)
+                            val bytes = (readIfWithinBlobLimit(document, path) ?: changed())
                             if (bytes.studioDigest() != file.worktreeHash) changed()
+                            val type = review.checkinTypes[path]?.takeIf { it.unavailable == null }?.type ?: changed()
                             val entry = DirCacheEntry(path).apply {
                                 fileMode = review.index[path]?.fileMode ?: tree[path]?.fileMode ?: FileMode.REGULAR_FILE
-                                setObjectId(inserter.insert(Constants.OBJ_BLOB, bytes))
+                                setObjectId(inserter.insert(Constants.OBJ_BLOB, checkinBytes(bytes, type)))
                                 setLength(bytes.size.toLong())
                                 setLastModified(Instant.EPOCH)
                             }
@@ -433,7 +516,7 @@ internal class ProjectGitWrite(
     private fun verifyFiles(root: GitStatusEntry, files: List<GitCommitFile>) {
         val directories = mutableMapOf<String, Map<String, GitStatusEntry>>()
         for (file in files) {
-            if (file.excluded) continue
+            if (file.excluded || file.worktreeUnavailable != null) continue
             var document: GitStatusEntry? = root
             for (segment in file.path.split('/')) document = document?.let {
                 directories.getOrPut(it.id) { children(it) }[segment]
@@ -633,16 +716,19 @@ internal class ProjectGitWrite(
             ProviderFile(document, path, ancestors)
         }.toTypedArray()
 
-    private fun readAll(document: GitStatusEntry, path: String, limit: Long): ByteArray = stream(document, path).use { input ->
-        val output = ByteArrayOutputStream()
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        while (true) {
-            val count = input.read(buffer)
-            if (count < 0) break
-            if (output.size() + count > limit) throw ProjectAccessException("$path 超过 Git 提交的单文件上限")
-            output.write(buffer, 0, count)
+    private fun readIfWithinBlobLimit(document: GitStatusEntry, path: String): ByteArray? {
+        if ((document.size ?: 0L) > MAX_BLOB_BYTES) return null
+        return stream(document, path).use { input ->
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (output.size() + count > MAX_BLOB_BYTES) return null
+                output.write(buffer, 0, count)
+            }
+            output.toByteArray()
         }
-        output.toByteArray()
     }
 
     private fun stream(document: GitStatusEntry, path: String): InputStream {
@@ -703,25 +789,37 @@ internal class ProjectGitWrite(
         override fun getLength(): Long = if (document.directory) 0 else size
         override fun getLastModifiedInstant(): Instant = Instant.EPOCH
 
+        // Observe only the bytes already read by JGit's ordinary tracked-file comparison.
+        var autoLength: Long? = null
+        var rawBinary: ObjectId? = null
+        var fullyObserved = false
+
         // JGit otherwise turns blob read failures into object ID zero and reports a modification.
         override fun openInputStream(): InputStream = propagateReadError {
             object : FilterInputStream(stream(document, path)) {
-                override fun read(): Int = propagateReadError { super.read() }
-                override fun read(bytes: ByteArray, offset: Int, length: Int): Int = propagateReadError { super.read(bytes, offset, length) }
+                private var observed = 0L
+                private fun count(n: Int) {
+                    if (autoLength != null && n > 0) {
+                        observed += n
+                        if (observed == autoLength) fullyObserved = true
+                    }
+                }
+                private val witness = autoLength?.let { GitAutoPreviewWitness(it) { id -> rawBinary = id } }
+                override fun read(): Int = propagateReadError {
+                    super.read().also { if (it >= 0) { witness?.read(it); count(1) } }
+                }
+                override fun read(bytes: ByteArray, offset: Int, length: Int): Int = propagateReadError {
+                    super.read(bytes, offset, length).also { if (it > 0) { witness?.read(bytes, offset, it); count(it) } }
+                }
                 override fun skip(count: Long): Long = propagateReadError { super.skip(count) }
             }
         }
     }
 
-    private inner class ProviderTreeIterator : WorkingTreeIterator {
-        constructor(repository: Repository, entries: Array<Entry>) : super(repository.config.get(WorkingTreeOptions.KEY)) {
-            init(entries)
-            initRootIterator(repository)
-        }
+    private inner class ProviderTreeIterator : GitCheckinIterator {
+        constructor(repository: Repository, entries: Array<Entry>) : super(repository, entries)
 
-        constructor(parent: ProviderTreeIterator, entries: Array<Entry>) : super(parent) {
-            init(entries)
-        }
+        constructor(parent: ProviderTreeIterator, entries: Array<Entry>) : super(parent, entries)
 
         override fun createSubtreeIterator(reader: ObjectReader?): AbstractTreeIterator {
             if (!walksIgnoredDirectories() && isEntryIgnored && dirCacheIterator == null) return createEmptyTreeIterator()
@@ -732,17 +830,20 @@ internal class ProjectGitWrite(
             return ProviderTreeIterator(this, treeEntries(children(entry.document), entry.path + "/", entry.ancestors + entry.document.id))
         }
 
-        override fun compareMetadata(entry: DirCacheEntry): MetadataDiff = when {
-            entry.isAssumeValid -> MetadataDiff.EQUAL
-            (entry.rawMode and FileMode.TYPE_MASK) != (entryRawMode and FileMode.TYPE_MASK) -> MetadataDiff.DIFFER_BY_METADATA
-            else -> MetadataDiff.DIFFER_BY_TIMESTAMP // SAF metadata cannot be compared to the repository's stat cache.
-        }
-
-        override fun getCleanFilterCommand(): String? {
-            if (super.getCleanFilterCommand() != null) {
-                throw UncheckedIOException(ProjectAccessException("Git 工作区文件 ${entryPathString} 需要运行外部内容过滤器"))
+        // JGit's automatic newline detection samples only the prefix. An ordinary asset
+        // with a long text header can look equal after that conversion although Git keeps
+        // the whole raw blob. Use a completed observation only; partial reads prove nothing.
+        override fun isModified(entry: DirCacheEntry?, forceContentCheck: Boolean, reader: ObjectReader?): Boolean {
+            val file = current() as? ProviderFile
+            if (file != null && entry != null && !entry.isAssumeValid && !entry.isSkipWorkTree &&
+                entryFileMode != FileMode.TREE) {
+                // Unsupported worktree conversions leave the verified index copy usable.
+                if (checkinUnavailable() != null) return true
+                if (eolStreamType == CoreConfig.EolStreamType.AUTO_LF) file.autoLength = entryLength
             }
-            return null
+            val modified = super.isModified(entry, forceContentCheck, reader)
+            file?.rawBinary?.let { return it != entry?.objectId }
+            return modified || (file != null && (file.autoLength ?: 0L) > 0L && !file.fullyObserved)
         }
     }
 
