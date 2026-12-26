@@ -43,7 +43,7 @@ internal fun studioCodePreview(text: String): String? {
         .lineSequence().take(PREVIEW_LINES).joinToString("\n")
 }
 
-internal fun studioCodeBreaks(text: String) = studioArchivedMessageBreaks(text, CODE_PAGE_CHARS)
+internal fun studioCodeBreaks(text: String) = studioArchivedMessageBreaks(text, CODE_PAGE_CHARS, maxLines = 256)
 
 internal fun studioCodePageAt(breaks: List<Int>, offset: Int): Int {
     val found = breaks.binarySearch(offset)
@@ -178,19 +178,27 @@ private fun ColumnScope.CodePages(
         if (onVisible != null) SideEffect { onVisible(start) }
         val position = lines.cursorAt(start)
         val section = text.substring(breaks[page], breaks[page + 1])
-        val visible = if (start + section.length == lines.text.length) section else section.removeSuffix("\n")
+        // Keep the newline selectable. A trailing empty visual row belongs to the next page.
+        val trailingRow = start + section.length < lines.text.length && section.endsWith('\n')
+        @Composable fun pageText() {
+            CodeLines(section, language, wrap, position.lineBreaks + 1,
+                continues = position.column > 1, hideLastNumber = trailingRow)
+        }
         if (full) {
             SelectionContainer(Modifier.fillMaxWidth().weight(1f)) {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                    CodeLines(visible, language, wrap, position.lineBreaks + 1, continues = position.column > 1)
+                    pageText()
                 }
             }
-        } else CodeLines(visible, language, wrap, position.lineBreaks + 1, continues = position.column > 1)
+        } else pageText()
     }
 }
 
 @Composable
-private fun CodeLines(text: String, language: String, wrap: Boolean, first: Int, continues: Boolean = false) {
+private fun CodeLines(
+    text: String, language: String, wrap: Boolean, first: Int,
+    continues: Boolean = false, hideLastNumber: Boolean = false,
+) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.surface.luminance() < .45f
     val code = remember(text, language, dark) {
@@ -221,7 +229,7 @@ private fun CodeLines(text: String, language: String, wrap: Boolean, first: Int,
             drawLine(colors.outlineVariant.copy(alpha = .65f), Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
             forEachStudioGutterLabel(index, result.lineCount, first, 0f, size.height,
                 result::getLineBaseline, result::getLineStart) { line, y ->
-                if (!continues || line != first) {
+                if ((!continues || line != first) && (!hideLastNumber || line != first + index.lineBreaks)) {
                     drawContext.canvas.nativeCanvas.drawText(line.toString(), x - 10.dp.toPx(), y, paint)
                 }
             }

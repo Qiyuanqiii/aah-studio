@@ -91,6 +91,14 @@ class StudioReplyCodeTest {
         assertEquals(1, studioCodePageAt(studioCodeBreaks(pair), 2047))
     }
 
+    @Test fun denseNewlinesStaySelectableAcrossBoundedCodePages() {
+        val body = "\n".repeat(5000) + "val end = 1\n"
+        val sections = studioCodeBreaks(body).zipWithNext { first, end -> body.substring(first, end) }
+        assertTrue(sections.all { it.isNotEmpty() && it.count { char -> char == '\n' } <= 256 })
+        assertEquals(body, sections.joinToString(""))
+        assertEquals("\n".repeat(256), sections.first())
+    }
+
     @Test fun replyHighlightingRespectsKotlinAndJavaCommentBoundaries() {
         val source = "/* a\n/* b */ return 0; */"
         fun tokens(language: String) = replyCodeText(source, language, Color.Blue, Color.Green, Color.Gray)

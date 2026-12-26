@@ -81,12 +81,24 @@ private fun studioArchivedMessageEnd(text: String, from: Int, segmentChars: Int)
     }
 }
 
-internal fun studioArchivedMessageBreaks(text: String, segmentChars: Int = ARCHIVED_SECTION_CHARS): List<Int> {
-    require(segmentChars >= 4)
+internal fun studioArchivedMessageBreaks(
+    text: String, segmentChars: Int = ARCHIVED_SECTION_CHARS, maxLines: Int = Int.MAX_VALUE,
+): List<Int> {
+    require(segmentChars >= 4 && maxLines > 0)
     val result = arrayListOf(0)
     var from = 0
     while (from < text.length) {
-        from = studioArchivedMessageEnd(text, from, segmentChars)
+        val end = studioArchivedMessageEnd(text, from, segmentChars)
+        if (end - from > maxLines) {
+            var remaining = maxLines
+            for (i in from until end - 1) {
+                if (text[i] == '\n' && --remaining == 0) {
+                    result.add(i + 1)
+                    remaining = maxLines
+                }
+            }
+        }
+        from = end
         result.add(from)
     }
     if (result.size == 1) result.add(0)
