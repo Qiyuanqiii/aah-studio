@@ -20,12 +20,15 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
 internal class StudioConversationReader(
     private val prefs: SharedPreferences,
     private val session: String,
     val latest: String,
+    val bookmarks: StudioBookmarks,
 ) {
     val initial = StudioReadingPosition.decode(prefs.getString(session, null))
     private var written = initial
@@ -42,6 +45,42 @@ internal class StudioConversationReader(
     var width by mutableIntStateOf(0)
         private set
     val sections = mutableStateMapOf<String, Int>()
+    var jump by mutableStateOf<StudioBookmark?>(null)
+        private set
+    var highlighted by mutableStateOf<StudioBookmark?>(null)
+    private var jumpNode by mutableStateOf<LayoutCoordinates?>(null)
+
+    fun locate(row: StudioBookmarkRow) {
+        jumpNode = null
+        highlighted = null
+        jump = row.mark
+        if (cursors != row.cursors) {
+            historyReady = false
+            cursors = row.cursors
+        }
+    }
+
+    fun trackBookmark(mark: StudioBookmark) = if (mark != jump) Modifier else
+        Modifier.onGloballyPositioned { if (mark == jump) jumpNode = it }
+
+    suspend fun finishJump(mark: StudioBookmark, scroll: ScrollState): Boolean {
+        try {
+            val node = withTimeoutOrNull(4000) {
+                snapshotFlow { if (historyReady) jumpNode else null }.first { it != null }
+            } ?: return false
+            withFrameNanos { }
+            val root = content?.takeIf { it.isAttached && node.isAttached } ?: return false
+            val y = root.localPositionOf(node, Offset.Zero).y.roundToInt()
+            scroll.scrollTo((y - scroll.viewportSize / 8).coerceIn(0, scroll.maxValue))
+            highlighted = mark
+            return true
+        } finally {
+            if (jump == mark) {
+                jumpNode = null
+                jump = null
+            }
+        }
+    }
 
     fun contentModifier() = Modifier.onGloballyPositioned {
         content = it
@@ -111,7 +150,8 @@ internal fun rememberStudioReader(source: StudioConversationSource?, session: St
     val context = LocalContext.current
     return remember(source, session) {
         StudioConversationReader(context.getSharedPreferences("studio-reading", Context.MODE_PRIVATE),
-            session, source.changeId)
+            session, source.changeId,
+            StudioBookmarks(context.getSharedPreferences("studio-message-bookmarks", Context.MODE_PRIVATE), session))
     }
 }
 
@@ -129,6 +169,20 @@ internal fun StudioReadingTracking(reader: StudioConversationReader, scroll: Scr
         }
     }
     val running by rememberUpdatedState(update.running)
+    val context = LocalContext.current
+    reader.jump?.let { mark ->
+        LaunchedEffect(reader, mark) {
+            if (!reader.finishJump(mark, scroll)) {
+                android.widget.Toast.makeText(context, "未能定位书签，请重试", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    reader.highlighted?.let { mark ->
+        LaunchedEffect(reader, mark) {
+            delay(2200)
+            reader.highlighted = null
+        }
+    }
     val width = reader.width
     if (!reader.historyReady || update.awaitingSavedReply || width <= 0) return
     LaunchedEffect(reader, width, scroll, reader.cursors) {
@@ -137,7 +191,8 @@ internal fun StudioReadingTracking(reader: StudioConversationReader, scroll: Scr
         withFrameNanos { }
         reader.resumeAt = -1
         reader.restored = false
-        if (!scroll.isScrollInProgress && scroll.maxValue != Int.MAX_VALUE) {
+        if (reader.jump == null && reader.highlighted == null &&
+            !scroll.isScrollInProgress && scroll.maxValue != Int.MAX_VALUE) {
             val target = reader.restoreTarget(scroll.maxValue)
             if (target != null && !(running && reader.initial?.seen != reader.latest)) {
                 scroll.scrollTo(target)

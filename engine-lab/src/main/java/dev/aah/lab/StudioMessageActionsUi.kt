@@ -44,6 +44,7 @@ private enum class MessagePanel { MENU, SELECT, SAVE, REPLACE }
 @Composable
 internal fun StudioMessageActions(
     message: StudioMessage, hasDraft: Boolean, enabled: Boolean, dismiss: () -> Unit,
+    bookmarked: Boolean, onBookmark: ((Boolean) -> Unit)?,
     onQuote: (StudioMessage) -> Unit, onEdit: (String) -> Unit,
 ) {
     var panel by remember(message) { mutableStateOf(MessagePanel.MENU) }
@@ -68,6 +69,11 @@ internal fun StudioMessageActions(
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(message.author, color = colors.primary, style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f).padding(start = 8.dp))
+                        if (onBookmark != null) TextButton(onClick = { onBookmark(!bookmarked) }) {
+                            StudioMark(if (bookmarked) StudioSymbol.StarFilled else StudioSymbol.Star, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (bookmarked) "移除书签" else "添加书签")
+                        }
                         StudioIconButton(StudioSymbol.Close, "关闭消息操作", onClick = dismiss)
                     }
                     Text(message.text.take(256), Modifier.padding(start = 8.dp, end = 8.dp, bottom = 16.dp),
