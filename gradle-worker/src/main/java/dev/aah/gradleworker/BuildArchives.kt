@@ -63,7 +63,7 @@ internal object BuildArchives {
     private fun Context.open(uri: Uri): InputStream = contentResolver.openInputStream(uri)
         ?: error("无法打开所选 ZIP")
 
-    private fun unpack(
+    internal fun unpack(
         input: InputStream,
         directory: File,
         bytesLimit: Long,
@@ -71,7 +71,11 @@ internal object BuildArchives {
         readOnly: Boolean = false,
         allowedFile: (String) -> Boolean = { true },
     ) {
-        val root = directory.toPath().toAbsolutePath()
+        // GradleBuild creates a fresh private directory per archive. A preexisting link could redirect a child.
+        check(Files.isDirectory(directory.toPath(), NOFOLLOW_LINKS) && directory.list()?.isEmpty() == true) {
+            "ZIP 解压目录必须为空"
+        }
+        val root = directory.toPath().toRealPath()
         val zip = ZipInputStream(input)
         var available = bytesLimit
         var entries = 0
@@ -82,7 +86,7 @@ internal object BuildArchives {
             val name = entry.name.removeSuffix("/")
             check(safeArchivePath(name)) { "ZIP 路径无效 ${entry.name.take(120)}" }
             val target = root.resolve(name).normalize()
-            check(target.startsWith(root)) { "ZIP 路径无效 ${entry.name.take(120)}" }
+            if (!target.startsWith(root)) throw IllegalStateException("ZIP 路径无效 ${entry.name.take(120)}")
             if (entry.isDirectory) {
                 Files.createDirectories(target)
             } else {

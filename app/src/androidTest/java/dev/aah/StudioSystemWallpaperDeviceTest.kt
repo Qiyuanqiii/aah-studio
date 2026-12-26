@@ -1,6 +1,7 @@
 package dev.aah
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -80,13 +81,15 @@ class StudioSystemWallpaperDeviceTest : StudioUiFixture() {
         find(wallpaperLabel) { it.isCheckable && it.chosen() == expected }
     }
 
-    private fun opacity(value: Int) {
-        scrollTo(opacityLabel)
+    private fun opacity(value: Int) = adjustSlider(opacityLabel, value)
+
+    private fun adjustSlider(label: String, value: Int) {
+        scrollTo(label)
         val action = AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS
-        val node = find(opacityLabel) { it.rangeInfo != null && it.actionList.any { action.id == it.id } }
+        val node = find(label) { it.rangeInfo != null && it.actionList.any { action.id == it.id } }
         val values = Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, value.toFloat()) }
         assertTrue(node.performAction(action.id, values))
-        find(opacityLabel) { it.rangeInfo?.current == value.toFloat() }
+        find(label) { it.rangeInfo?.current == value.toFloat() }
     }
 
     private data class WindowState(
@@ -161,18 +164,21 @@ class StudioSystemWallpaperDeviceTest : StudioUiFixture() {
         assumeTrue(args.getString("studioUi") == "true" && args.getString("studioWallpaperSynthetic") == "true")
         assumeTrue(Build.VERSION.SDK_INT >= 34)
         val preferences = app.getSharedPreferences("studio-theme", Context.MODE_PRIVATE)
-        val keys = setOf("mode", "mist-glass-opacity", "mist-system-wallpaper")
+        val otherThemes = mapOf("原生" to "native", "浅色" to "light", "深色" to "dark", "速写本" to "sketchbook")
+        val switches = (otherThemes.values + "mist").map { "$it-system-wallpaper" }
+        val keys = setOf("mode", "mist-glass-opacity") + switches + switches.map { "$it-brightness" }
         val old = preferences.all.filterKeys { it in keys }
         check(old.all { (key, value) ->
             when (key) {
                 "mode" -> value is String
-                "mist-glass-opacity" -> value is Int
-                else -> value is Boolean
+                in switches -> value is Boolean
+                else -> value is Int
             }
         })
         try {
-            assertTrue(preferences.edit().putString("mode", "glass").putInt("mist-glass-opacity", 0)
-                .remove("mist-system-wallpaper").commit())
+            val setup = preferences.edit().putString("mode", "glass").putInt("mist-glass-opacity", 0)
+            switches.forEach { setup.remove(it).remove("$it-brightness") }
+            assertTrue(setup.commit())
             withStudio {
                 lateinit var host: MainActivity
                 instrumentation.runOnMainSync {
@@ -193,6 +199,19 @@ class StudioSystemWallpaperDeviceTest : StudioUiFixture() {
                 assertEquals(original.softInputMode, active.softInputMode)
                 assertEquals(original.format, active.format)
                 assertFalse("The actual app decor must have an alpha scrim", active.opaqueBackground)
+                // withStudio starts by component. Opening the launcher icon afterwards must
+                // reuse that root Activity, otherwise the second window cannot show wallpaper.
+                instrumentation.runOnMainSync {
+                    host.startActivity(Intent.makeMainActivity(host.componentName)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED))
+                }
+                instrumentation.waitForIdleSync()
+                ui.waitForIdle(500, 5_000)
+                instrumentation.runOnMainSync {
+                    val resumed = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                    assertTrue("Launcher must reuse the Studio root window", host in resumed && host.isTaskRoot)
+                }
+                host.waitForWallpaper(active = true)
                 val visible = workspacePixels()
                 capture("wallpaper-fixture-active")
                 assertTrue("Synthetic wallpaper must change actual workspace pixels: ${visible.map { Integer.toHexString(it) }}",
@@ -246,10 +265,20 @@ class StudioSystemWallpaperDeviceTest : StudioUiFixture() {
 
                 openThemes()
                 opacity(0)
-                selectRadio("浅色")
-                closeThemes()
-                host.waitForWallpaper(active = false)
-                openThemes()
+                val brightness = if (chinese) "系统壁纸亮度" else "System wallpaper brightness"
+                for ((label, key) in otherThemes) {
+                    selectRadio(label)
+                    toggle(expected = true)
+                    adjustSlider(brightness, 55)
+                    closeThemes()
+                    host.waitForWallpaper(active = true)
+                    assertEquals(55, preferences.getInt("$key-system-wallpaper-brightness", -1))
+                    openThemes()
+                    toggle(expected = false)
+                    closeThemes()
+                    host.waitForWallpaper(active = false)
+                    openThemes()
+                }
                 selectRadio("雾透")
                 toggle(expected = false)
                 closeThemes()
