@@ -42,13 +42,13 @@ internal class StudioAgentInteractionController(private val promptTimeoutMillis:
                 val choices = args.getValue("choices").jsonArray.map { value ->
                     val choice = value.jsonObject
                     StudioAgentChoice(
-                        choice.requiredAgentString("label").checkedAgentText("choice label", 72),
-                        choice.agentString("description")?.checkedAgentText("choice description", 180),
+                        choice.requiredAgentString("label").checkedAgentText("choice label", 72, String::fitsQuestionLimit),
+                        choice.agentString("description")?.checkedAgentText("choice description", 180, String::fitsQuestionLimit),
                     )
                 }
                 require(choices.map { it.label }.distinct().size == choices.size) { "Choice labels must be unique" }
                 val question = StudioAgentQuestion(UUID.randomUUID().toString(), execution.record.changeId,
-                    args.requiredAgentString("question").checkedAgentText("question", 400), choices)
+                    args.requiredAgentString("question").checkedAgentText("question", 400, String::fitsQuestionLimit), choices)
                 awaitDecision(execution, question)
             },
             extensionTool(STUDIO_UPDATE_TASK_PROGRESS,
@@ -197,17 +197,26 @@ internal class StudioAgentInteractionController(private val promptTimeoutMillis:
     }
 }
 
+// The question schema's maxLength counts Unicode code points, not UTF-16 units.
+// Skip scanning large pastes: one code point occupies at most two UTF-16 units.
+internal fun String.fitsQuestionLimit(limit: Int): Boolean =
+    length <= limit || (length <= 2L * limit && codePointCount(0, length) <= limit)
+
 internal fun studioAgentAnswerText(text: String): String? {
-    if (text.length > STUDIO_AGENT_ANSWER_LIMIT || text.isBlank() || '\u0000' in text) return null
-    return redactTaskText(text).takeIf { it.length <= STUDIO_AGENT_ANSWER_LIMIT }
+    if (!text.fitsQuestionLimit(STUDIO_AGENT_ANSWER_LIMIT) || text.isBlank() || '\u0000' in text) return null
+    return redactTaskText(text).takeIf { it.fitsQuestionLimit(STUDIO_AGENT_ANSWER_LIMIT) }
 }
 
 private fun sanitizeAgentText(text: String): String = redactTaskText(text.filterNot {
     (it.isISOControl() && it != '\n' && it != '\t') || Character.getType(it) == Character.FORMAT.toInt()
 }).trim()
 
-private fun String.checkedAgentText(field: String, limit: Int): String = sanitizeAgentText(this).also {
-    require(length <= limit && it.length in 1..limit) { "$field must contain 1 to $limit characters" }
+private fun String.checkedAgentText(
+    field: String, limit: Int, fits: String.(Int) -> Boolean = { length <= it },
+): String {
+    val error = "$field must contain 1 to $limit characters"
+    require(fits(limit)) { error }
+    return sanitizeAgentText(this).also { require(it.isNotEmpty() && it.fits(limit)) { error } }
 }
 
 private fun objectSchema(properties: Map<String, JsonObject>, required: Set<String> = properties.keys) = buildJsonObject {
