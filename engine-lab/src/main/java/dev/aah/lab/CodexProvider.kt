@@ -29,6 +29,7 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okio.BufferedSink
 import okio.BufferedSource
+import okio.ByteString.Companion.encodeUtf8
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -752,18 +753,17 @@ internal fun readResponsesEvents(
     throw ResponsesStreamException(ResponsesStreamIssue.BYTE_LIMIT)
 }
 
-// Search buffered blocks for either line ending without buffering past the event budget
-// to find a delimiter. Monotonic offsets avoid rescanning a fragmented long field.
+private val SSE_LINE_ENDS = "\r\n".encodeUtf8()
+
+// Search only bytes already buffered. Looking for LF first rescans the entire
+// remaining block on every line of a CR-only stream.
 private fun sseLineEnding(source: BufferedSource, limit: Long): Long {
     var from = 0L
     while (from < limit) {
         if (!source.request(from + 1)) throw ResponsesStreamException(ResponsesStreamIssue.ENDED_EARLY)
-        val to = minOf(source.buffer.size, limit)
-        val lf = source.buffer.indexOf('\n'.code.toByte(), from, to)
-        val cr = source.buffer.indexOf('\r'.code.toByte(), from, if (lf >= 0) lf else to)
-        if (cr >= 0) return cr
-        if (lf >= 0) return lf
-        from = to
+        val end = source.buffer.indexOfElement(SSE_LINE_ENDS, from)
+        if (end in 0 until limit) return end
+        from = source.buffer.size
     }
     throw ResponsesStreamException(ResponsesStreamIssue.BYTE_LIMIT)
 }
