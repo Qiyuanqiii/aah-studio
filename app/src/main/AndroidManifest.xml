@@ -9,7 +9,7 @@
         android:usesCleartextTraffic="false" android:theme="@style/Theme.AahStudio.Launch">
         <service android:name=".GradleBuildSessionService" android:exported="true"
             android:permission="dev.aah.permission.BIND_GRADLE_BUILD"/>
-        <provider android:name="androidx.core.content.FileProvider"
+        <provider android:name="dev.aah.lab.StudioShareFileProvider"
             android:authorities="${applicationId}.project-apks" android:exported="false"
             android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/project_apk_paths"/>

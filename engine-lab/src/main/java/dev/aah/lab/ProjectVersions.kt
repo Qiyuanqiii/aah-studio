@@ -34,15 +34,22 @@ internal fun StudioVersion.installed(app: Context): Boolean {
         File(apk.sourceDir).inputStream().studioHash() == files.getValue(path)
 }
 
+internal fun StudioVersion.shareMimeType(path: String): String {
+    if (path == apkPath) return "application/vnd.android.package-archive"
+    return archiveTextMimeType(path)
+}
+
+internal fun archiveTextMimeType(path: String) = when (OfflinePreviewKind.fromPath(path)) {
+    OfflinePreviewKind.HTML -> "text/html"
+    OfflinePreviewKind.SVG -> "image/svg+xml"
+    null -> "text/plain"
+}
+
 internal fun StudioLibrary.share(app: Context, version: StudioVersion, path: String): Intent {
     val file = file(version, path)
     val uri = FileProvider.getUriForFile(app, app.packageName + ".project-apks", file, path.substringAfterLast('/'))
     return Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-        type = when {
-            path == version.apkPath -> "application/vnd.android.package-archive"
-            path.isSvg() -> "image/svg+xml"
-            else -> "text/plain"
-        }
+        type = version.shareMimeType(path)
         putExtra(Intent.EXTRA_STREAM, uri)
         clipData = android.content.ClipData.newRawUri(file.name, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
