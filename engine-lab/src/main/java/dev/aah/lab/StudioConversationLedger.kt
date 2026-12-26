@@ -287,14 +287,16 @@ internal class StudioConversationLedger(private val root: File) {
     /** The pre-ledger store retains some authentic safe rows and complete user/assistant pairs. */
     fun importLegacy(records: List<StudioTaskRecord>) {
         if (migrated) return
-        for (record in records) {
-            saveTurn(record)
-            for (attempt in record.publicWork.sortedBy { it.number }) {
-                for (step in attempt.steps.sortedBy { it.id }) work(record, attempt.number, step)
-                attempt.outcome?.let { finishAttempt(record, attempt.number, it) }
-            }
-        }
+        records.forEach(::importLegacyTurn)
         finishMigration()
+    }
+
+    fun importLegacyTurn(record: StudioTaskRecord) {
+        saveTurn(record)
+        for (attempt in record.publicWork.sortedBy { it.number }) {
+            for (step in attempt.steps.sortedBy { it.id }) work(record, attempt.number, step)
+            attempt.outcome?.let { finishAttempt(record, attempt.number, it) }
+        }
     }
 
     private fun turnHead(directory: File): String? {

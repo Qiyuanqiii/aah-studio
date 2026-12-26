@@ -53,7 +53,7 @@ internal class StudioQueue(
 ) {
     val error = MutableStateFlow("")
     val store = StudioTaskStore(File(app.filesDir, "studio-task.json")) {
-        error.value = "未能完整保存对话显示历史"
+        error.value = "部分任务或对话历史不可用"
     }
     val project = ProjectSession(app)
     val library = StudioLibrary(File(app.filesDir, "library"))

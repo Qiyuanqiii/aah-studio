@@ -1,6 +1,9 @@
 package dev.aah.lab
 
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -151,6 +154,118 @@ class StudioArchivedConversationTest {
         // The same-session display file is evidence of prior storage, not a model history source.
         assertThrows(IllegalStateException::class.java) { reopened.start(draft) }
         assertNull(reopened.load(scope, old.sessionId))
+    }
+
+    @Test fun legacyIndexSkipsUnrelatedCorruptionWithoutHoldingTheStoreLockOrRescanningOnSubmit() {
+        val file = File(files.newFolder(), "tasks.json")
+        val store = StudioTaskStore(file)
+        val old = reply(store, StudioTaskRecord(scope, "old"), "red")
+        val newest = reply(store, nextStudioTurn(scope, "correction", old), "blue")
+        repeat(24) { store.start(StudioTaskRecord(scope, "other $it", run = run)) }
+        val archive = file.resolveSibling("task-history")
+        assertTrue(archive.resolve("heads").renameTo(file.resolveSibling("old-heads")))
+        val template = archive.resolve("${studioDigest(old.changeId)}.json").readText()
+        repeat(1000) { index ->
+            val id = "unrelated-$index"
+            archive.resolve("${studioDigest(id)}.json").writeText(
+                template.replace(old.changeId, id).replace(old.sessionId, "session-$index"))
+        }
+        archive.resolve("damaged.json").writeText("{")
+
+        val reached = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        var failures = 0
+        val cold = StudioTaskStore(file) {
+            failures++
+            reached.countDown()
+            resume.await(10, TimeUnit.SECONDS)
+        }
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val scan = pool.submit<List<StudioTaskRecord>> { cold.tasks() }
+            assertTrue(reached.await(10, TimeUnit.SECONDS))
+            val submitted = pool.submit<StudioTaskRecord> {
+                cold.start(StudioTaskRecord(scope, "during recovery", run = run))
+            }
+            val admitted = submitted.get(5, TimeUnit.SECONDS)
+            assertEquals("during recovery", admitted.task)
+            resume.countDown()
+            val records = scan.get(10, TimeUnit.SECONDS)
+            assertEquals(1000, records.count { it.changeId.startsWith("unrelated-") })
+            assertEquals(newest, cold.conversationFromTask(scope, old.sessionId))
+            val next = cold.start(nextStudioTurn(scope, "continue", newest).copy(run = run))
+            assertEquals("blue", next.reply())
+            assertEquals(1, failures)
+        } finally {
+            resume.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test fun cachedLegacyParentIsRecheckedAtSubmissionAndUnreadableLatestCannotBeReplaced() {
+        val file = File(files.newFolder(), "tasks.json")
+        val store = StudioTaskStore(file)
+        val old = reply(store, StudioTaskRecord(scope, "old"), "red")
+        val latest = reply(store, nextStudioTurn(scope, "correction", old), "blue")
+        repeat(24) { store.start(StudioTaskRecord(scope, "other $it", run = run)) }
+        val archive = file.resolveSibling("task-history")
+        assertTrue(archive.resolve("heads").renameTo(file.resolveSibling("old-heads")))
+        val cold = StudioTaskStore(file)
+        assertEquals(latest, cold.conversationFromTask(scope, old.sessionId))
+        val entry = archive.resolve("${studioDigest(latest.changeId)}.json")
+        assertTrue(entry.renameTo(file.resolveSibling("missing-latest")))
+        val draft = nextStudioTurn(scope, "continue", latest).copy(run = run)
+        assertThrows(IllegalStateException::class.java) { cold.start(draft) }
+        assertNull(cold.conversationFromTask(scope, old.sessionId))
+        assertNull(StudioTaskStore(file).conversationFromTask(scope, old.sessionId))
+        assertNull(store.load(scope, old.sessionId))
+    }
+
+    @Test fun damagedSameSessionCannotAuthorizeAnOlderTurnEvenWithoutDisplayMetadata() {
+        val file = File(files.newFolder(), "tasks.json")
+        val store = StudioTaskStore(file)
+        val old = reply(store, StudioTaskRecord(scope, "old"), "red")
+        val latest = reply(store, nextStudioTurn(scope, "correction", old), "blue")
+        repeat(24) { store.start(StudioTaskRecord(scope, "other $it", run = run)) }
+        val archive = file.resolveSibling("task-history")
+        val ledger = file.resolveSibling("studio-conversation-display-v1")
+        assertTrue(ledger.renameTo(file.resolveSibling("old-ledger")))
+        val cold = StudioTaskStore(file)
+        assertEquals(latest, cold.conversationFromTask(scope, old.sessionId))
+        val entry = archive.resolve("${studioDigest(latest.changeId)}.json")
+        entry.writeText(entry.readText().replace("COMPLETED", "DAMAGED"))
+        assertNull(cold.conversationFromTask(scope, old.sessionId))
+        assertThrows(IllegalStateException::class.java) {
+            cold.start(nextStudioTurn(scope, "continue", latest).copy(run = run))
+        }
+
+        assertTrue(archive.resolve("heads").renameTo(file.resolveSibling("old-heads")))
+        val legacy = StudioTaskStore(file)
+        assertNull(legacy.conversationFromTask(scope, old.sessionId))
+        assertThrows(IllegalStateException::class.java) {
+            legacy.start(nextStudioTurn(scope, "start stale", old).copy(run = run))
+        }
+        assertNull(store.load(scope, old.sessionId))
+    }
+
+    @Test fun submissionBeforeFirstDisplayMigrationDoesNotScanAndBothTurnsAreImported() {
+        val file = File(files.newFolder(), "tasks.json")
+        val store = StudioTaskStore(file)
+        val old = reply(store, StudioTaskRecord(scope, "old"), "old answer")
+        repeat(24) { store.start(StudioTaskRecord(scope, "other $it", run = run)) }
+        val ledger = file.resolveSibling("studio-conversation-display-v1")
+        assertTrue(ledger.renameTo(file.resolveSibling("old-ledger")))
+        file.resolveSibling("task-history").resolve("damaged.json").writeText("{")
+        var failures = 0
+        val cold = StudioTaskStore(file) { failures++ }
+        val next = cold.start(nextStudioTurn(scope, "continue", old).copy(run = run))
+        assertEquals(0, failures)
+        assertFalse(ledger.exists())
+        cold.tasks()
+        assertEquals(1, failures)
+        val turns = cold.conversationPage(scope, old.sessionId).turns
+        assertEquals(listOf(old.changeId, next.changeId), turns.map { it.changeId })
+        assertEquals(listOf("old answer", null), turns.map { it.reply })
     }
 
 }
