@@ -188,27 +188,6 @@ class DeviceCompiler(context: Context) {
         }.sorted().toList()
     }
 
-    /** The external project is already a private, size-limited snapshot. Compile it in place. */
-    private fun composeSources(appRoot: File, sourceSet: String): SourceFiles {
-        fun files(folder: String): List<File> {
-            val root = projectFile(appRoot, "src/$sourceSet/$folder")
-            if (!root.exists()) return emptyList()
-            require(root.isDirectory) { "Source path is not a directory: src/$sourceSet/$folder" }
-            return root.walkTopDown().onEnter { directory ->
-                checkInterrupted()
-                require(directory == directory.canonicalFile) { "Source folders must be inside the workspace." }
-                true
-            }.filter { it.extension in setOf("java", "kt") && it.isFile }.onEach { file ->
-                checkInterrupted()
-                require(file == file.canonicalFile) { "Source files must be inside the workspace." }
-            }.sorted().toList()
-        }
-
-        val java = files("java")
-        val kotlin = files("kotlin")
-        return SourceFiles(java.filter { it.extension == "java" }, (kotlin + java).filter { it.extension == "kt" })
-    }
-
     private fun runComposeTests(
         sources: SourceFiles,
         build: File,
@@ -484,13 +463,6 @@ class DeviceCompiler(context: Context) {
         return target
     }
 
-    private fun projectFile(workspace: File, path: String): File {
-        val root = workspace.canonicalFile
-        val expected = File(root, path)
-        require(expected.canonicalFile == expected) { "Invalid project path: $path" }
-        return expected
-    }
-
     private fun workspaceRoot(workspace: File): File {
         val root = workspace.canonicalFile
         val appData = appContext.dataDir.canonicalFile
@@ -517,6 +489,39 @@ class DeviceCompiler(context: Context) {
     }
 
     companion object {
+        /** Validate the build descriptor against exactly the sources the offline compiler will consume. */
+        fun hasComposeTestSources(appRoot: File): Boolean = composeSources(appRoot, "test").let {
+            it.java.isNotEmpty() || it.kotlin.isNotEmpty()
+        }
+
+        /** The external project is already a private, size-limited snapshot. Compile it in place. */
+        private fun composeSources(appRoot: File, sourceSet: String): SourceFiles {
+            fun files(folder: String): List<File> {
+                val root = projectFile(appRoot, "src/$sourceSet/$folder")
+                if (!root.exists()) return emptyList()
+                require(root.isDirectory) { "Source path is not a directory: src/$sourceSet/$folder" }
+                return root.walkTopDown().onEnter { directory ->
+                    checkCompilationInterrupted()
+                    require(directory == directory.canonicalFile) { "Source folders must be inside the workspace." }
+                    true
+                }.filter { it.extension in setOf("java", "kt") && it.isFile }.onEach { file ->
+                    checkCompilationInterrupted()
+                    require(file == file.canonicalFile) { "Source files must be inside the workspace." }
+                }.sorted().toList()
+            }
+
+            val java = files("java")
+            val kotlin = files("kotlin")
+            return SourceFiles(java.filter { it.extension == "java" }, (kotlin + java).filter { it.extension == "kt" })
+        }
+
+        private fun projectFile(workspace: File, path: String): File {
+            val root = workspace.canonicalFile
+            val expected = File(root, path)
+            require(expected.canonicalFile == expected) { "Invalid project path: $path" }
+            return expected
+        }
+
         const val SOURCE_PATH = "src/main/java/lab/sample/Checkout.java"
         const val TEST_PATH = "src/test/java/lab/sample/CheckoutTest.java"
         private const val MAX_SOURCE_FILES = 32
