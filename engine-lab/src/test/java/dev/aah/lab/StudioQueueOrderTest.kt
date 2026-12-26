@@ -3,11 +3,16 @@ package dev.aah.lab
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 
 class StudioQueueOrderTest {
     @get:Rule val files = TemporaryFolder()
@@ -70,6 +75,48 @@ class StudioQueueOrderTest {
         assertEquals(listOf(Lifecycle.State.RESUMED), dispatch)
         owner.lifecycle.currentState = Lifecycle.State.DESTROYED
         assertEquals(1, dispatch.size)
+    }
+
+    @Test fun failedReadWakesConcurrentSubmissionOnceAndAllowsRecoveryOnReattach() = runBlocking {
+        val file = File(files.root, "sessions")
+        val store = open(file)
+        val startup = StudioQueueStartup()
+        val read = CompletableDeferred<Unit>()
+        val failure = IOException("unavailable task history")
+        var reported: Exception? = null
+        var starts = 0
+        fun wake() {
+            if (startup.requestService { store.nextPending() != null }) starts++
+        }
+        val recovery = launch(start = CoroutineStart.UNDISPATCHED) {
+            startup.restore({ read.await(); throw failure }, { reported = it }, ::wake)
+        }
+        val queued = store.start(input("new", 100))
+        wake()
+        startup.restore({ fail("overlapping recovery") }, { throw it }, ::wake)
+        assertEquals(0, starts)
+        read.complete(Unit)
+        recovery.join()
+        assertSame(failure, reported)
+        assertEquals(1, starts)
+
+        // A resume or a second attach can race the outstanding service request.
+        wake()
+        var reloads = 0
+        repeat(2) { startup.restore({ reloads++; store.tasks() }, { throw it }, ::wake) }
+        assertEquals(1, reloads)
+        assertEquals(1, starts)
+        startup.clearRequest()
+        val task = store.nextPending()!!
+        assertTrue(task.claim())
+        assertNull(open(file).claim(queued))
+        task.finish(StudioTaskStatus.COMPLETED)
+        wake()
+        assertEquals(1, starts)
+        assertEquals(1, open(file).tasks().single().run!!.attempt)
+        store.start(input("later", 200))
+        wake()
+        assertEquals(2, starts)
     }
 
     @Test fun restoringAPreRunFormatTaskDoesNotReadmitItBehindANewSubmission() {
