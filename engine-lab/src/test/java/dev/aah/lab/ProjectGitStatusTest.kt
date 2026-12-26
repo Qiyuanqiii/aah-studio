@@ -3,7 +3,9 @@ package dev.aah.lab
 import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.dircache.DirCacheEditor
 import org.eclipse.jgit.dircache.DirCacheEntry
+import org.eclipse.jgit.lib.Constants
 import org.eclipse.jgit.lib.FileMode
+import org.eclipse.jgit.lib.ObjectInserter
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -119,10 +121,14 @@ class ProjectGitStatusTest {
             assertEquals(" A $path", readStatus(project))
             assertEquals("", patch(true))
             assertTrue("new file mode" in patch(false))
-            file.writeText("first line\n")
+            project.resolve(".git/info").mkdirs()
+            project.resolve(".git/info/attributes").writeText("nested/*.txt text eol=lf\n")
+            file.writeText("first line\r\n")
             project.resolve("nested/untracked.txt").writeText("not part of the patch\n")
             val working = patch(false)
-            assertTrue(working, "--- /dev/null\n+++ b/$path" in working && "+first line" in working)
+            assertTrue(working, "--- /dev/null\n+++ b/$path" in working && "+first line\n" in working)
+            assertEquals("", patch(true))
+            assertEquals("first line\r\n", file.readText())
             assertFalse(working, "untracked" in working)
             assertEquals(working, patch(false, "nested"))
             assertEquals("", patch(false, "nested/untracked.txt"))
@@ -177,6 +183,189 @@ class ProjectGitStatusTest {
         assertEquals(GitStatusPage("?? abc", 6), first)
         assertEquals(GitStatusPage("\uD83D\uDE00def"), readGitStatusPage(status, 6, 7))
         assertThrows(IllegalArgumentException::class.java) { readGitStatusPage(status, 7, 7) }
+    }
+
+    @Test fun workingDiffUsesTheSamePathSpecificLineEndingsAsTheIndexComparison() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            git.repository.config.apply {
+                setBoolean("core", null, "autocrlf", true)
+                save()
+            }
+            val src = project.resolve("src").apply { mkdir() }
+            project.resolve(".gitattributes").writeText("*.txt -text\n")
+            src.resolve(".gitattributes").writeText("normalized.txt text eol=crlf\n")
+            val normalized = src.resolve("normalized.txt")
+            val literal = src.resolve("literal.txt")
+            for (file in listOf(normalized, literal)) file.writeText("first\r\nsecond\r\n")
+            git.add().addFilepattern(".").call()
+            git.commit().setMessage("initial").setAuthor("Test", "test@example.com").setCommitter("Test", "test@example.com").call()
+            for (file in listOf(normalized, literal)) file.writeText("first\r\nnew second\r\n")
+            val index = project.resolve(".git/index").readBytes()
+
+            fun patch(file: File) = reader().diff(project.entry(), false, "src/${file.name}", 0).text
+            val textPatch = patch(normalized)
+            assertTrue(textPatch, " first\n-second\n+new second\n" in textPatch)
+            val bytePatch = patch(literal)
+            assertTrue(bytePatch, " first\r\n-second\r\n+new second\r\n" in bytePatch)
+            assertEquals("", reader().diff(project.entry(), true, "src", 0).text)
+            assertArrayEquals(index, project.resolve(".git/index").readBytes())
+            for (file in listOf(normalized, literal)) assertEquals("first\r\nnew second\r\n", file.readText())
+        }
+    }
+
+    @Test fun refusesToShowBytesThatNoLongerMatchTheScannedPatch() {
+        val project = temporary.newFolder()
+        val src = project.resolve("src").apply { mkdir() }
+        val file = src.resolve("file.txt")
+        Git.init().setDirectory(project).call().use { git ->
+            project.resolve(".gitattributes").writeText("*.txt text eol=crlf\n")
+            file.writeText("first\r\nsecond\r\n")
+            git.add().addFilepattern(".").call()
+            // Same normalized length and increased normalized length both need a retry.
+            for (replacement in listOf("first\r\nother\r\n", "first\r\na much longer edit\r\n")) {
+                file.writeText("first\r\nthird\r\n")
+                var visits = 0
+                val changed = ProjectGitStatus(temporary.newFolder(), { directory ->
+                    val path = File(directory.id)
+                    if (path == src && ++visits == 2) file.writeText(replacement)
+                    path.listFiles()!!.map { it.entry() }
+                }, { File(it.id).inputStream() }, {})
+                val error = assertThrows(ProjectAccessException::class.java) {
+                    changed.diff(project.entry(), false, "src/file.txt", 0)
+                }
+                assertTrue(error.message.orEmpty().contains("src/file.txt"))
+            }
+        }
+    }
+
+    @Test fun autoTextPreviewDoesNotPublishAPrefixGuessForALateBinaryMarker() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            project.resolve(".gitattributes").writeText("*.ppm text=auto\n")
+            val image = project.resolve("swatch.ppm")
+            // A valid P6 image can begin with a long printable comment before its first pixel.
+            fun pixels(ending: String) = ("P6" + ending + "#" + "A".repeat(120_000) + ending +
+                "1 1\n255\n").toByteArray() + byteArrayOf(0, 60, 70)
+            image.writeBytes(pixels("\n"))
+            val notes = project.resolve("notes.txt").apply { writeText("draft\n") }
+            git.add().addFilepattern(".").call()
+            val index = project.resolve(".git/index").readBytes()
+            val current = pixels("\r\n")
+            image.writeBytes(current)
+            val patch = reader().diff(project.entry(), false, "swatch.ppm", 0)
+            assertTrue(patch.text, "omitted for swatch.ppm" in patch.text)
+            assertFalse(patch.text, "index " in patch.text)
+            assertNull(patch.nextOffset)
+            assertArrayEquals(current, image.readBytes())
+            assertArrayEquals(index, project.resolve(".git/index").readBytes())
+            // The ordinary textual patch and the omission both survive pagination of the whole tree.
+            notes.writeText((1..900).joinToString("\n", postfix = "\n") { "updated paragraph $it" })
+            val text = StringBuilder()
+            var offset = 0
+            do {
+                val page = reader().diff(project.entry(), false, "", offset)
+                text.append(page.text)
+                val next = page.nextOffset ?: break
+                assertTrue(next > offset)
+                offset = next
+            } while (true)
+            assertTrue(offset > 0)
+            assertTrue("+updated paragraph 900\n" in text)
+            assertEquals(1, "omitted for swatch.ppm".toRegex().findAll(text).count())
+            image.writeBytes(pixels("\n"))
+            assertEquals("", reader().diff(project.entry(), false, "swatch.ppm", 0).text)
+        }
+    }
+
+    @Test fun statusUsesTheCompleteBinaryEvidenceForTrackedAutoFiles() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            project.resolve(".gitattributes").writeText("*.ppm text=auto\n*.txt text=auto\n")
+            val assets = project.resolve("art").apply { mkdir() }
+            val image = assets.resolve("card.ppm")
+            val text = assets.resolve("notes.txt")
+            fun swatch(eol: String) = ("P6" + eol + "# " + "x".repeat(24_000) + eol +
+                "2 1\n255\n").encodeToByteArray() + byteArrayOf(0, 82, 93, 101, 33, 47)
+            image.writeBytes(swatch("\n"))
+            text.writeText("caption\n")
+            git.add().addFilepattern(".").call()
+            git.commit().setMessage("art").setAuthor("User", "user@example.com").call()
+            val index = project.resolve(".git/index").readBytes()
+            text.writeText("caption\r\n") // Ordinary auto text remains clean after normalization.
+            image.writeBytes(swatch("\r\n"))
+            assertEquals(" M art/card.ppm", readStatus(project))
+            assertArrayEquals(index, project.resolve(".git/index").readBytes())
+            assertArrayEquals(swatch("\r\n"), image.readBytes())
+            image.writeBytes(swatch("\n"))
+            assertEquals("", readStatus(project))
+        }
+    }
+
+    @Test fun ordinaryGitTextControlsDoNotCreateAnOmittedDiffInACleanWorktree() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            val file = project.resolve("ordinary.txt")
+            val content = "note\u0008\t\u000C\u001B\r\n" + "news\r\n".repeat(50) + "\u0001\r\n\u001A"
+            project.resolve(".gitattributes").writeText("*.txt text=auto\n")
+            file.writeText(content)
+            git.add().addFilepattern(".").call()
+            assertEquals("", reader().diff(project.entry(), false, file.name, 0).text)
+            assertEquals(content, file.readText())
+        }
+    }
+
+    @Test fun explicitTextUsesTheNormalizedBlobEvenWithAnEarlyOrLateNul() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            project.resolve(".gitattributes").writeText("*.dat text eol=lf\n")
+            val file = project.resolve("asset.dat")
+            file.writeText("placeholder\n")
+            git.add().addFilepattern(".").call()
+            for (nul in listOf(0, 70 * 1024)) {
+                val body = ByteArray(72 * 1024) { 65 }.apply { this[nul] = 0 }
+                val raw = body + "\r\n".toByteArray()
+                val normalized = body + '\n'.code.toByte()
+                val expected = ObjectInserter.Formatter().use { it.idFor(Constants.OBJ_BLOB, normalized) }
+                file.writeBytes(raw)
+                val index = project.resolve(".git/index").readBytes()
+                val patch = reader().diff(project.entry(), false, file.name, 0).text
+                assertTrue(patch, "Binary files differ" in patch)
+                assertTrue(patch, ".." + expected.name.take(7) in patch)
+                assertArrayEquals(raw, file.readBytes())
+                assertArrayEquals(index, project.resolve(".git/index").readBytes())
+                file.writeBytes(normalized)
+                git.add().addFilepattern(file.name).call()
+                git.commit().setMessage("normalized").setAuthor("Test", "test@example.com").call()
+                file.writeBytes(raw)
+                assertEquals("", readStatus(project))
+                assertEquals("", reader().diff(project.entry(), false, file.name, 0).text)
+            }
+        }
+    }
+
+    @Test fun unsupportedWorkingTreeEncodingCannotPublishAnEolOnlyPreview() {
+        val project = temporary.newFolder()
+        Git.init().setDirectory(project).call().use { git ->
+            val dir = project.resolve("docs").apply { mkdir() }
+            val file = dir.resolve("asset.dat").apply { writeText("staged\n") }
+            val attrs = dir.resolve(".gitattributes").apply { writeText("*.dat text eol=lf working-tree-encoding=UTF-8\n") }
+            git.add().addFilepattern(".").call()
+            attrs.writeText("*.dat text eol=lf working-tree-encoding=UTF-16LE\n")
+            val raw = "\u0D15\n".toByteArray(Charsets.UTF_16LE)
+            file.writeBytes(raw)
+            val index = project.resolve(".git/index").readBytes()
+            val path = "docs/asset.dat"
+            val error = assertThrows(ProjectAccessException::class.java) {
+                reader().diff(project.entry(), false, path, 0)
+            }
+            assertTrue(error.message.orEmpty().contains("working-tree-encoding"))
+            assertTrue(error.message.orEmpty().contains(path))
+            assertThrows(ProjectAccessException::class.java) { readStatus(project) }
+            assertTrue("+staged\n" in reader().diff(project.entry(), true, path, 0).text)
+            assertArrayEquals(index, project.resolve(".git/index").readBytes())
+            assertArrayEquals(raw, file.readBytes())
+        }
     }
 
     @Test fun recognizesOnlyStandaloneGitStatusAliases() {
