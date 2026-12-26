@@ -4,7 +4,6 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -110,15 +109,12 @@ class SignedManifestTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
-    def run_tool(self, *args):
-        subprocess.run([str(arg) for arg in args], check=True, capture_output=True)
-
     def fixture(self, package, key="first", protection="signature"):
         store = self.root / f"{key}.jks"
         if not store.exists():
-            self.run_tool("keytool", "-genkeypair", "-keystore", store, "-storepass", "android",
-                          "-keypass", "android", "-alias", "fixture", "-keyalg", "RSA", "-validity", "2",
-                          "-dname", "CN=Android Debug Fixture")
+            pair.sdk("keytool", "-genkeypair", "-keystore", store, "-storepass", "android",
+                     "-keypass", "android", "-alias", "fixture", "-keyalg", "RSA", "-validity", "2",
+                     "-dname", "CN=Android Debug Fixture")
         worker = package == pair.WORKER
         owner, client, peer = (pair.BUILD, pair.BIND, pair.APP) if worker else (pair.BIND, pair.BUILD, pair.WORKER)
         code, version = pair.VERSIONS[package]
@@ -143,9 +139,9 @@ class SignedManifestTest(unittest.TestCase):
             <application android:debuggable="true">{components}</application>
         </manifest>""", encoding="utf-8")
         source = self.root / "manifest.apk"
-        self.run_tool("aapt", "package", "-f", "-M", manifest, "-I", ANDROID_JAR, "-F", source)
+        pair.sdk("aapt", "package", "-f", "-M", manifest, "-I", ANDROID_JAR, "-F", source)
         signed = self.root / f"{package}-{key}-{protection}.apk"
-        self.run_tool("apksigner", "sign", "--ks", store, "--ks-pass", "pass:android", "--out", signed, source)
+        pair.sdk("apksigner", "sign", "--ks", store, "--ks-pass", "pass:android", "--out", signed, source)
         return signed
 
     def test_signatures_permissions_and_incomplete_payload(self):
