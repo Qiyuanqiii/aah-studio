@@ -17,6 +17,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
@@ -68,6 +70,7 @@ internal fun StudioProjectHistoryDialog(
     var busy by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
+    var exporting by rememberSaveable { mutableStateOf<String?>(null) }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val colors = MaterialTheme.colorScheme
@@ -177,12 +180,19 @@ internal fun StudioProjectHistoryDialog(
                         open(session.sessionId, if (session.match != null) term else "")
                     },
                         onPin = { update(session.sessionId, pin = !session.pinned) },
-                        onRename = { editing = session.sessionId })
+                        onRename = { editing = session.sessionId },
+                        onExport = {
+                            focus.clearFocus()
+                            exporting = session.sessionId
+                        })
                 }
             }
         }
         sessions?.find { it.sessionId == editing }?.let { session ->
             RenameConversation(session, onDismiss = { editing = null }) { update(session.sessionId, title = it) }
+        }
+        sessions?.find { it.sessionId == exporting }?.let { session ->
+            StudioConversationExportDialog(taskScope, store, session) { exporting = null }
         }
     }
 }
@@ -201,7 +211,7 @@ internal fun StudioDraftBadge(selected: Boolean) {
 @Composable
 private fun HistoryRow(
     session: StudioTaskSummary, term: String, chosen: Boolean, draft: Boolean, enabled: Boolean,
-    onOpen: () -> Unit, onPin: () -> Unit, onRename: () -> Unit,
+    onOpen: () -> Unit, onPin: () -> Unit, onRename: () -> Unit, onExport: () -> Unit,
 ) {
     val state = when (session.status) {
         StudioTaskStatus.RUNNING -> "未结束"
@@ -246,7 +256,19 @@ private fun HistoryRow(
             StudioIconButton(if (session.pinned) StudioSymbol.Pinned else StudioSymbol.Pin,
                 (if (session.pinned) "取消置顶" else "置顶") + " · " + session.task,
                 tint = if (session.pinned && !chosen) colors.primary else muted, enabled = enabled, onClick = onPin)
-            StudioIconButton(StudioSymbol.Edit, "重命名 · " + session.task, tint = muted, enabled = enabled, onClick = onRename)
+            if (LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale >= 440) {
+                StudioIconButton(StudioSymbol.Edit, "重命名 · " + session.task, tint = muted, enabled = enabled, onClick = onRename)
+                StudioIconButton(StudioSymbol.Download, "导出对话 · " + session.task, tint = muted,
+                    enabled = enabled, onClick = onExport)
+            } else {
+                StudioActionMenu(listOf(
+                    StudioProjectAction(StudioSymbol.Edit, "重命名", run = onRename),
+                    StudioProjectAction(StudioSymbol.Download, "导出对话", run = onExport),
+                ), enabled) { state, open ->
+                    StudioIconButton(StudioSymbol.Menu, "更多操作 · " + session.task, tint = muted,
+                        modifier = state, enabled = enabled, onClick = open)
+                }
+            }
         }
     }
 }
