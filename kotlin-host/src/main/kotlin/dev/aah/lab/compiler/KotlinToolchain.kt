@@ -139,18 +139,15 @@ class KotlinToolchain(context: Context) {
         if (image.isDirectory) return@synchronized image
         val stage = Files.createTempDirectory(cache.toPath(), "install-").toFile()
         try {
+            val files = ArchiveDirectory(stage)
             val digest = MessageDigest.getInstance("SHA-256")
             app.assets.open("kotlin-host/runtime.zip").use { asset ->
                 val checked = DigestInputStream(asset.buffered(), digest)
                 val zip = ZipInputStream(checked)
                 while (true) {
                     val entry = zip.nextEntry ?: break
-                    val dest = File(stage, entry.name)
-                    check(dest.canonicalFile == dest && dest.toPath().startsWith(stage.toPath()) && !entry.isDirectory) {
-                        "工具链包含无效路径 ${entry.name}"
-                    }
-                    val parent = requireNotNull(dest.parentFile)
-                    check(parent.isDirectory || parent.mkdirs())
+                    check(!entry.isDirectory) { "工具链包含无效路径 ${entry.name}" }
+                    val dest = files.target(entry.name)
                     // The descriptor opened by O_CREAT is writable; the inode has read-only mode from creation.
                     val fd = Os.open(dest.absolutePath,
                         OsConstants.O_WRONLY or OsConstants.O_CREAT or OsConstants.O_EXCL or OsConstants.O_NOFOLLOW, 0x100)
