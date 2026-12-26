@@ -103,8 +103,12 @@ internal class StudioMcpClient(
             remaining -= length
             consumed++
         }
-        val more = consumed < page.tools.size || page.nextServerCursor != null
-        val truncated = more && (discovered.size >= maxTools || serverCursors.size >= maxServerPages - 1)
+        val buffered = consumed < page.tools.size
+        val more = buffered || page.nextServerCursor != null
+        // The remote page limit bounds fetches, not local slices of an already fetched page.
+        val needsAnotherFetch = !buffered && page.nextServerCursor != null
+        val truncated = more && discovered.size >= maxTools ||
+            needsAnotherFetch && serverCursors.size >= maxServerPages - 1
         pageCursor = if (more && !truncated) {
             PageCursor(UUID.randomUUID().toString(), Page(page.tools.drop(consumed), page.nextServerCursor))
         } else null
