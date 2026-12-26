@@ -58,8 +58,13 @@
     <string name="studio_settings_save_model">Save model</string>
     <string name="studio_settings_invalid_endpoint">The base URL must use HTTPS and cannot contain credentials, a query, or a fragment.</string>
     <string name="studio_settings_invalid_model_key">Check the model name and API key.</string>
+    <string name="wallpaper_brightness">System wallpaper brightness</string>
+    <string name="wallpaper_reset_brightness">Reset brightness</string>
+    <string name="wallpaper_theme_hint">Applies to this theme in the full-screen workspace. Close settings to see it. Device brightness stays unchanged.</string>
+    <string name="wallpaper_opaque_hint">Glass opacity is 100%. Lower it below to reveal the wallpaper.</string>
+    <string name="photo_system_active">System wallpaper is selected for this theme. Turn it off above to use a photo. Saved photos and framing are preserved.</string>
     <string name="photo_title">Workspace wallpaper</string>
-    <string name="photo_hint">Chat and project builds share this photo in place of the system wallpaper. A copy stays on this device.</string>
+    <string name="photo_hint">Chat and project builds share a photo. A copy stays on this device.</string>
     <string name="photo_preview">Wallpaper preview</string>
     <string name="photo_crop">Frame wallpaper</string>
     <string name="photo_crop_cancel">Cancel</string>
