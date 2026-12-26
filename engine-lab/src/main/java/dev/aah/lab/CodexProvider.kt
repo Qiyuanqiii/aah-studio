@@ -29,6 +29,7 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okio.BufferedSink
 import okio.BufferedSource
+import okio.ByteString.Companion.encodeUtf8
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -652,16 +653,26 @@ internal fun readResponsesEvents(
     var lastOutput = 0L
     var remaining = byteLimit
     var eventRemaining = MAX_SSE_EVENT_BYTES
+    var firstLine = true
+    var afterCr = false
+    var previousEventRemaining: Long? = null
     while (remaining > 0 && eventRemaining > 0) {
-        val scanLimit = minOf(remaining, eventRemaining)
-        val bytes = source.indexOf('\n'.code.toByte(), 0, scanLimit)
-        if (bytes < 0) {
-            val issue = if (source.buffer.size >= scanLimit) ResponsesStreamIssue.BYTE_LIMIT
-            else ResponsesStreamIssue.ENDED_EARLY
-            throw ResponsesStreamException(issue)
+        // A CR terminates immediately: waiting for an optional LF could stall a complete
+        // CR-only event on a still-open connection. Swallow a following LF on the next read.
+        if (afterCr && source.request(1) && source.buffer[0] == '\n'.code.toByte()) {
+            source.skip(1)
+            remaining--
+            // A blank CR has already dispatched its event. Do not charge its LF to the next one.
+            if (previousEventRemaining == null) eventRemaining--
+            else if (previousEventRemaining == 0L) break
+            if (remaining == 0L || eventRemaining == 0L) break
         }
-        val line = source.readUtf8(bytes).removeSuffix("\r")
-        source.skip(1)
+        previousEventRemaining = null
+        val bytes = sseLineEnding(source, minOf(remaining, eventRemaining))
+        val text = source.readUtf8(bytes)
+        afterCr = source.readByte() == '\r'.code.toByte()
+        val line = if (firstLine) text.removePrefix("\uFEFF") else text
+        firstLine = false
         remaining -= bytes + 1
         eventRemaining -= bytes + 1
         if (offered !is PlanTools) writeLine(line)
@@ -671,6 +682,7 @@ internal fun readResponsesEvents(
         }
         if (visibleText != null && line.startsWith("event:")) advertisedType = line.substring(6).trim()
         if (line.isNotEmpty()) continue
+        previousEventRemaining = eventRemaining
         eventRemaining = MAX_SSE_EVENT_BYTES
         val frameType = advertisedType
         advertisedType = null
@@ -737,6 +749,21 @@ internal fun readResponsesEvents(
             }
             "error" -> throw ResponsesStreamException(ResponsesStreamIssue.FAILED_EVENT)
         }
+    }
+    throw ResponsesStreamException(ResponsesStreamIssue.BYTE_LIMIT)
+}
+
+private val SSE_LINE_ENDS = "\r\n".encodeUtf8()
+
+// Search only bytes already buffered. Looking for LF first rescans the entire
+// remaining block on every line of a CR-only stream.
+private fun sseLineEnding(source: BufferedSource, limit: Long): Long {
+    var from = 0L
+    while (from < limit) {
+        if (!source.request(from + 1)) throw ResponsesStreamException(ResponsesStreamIssue.ENDED_EARLY)
+        val end = source.buffer.indexOfElement(SSE_LINE_ENDS, from)
+        if (end in 0 until limit) return end
+        from = source.buffer.size
     }
     throw ResponsesStreamException(ResponsesStreamIssue.BYTE_LIMIT)
 }
