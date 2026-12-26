@@ -7,6 +7,7 @@ import okhttp3.mockwebserver.MockWebServer
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import okio.Buffer
+import okio.ForwardingSource
 import okio.Pipe
 import okio.buffer
 import org.junit.Assert.assertEquals
@@ -60,5 +61,24 @@ class ResponsesWireFramingTest {
             readResponsesEvents(Buffer().writeUtf8(wire), emptySet(), size - 1) {}
         }
         assertEquals(ResponsesStreamIssue.BYTE_LIMIT, failure.issue)
+    }
+
+    @Test fun splitCrLfAfterALongLineAndConsecutiveEmptyFramesPreserveFirstOutputTime() {
+        val comment = ":" + "x".repeat(16_382)
+        val delta = """data: {"type":"response.output_text.delta","delta":"好"}"""
+        val wire = comment + "\r\n" + "\r".repeat(8192) + "$delta\r\r$data\r\r"
+        val source = object : ForwardingSource(Buffer().writeUtf8(wire)) {
+            override fun read(sink: Buffer, byteCount: Long) = super.read(sink, minOf(byteCount, 8192L))
+        }.buffer()
+        val times = listOf(30_000_000L, 100_000_000L).iterator()
+        val reports = mutableListOf<ResponsesUsage>()
+        var empty = 0
+        val items = readResponsesEvents(source, emptySet(), wire.toByteArray().size.toLong(),
+            usageDetails = reports::add, nanoTime = times::next, requestStartNanos = 10_000_000L) {
+            if (it.isEmpty()) empty++
+        }
+        assertEquals(output, items.toString())
+        assertEquals(8194, empty)
+        assertEquals(20L, reports.single().firstOutputMs)
     }
 }
