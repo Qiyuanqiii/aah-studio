@@ -16,9 +16,19 @@ internal fun conversationFileName(title: String, format: StudioExportFormat): St
     return "$stem.${format.extension}"
 }
 
-// The display ledger is paged newest first, with each page already in chronological
-// order. Keep page boundaries rather than retaining every response in memory.
-internal data class StudioExportPage(val newest: String, val oldest: String, val size: Int)
+// A reply can finish without changing its turn ID. Pin the exported fields and the
+// link to the preceding page without keeping the whole conversation in memory.
+internal data class StudioExportPage(val newest: String, val digest: String)
+
+private fun StudioConversationPage.exportDigest() = studioDigest(buildString {
+    appendLine(before?.let(::studioDigest))
+    for (turn in turns) {
+        appendLine(studioDigest(turn.changeId))
+        appendLine(studioDigest(turn.task))
+        appendLine(turn.status.name)
+        appendLine(turn.reply?.let(::studioDigest))
+    }
+})
 
 internal class StudioConversationExport(
     val title: String,
@@ -28,6 +38,7 @@ internal class StudioConversationExport(
     private val read: (String) -> StudioConversationPage,
 ) {
     val head get() = pages.first().newest
+    val revision = studioDigest(studioDigest(title) + pages.joinToString("") { it.digest })
 
     suspend fun writeTo(output: Appendable, format: StudioExportFormat) {
         val markdown = format == StudioExportFormat.MARKDOWN
@@ -36,8 +47,7 @@ internal class StudioConversationExport(
         for (ref in pages.asReversed()) {
             currentCoroutineContext().ensureActive()
             val page = read(ref.newest)
-            check(page.turns.size == ref.size && page.turns.first().changeId == ref.oldest &&
-                page.turns.last().changeId == ref.newest) { "对话记录已变化，请重新导出" }
+            check(page.exportDigest() == ref.digest) { "对话记录已变化，请重新导出" }
             for (turn in page.turns) {
                 currentCoroutineContext().ensureActive()
                 number++
@@ -64,7 +74,9 @@ internal suspend fun StudioTaskStore.conversationExport(
     val id = session.sessionId
     // Never use model context, task logs, attachment data or live draft text as a fallback.
     val head = checkNotNull(load(scope, id)) { "找不到这段对话" }.changeId
-    fun read(cursor: String) = conversationPage(scope, id, before = cursor)
+    fun read(cursor: String) = conversationPage(scope, id, before = cursor).also { page ->
+        check(!page.incomplete && page.turns.lastOrNull()?.changeId == cursor) { "无法完整读取对话，请稍后重试" }
+    }
     var cursor: String? = head
     val pages = mutableListOf<StudioExportPage>()
     val seen = mutableSetOf<String>()
@@ -72,10 +84,8 @@ internal suspend fun StudioTaskStore.conversationExport(
     while (cursor != null) {
         currentCoroutineContext().ensureActive()
         val page = read(cursor)
-        check(page.turns.lastOrNull()?.changeId == cursor && page.turns.all { seen.add(it.changeId) }) {
-            "无法完整读取对话，请稍后重试"
-        }
-        pages += StudioExportPage(cursor, page.turns.first().changeId, page.turns.size)
+        check(page.turns.all { seen.add(it.changeId) }) { "无法完整读取对话，请稍后重试" }
+        pages += StudioExportPage(cursor, page.exportDigest())
         missing += page.turns.count { it.reply == null }
         cursor = page.before
     }

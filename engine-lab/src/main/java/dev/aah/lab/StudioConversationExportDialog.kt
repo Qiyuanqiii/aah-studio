@@ -30,49 +30,52 @@ internal fun StudioConversationExportDialog(
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     var format by rememberSaveable { mutableStateOf(StudioExportFormat.MARKDOWN) }
-    var export by remember { mutableStateOf<StudioConversationExport?>(null) }
+    var export by remember(store, scope) { mutableStateOf<StudioConversationExport?>(null) }
     var error by remember { mutableStateOf("") }
     var destination by rememberSaveable { mutableStateOf<Uri?>(null) }
-    var expectedHead by rememberSaveable { mutableStateOf<String?>(null) }
+    var expectedRevision by rememberSaveable { mutableStateOf<String?>(null) }
     val chooser = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(format.mime)) { uri ->
-        if (uri == null) expectedHead = null else destination = uri
+        if (uri == null) expectedRevision = null else destination = uri
     }
-    val busy = expectedHead != null
-    LaunchedEffect(store, scope, session.sessionId) {
-        try {
-            export = withContext(Dispatchers.IO) { store.conversationExport(scope, session) }
+    val busy = expectedRevision != null
+    LaunchedEffect(store, scope, session.sessionId, destination) {
+        val uri = destination
+        if (uri == null && export != null) return@LaunchedEffect
+        // Recheck the confirmed preview before opening (and truncating) the selected file.
+        val current = try {
+            withContext(Dispatchers.IO) { store.conversationExport(scope, session) }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) {
             error = "无法读取完整对话，请返回列表后重试。"
+            export = null
             destination = null
-            expectedHead = null
+            expectedRevision = null
+            return@LaunchedEffect
         }
-    }
-    val plan = export
-    val name = conversationFileName(session.task, format)
-    LaunchedEffect(destination, plan) {
-        val uri = destination ?: return@LaunchedEffect
-        if (plan == null) return@LaunchedEffect
+        export = current
+        if (uri == null) return@LaunchedEffect
         try {
-            if (expectedHead != plan.head) {
-                error = "对话已更新，请确认后重新导出。"
+            if (expectedRevision != current.revision) {
+                error = "对话已更新，未写入内容。请确认后重新导出。"
                 return@LaunchedEffect
             }
             withContext(Dispatchers.IO) {
                 require(uri.scheme == "content")
                 checkNotNull(context.contentResolver.openOutputStream(uri, "wt"))
-                    .bufferedWriter(Charsets.UTF_8).use { plan.writeTo(it, format) }
+                    .bufferedWriter(Charsets.UTF_8).use { current.writeTo(it, format) }
             }
-            Toast.makeText(context, "已导出 ${plan.turns} 轮对话", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "已导出 ${current.turns} 轮对话", Toast.LENGTH_SHORT).show()
             onDismiss()
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { error = "保存失败，文件可能不完整。请检查存储空间或更换位置。" }
+        catch (_: Exception) { error = "保存失败，文件可能不完整。请重新导出或更换位置。" }
         finally {
             destination = null
-            expectedHead = null
+            expectedRevision = null
         }
     }
 
+    val plan = export
+    val name = conversationFileName(session.task, format)
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("导出对话") },
@@ -119,10 +122,10 @@ internal fun StudioConversationExportDialog(
         confirmButton = {
             Button(enabled = !busy && plan != null, onClick = {
                 error = ""
-                expectedHead = plan?.head
+                expectedRevision = plan?.revision
                 try { chooser.launch(name) }
                 catch (_: android.content.ActivityNotFoundException) {
-                    expectedHead = null
+                    expectedRevision = null
                     error = "未找到系统文件选择器。"
                 }
             }) { Text("选择保存位置") }

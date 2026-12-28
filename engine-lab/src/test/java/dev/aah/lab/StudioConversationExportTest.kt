@@ -14,6 +14,9 @@ class StudioConversationExportTest {
     private suspend fun StudioConversationExport.render(format: StudioExportFormat) =
         StringBuilder().also { writeTo(it, format) }.toString()
 
+    private fun turnFile(changeId: String) = root.root.resolve("studio-conversation-display-v1")
+        .walkTopDown().single { it.name == "${studioDigest(changeId)}.json" }
+
     @Test fun exportsAllPagesOldestFirstWithoutSwitchingSessions() = runBlocking {
         var row = store.save(StudioTaskRecord(scope, "问题 01").complete("答复 01", scope))
         for (i in 2..19) {
@@ -23,6 +26,7 @@ class StudioConversationExportTest {
         val summary = store.updateConversation(scope, row.sessionId, title = "周报 🚀").single()
         val other = store.save(StudioTaskRecord(scope, "另一段对话").complete("保密", scope))
         val plan = store.conversationExport(scope, summary)
+        assertEquals(plan.revision, StudioTaskStore(root.root.resolve("task.json")).conversationExport(scope, summary).revision)
         assertEquals(19, plan.turns)
         assertEquals(0, plan.missingReplies)
         val md = plan.render(StudioExportFormat.MARKDOWN)
@@ -64,6 +68,62 @@ class StudioConversationExportTest {
         val plan = store.conversationExport(scope, store.recent(scope).single())
         assertEquals(1, plan.missingReplies)
         assertTrue(plan.render(StudioExportFormat.TEXT).contains("回复尚未完成"))
+    }
+
+    @Test fun completingTheSameTurnRequiresNewConfirmation() {
+        val run = StudioRun(RunKind.MODEL, "fixture", ApprovalMode.REQUEST, phase = RunPhase.ACTIVE, attempt = 1)
+        val execution = StudioTaskExecution(store, StudioTaskRecord(scope, "问题", run = run))
+        execution.start()
+        val session = store.recent(scope).single()
+        val preview = runBlocking { store.conversationExport(scope, session) }
+        assertEquals(1, preview.missingReplies)
+        execution.complete("选择位置期间完成的回复", scope)
+
+        val output = StringBuilder()
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { preview.writeTo(output, StudioExportFormat.TEXT) }
+        }
+        assertFalse(output.contains("选择位置期间完成的回复"))
+        val updated = runBlocking { store.conversationExport(scope, session) }
+        assertEquals(preview.head, updated.head)
+        assertNotEquals(preview.revision, updated.revision)
+        assertEquals(0, updated.missingReplies)
+        assertTrue(runBlocking { updated.render(StudioExportFormat.TEXT) }.contains("选择位置期间完成的回复"))
+    }
+
+    @Test fun missingLinkedTurnIsNotTheEndOfHistory() {
+        val first = store.save(StudioTaskRecord(scope, "一").complete("答一", scope))
+        val middle = store.save(first.forNext("二", scope, false).complete("答二", scope))
+        store.save(middle.forNext("三", scope, false).complete("答三", scope))
+        val session = store.recent(scope).single()
+        val preview = runBlocking { store.conversationExport(scope, session) }
+        assertEquals(3, preview.turns)
+        check(turnFile(middle.changeId).delete())
+
+        val readable = store.conversationPage(scope, session.sessionId)
+        assertEquals(listOf("三"), readable.turns.map { it.task })
+        assertTrue(readable.incomplete)
+        assertNull(readable.before)
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { store.conversationExport(scope, session) }
+        }
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { preview.render(StudioExportFormat.MARKDOWN) }
+        }
+    }
+
+    @Test fun cycleAtAnExactPageBoundaryCannotLookLikeACompleteConversation() {
+        val first = store.save(StudioTaskRecord(scope, "1").complete("答1", scope))
+        var last = first
+        for (n in 2..8) last = store.save(last.forNext("$n", scope, false).complete("答$n", scope))
+        val session = store.recent(scope).single()
+        assertEquals(8, runBlocking { store.conversationExport(scope, session) }.turns)
+        val file = turnFile(first.changeId)
+        file.writeText(file.readText().replaceFirst("{", """{"previous":"${last.changeId}","""))
+
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { store.conversationExport(scope, session) }
+        }
     }
 
     @Test fun refusesForeignScope() {
