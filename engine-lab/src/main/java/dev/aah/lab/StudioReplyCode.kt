@@ -51,7 +51,7 @@ internal fun studioCodePageAt(breaks: List<Int>, offset: Int): Int {
 }
 
 @Composable
-internal fun StudioReplyCode(block: ReplyBlock, allowCopy: Boolean) {
+internal fun StudioReplyCode(block: ReplyBlock, allowCopy: Boolean, allowSave: Boolean) {
     val language = remember(block) { block.codeLanguage() }
     val lines = remember(block.codeText) { StudioCodeLines(block.codeText) }
     val preview = remember(block.content) { studioCodePreview(block.content) }
@@ -70,7 +70,8 @@ internal fun StudioReplyCode(block: ReplyBlock, allowCopy: Boolean) {
     @Composable
     fun header(full: Boolean) {
         CodeHeader(language, count, block.codeText.takeIf { allowCopy }, wrap, { wrap = !wrap },
-            folded, if (full) null else ({ expanded = folded }), full, { fullscreen = !full })
+            folded, if (full) null else ({ expanded = folded }), full, { fullscreen = !full },
+            saveBlock = block.takeIf { allowSave && allowCopy })
     }
     Column(Modifier.fillMaxWidth().clip(shape).background(base).border(1.dp, border, shape)) {
         header(false)
@@ -104,6 +105,7 @@ internal fun StudioReplyCode(block: ReplyBlock, allowCopy: Boolean) {
 private fun CodeHeader(
     language: String, count: Int, text: String?, wrap: Boolean, toggleWrap: () -> Unit,
     folded: Boolean, toggleFold: (() -> Unit)?, full: Boolean, toggleScreen: () -> Unit,
+    saveBlock: ReplyBlock?,
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -116,13 +118,16 @@ private fun CodeHeader(
                 .setPrimaryClip(ClipData.newPlainText(language, text))
             copied = true
         } catch (_: RuntimeException) {
-            Toast.makeText(context, "无法复制整段，请在全屏中选择文本复制", Toast.LENGTH_SHORT).show()
+            val hint = if (saveBlock != null) "无法复制整段，可在全屏中保存代码或分段复制"
+                else "无法复制整段，请在全屏中选择文本复制"
+            Toast.makeText(context, hint, Toast.LENGTH_SHORT).show()
         }
     }
     DisableSelection {
         BoxWithConstraints(Modifier.fillMaxWidth().background(colors.surfaceContainerHigh)) {
             val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-            val wide = maxWidth >= 430.dp * scale
+            val savingAvailable = full && saveBlock != null
+            val wide = maxWidth >= (if (savingAvailable) 530.dp else 430.dp) * scale
             val compact = maxWidth < 290.dp
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (toggleFold != null && !compact) {
@@ -157,6 +162,7 @@ private fun CodeHeader(
                     Spacer(Modifier.width(6.dp))
                     Text(if (copied) "已复制" else "复制")
                 } else if (text != null) StudioIconButton(symbol, if (copied) "已复制" else "复制代码", onClick = copy)
+                if (full && saveBlock != null) StudioCodeSaveAction(saveBlock, wide)
                 if (!compact) VerticalDivider(Modifier.height(18.dp).padding(horizontal = 4.dp))
                 StudioIconButton(if (full) StudioSymbol.Close else StudioSymbol.Fullscreen,
                     if (full) "退出全屏" else "全屏查看代码", onClick = toggleScreen)
