@@ -43,6 +43,7 @@ internal fun StudioPromptLibraryDialog(
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     var fromDraft by rememberSaveable { mutableStateOf(false) }
     var filling by rememberSaveable { mutableStateOf<String?>(null) }
+    var transferring by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(store) {
         try {
@@ -75,6 +76,10 @@ internal fun StudioPromptLibraryDialog(
                 }
                 prompts = next
                 editing = null
+                if (transferring) {
+                    android.widget.Toast.makeText(context, "已导入 ${next.size - previous.size} 条提示词", android.widget.Toast.LENGTH_SHORT).show()
+                    transferring = false
+                }
                 if (reveal) {
                     query = ""
                     starsOnly = false
@@ -87,6 +92,11 @@ internal fun StudioPromptLibraryDialog(
     }
 
     val current = prompts.orEmpty()
+    if (transferring && prompts != null) {
+        StudioPromptTransferDialog(current, busy, error, onBack = { transferring = false; error = "" },
+            onImport = { save(it + current, reveal = true) })
+        return
+    }
     val template = current.find { it.id == filling }
     if (template != null) {
         StudioPromptForm(template, draft, onBack = { filling = null }, onDismiss = onDismiss, onInsert = onInsert)
@@ -131,6 +141,12 @@ internal fun StudioPromptLibraryDialog(
                         trailingIcon = if (query.isEmpty()) null else ({
                             StudioIconButton(StudioSymbol.Close, "清空搜索", onClick = { query = "" })
                         }))
+                    val transfer = { focus.clearFocus(); error = ""; transferring = true }
+                    if (this@BoxWithConstraints.maxWidth >= 440.dp) {
+                        StudioToolAction(StudioSymbol.Files, "导入导出", !busy, action = transfer)
+                    } else {
+                        StudioIconButton(StudioSymbol.Files, "导入导出", enabled = !busy, onClick = transfer)
+                    }
                     StudioButton(onClick = { error = ""; fromDraft = false; editing = "" }, enabled = !busy) {
                         StudioMark(StudioSymbol.Plus, Modifier.size(17.dp))
                         Spacer(Modifier.width(5.dp))
