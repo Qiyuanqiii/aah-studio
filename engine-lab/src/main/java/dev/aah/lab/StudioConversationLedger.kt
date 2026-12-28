@@ -23,7 +23,11 @@ internal data class StudioConversationTurn(
     val hasWork: Boolean,
 )
 
-internal data class StudioConversationPage(val turns: List<StudioConversationTurn>, val before: String?)
+internal data class StudioConversationPage(
+    val turns: List<StudioConversationTurn>,
+    val before: String?,
+    val incomplete: Boolean = false,
+)
 internal data class StudioPublicWorkCursor(val attempt: Int, val rowId: Long?)
 internal data class StudioPublicWorkPage(
     val attempts: List<StudioPublicWorkAttempt>,
@@ -229,14 +233,21 @@ internal class StudioConversationLedger(private val root: File) {
         while (id != null && turns.size < count && seen.add(id)) {
             val changeId = id
             val item = turn(session, changeId).readLedger() ?: break
-            id = item.ledgerText("previous")
-            if (excludeChangeId == changeId) continue
-            val status = item.ledgerText("status")?.let { safeEnum<StudioTaskStatus>(it) } ?: break
-            val task = item.ledgerText("task") ?: break
-            turns += StudioConversationTurn(changeId, task, item.ledgerText("reply"), status,
-                workHead(workDirectory(session, changeId)) != null)
+            val previous = item.ledgerText("previous")
+            if (item.ledgerText("changeId") != changeId || ("previous" in item && previous == null)) break
+            if (excludeChangeId != changeId) {
+                val status = item.ledgerText("status")?.let { safeEnum<StudioTaskStatus>(it) } ?: break
+                val task = item.ledgerText("task") ?: break
+                val reply = item.ledgerText("reply")
+                if ("reply" in item && reply == null) break
+                turns += StudioConversationTurn(changeId, task, reply, status,
+                    workHead(workDirectory(session, changeId)) != null)
+            }
+            id = previous
         }
-        return StudioConversationPage(turns.asReversed(), id?.takeUnless { it in seen || turns.size < count })
+        // Browsing can show the readable suffix. Export must distinguish a broken link from the first turn.
+        val incomplete = id != null && (id in seen || turns.size < count)
+        return StudioConversationPage(turns.asReversed(), if (incomplete) null else id, incomplete)
     }
 
     fun publicWorkPage(
