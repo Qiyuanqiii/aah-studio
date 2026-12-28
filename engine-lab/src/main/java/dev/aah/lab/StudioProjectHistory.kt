@@ -49,6 +49,7 @@ internal fun rememberConversationGroups(sessions: List<StudioTaskSummary>): Map<
     }
 }
 
+// Use stable scope values for saveable state. TaskMode's identity hash can change after process death.
 @Composable
 internal fun StudioProjectHistoryDialog(
     taskScope: StudioTaskScope,
@@ -60,7 +61,7 @@ internal fun StudioProjectHistoryDialog(
     onNew: () -> Unit,
     onClose: () -> Unit,
     onChanged: () -> Unit,
-) = key(taskScope) {
+) = key(taskScope.mode.name, taskScope.target, taskScope.endpoint, taskScope.model, taskScope.planProfile) {
     var sessions by remember { mutableStateOf<List<StudioTaskSummary>?>(null) }
     val namespace = remember(taskScope) { taskScope.draftNamespace() }
     fun hasDraft(id: String?) = drafts.has(draftKey(namespace, id))
