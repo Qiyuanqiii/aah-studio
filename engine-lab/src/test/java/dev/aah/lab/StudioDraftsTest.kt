@@ -72,4 +72,62 @@ class StudioDraftsTest {
         assertEquals(StudioDraft(), open()[first])
         assertEquals("完好", open()[second].text)
     }
+
+    private val sessions = listOf("a", "b").map {
+        StudioTaskSummary(it, "对话 $it", StudioTaskStatus.COMPLETED, 1L)
+    }
+
+    @Test fun draftBoxIncludesPendingAndNewButOnlyForResumableSessionsInScope() {
+        val drafts = open()
+        drafts[first] = StudioDraft("旧内容")
+        drafts[draftKey(namespace, "expired")] = StudioDraft("已过期")
+        drafts[draftKey(scope.copy(model = "other").draftNamespace(), "b")] = StudioDraft("另一模型")
+        drafts.flush()
+        drafts[first] = StudioDraft("尚未落盘")
+        drafts[fresh] = StudioDraft("新问题")
+        val rows = drafts.entriesFor(namespace, sessions)
+        assertEquals(listOf(null, "a"), rows.map { it.sessionId })
+        assertEquals(listOf("新问题", "尚未落盘"), rows.map { it.text })
+    }
+
+    @Test fun draftBoxSearchesRenamedTitlesBodiesAndQuoteOnlyDrafts() {
+        val drafts = open()
+        drafts[first] = StudioDraft("修复 Gradle 报错")
+        drafts[second] = StudioDraft(quote = StudioMessage("Build failed", false))
+        drafts.flush()
+        val rows = open().entriesFor(namespace, sessions)
+        assertEquals(first, rows.single { it.matches("对话 A") }.key)
+        assertEquals(first, rows.single { it.matches("gradle") }.key)
+        assertEquals(second, rows.single { it.matches("FAILED") }.key)
+        assertFalse(rows.any { it.matches("缺失") })
+    }
+
+    @Test fun draftBoxRedactsPreviewWithoutChangingOriginal() {
+        val drafts = open()
+        val raw = StudioDraft("Bearer bodyKey", StudioMessage("sk-quoteKey", true))
+        drafts[first] = raw
+        val row = drafts.entriesFor(namespace, sessions).single()
+        assertFalse(row.matches("Key"))
+        assertEquals(raw, drafts[first])
+    }
+
+    @Test fun draftUndoPersistsAndNeverReplacesNewerInput() {
+        val drafts = open()
+        val previous = StudioDraft("旧草稿", StudioMessage("引用", false))
+        drafts[first] = previous
+        drafts[first] = StudioDraft()
+        assertTrue(drafts.entriesFor(namespace, sessions).isEmpty())
+        assertTrue(drafts.restoreIfEmpty(first, previous))
+        assertEquals(previous, open()[first])
+        drafts[first] = StudioDraft("新输入")
+        assertFalse(drafts.restoreIfEmpty(first, previous))
+        assertEquals("新输入", drafts[first].text)
+    }
+
+    @Test fun longPreviewShowsMatchWithoutSplittingEmoji() {
+        val source = "🚀".repeat(25) + " 找到这里 " + "🚀".repeat(60)
+        val snippet = conversationSnippet(source, source.indexOf("找到"), 2)
+        assertTrue(snippet.startsWith("…") && snippet.endsWith("…") && "找到" in snippet)
+        assertEquals(snippet, snippet.encodeToByteArray(throwOnInvalidSequence = true).decodeToString())
+    }
 }

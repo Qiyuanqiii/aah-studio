@@ -42,16 +42,19 @@ internal suspend fun StudioTaskStore.searchConversations(
                 for (text in listOfNotNull(turn.task, turn.reply)) {
                     val index = text.indexOf(term, ignoreCase = true)
                     if (index < 0) continue
-                    val start = (index - 18).coerceAtLeast(0)
-                    val end = (index + term.length + 54).coerceAtMost(text.length)
-                    val snippet = text.substring(start, end).trimStart { it.isLowSurrogate() }
-                        .trimEnd { it.isHighSurrogate() }.replace('\n', ' ')
-                    return@mapNotNull session.copy(match =
-                        (if (start > 0) "…" else "") + snippet + (if (end < text.length) "…" else ""))
+                    return@mapNotNull session.copy(match = conversationSnippet(text, index, term.length))
                 }
             }
             cursor = page.before
         } while (cursor != null && seen.add(cursor))
         null
     }
+}
+
+internal fun conversationSnippet(text: String, index: Int, length: Int): String {
+    val start = (index - 18).coerceAtLeast(0)
+    val end = (index + length + 54).coerceAtMost(text.length)
+    val snippet = text.substring(start, end).trimStart { it.isLowSurrogate() }
+        .trimEnd { it.isHighSurrogate() }.replace('\n', ' ')
+    return (if (start > 0) "…" else "") + snippet + (if (end < text.length) "…" else "")
 }
