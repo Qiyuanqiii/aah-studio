@@ -171,7 +171,7 @@ internal class StudioMcpClient(
         val params = buildJsonObject { put("name", name); put("arguments", arguments) }
         val reply = exchange("tools/call", params, active, headers = headers)
         if (expired(reply, active)) throw StudioExtensionToolException("MCP 会话已失效，请重新列出工具")
-        formatResult(reply.result())
+        formatResult(reply.result(), currentCoroutineContext()[WorkflowToolCall] != null)
     }
 
     suspend fun close() = withContext(NonCancellable) {
@@ -357,7 +357,7 @@ internal class StudioMcpClient(
         return message
     }
 
-    private fun formatResult(result: JsonObject): String {
+    private fun formatResult(result: JsonObject, workflow: Boolean): String {
         if (result.toolString("resultType") == "input_required") {
             throw StudioExtensionToolException("MCP 工具需要由客户端补充输入，此调用尚未完成")
         }
@@ -373,7 +373,9 @@ internal class StudioMcpClient(
         }
         val structured = rawStructured?.let { withoutSecret(it, token) as JsonObject }
             ?.takeIf { it.toString().length <= 8500 }
-        var remaining = 14_000 - (structured?.toString()?.length ?: 0)
+        // A structured value that cannot fit the nested byte envelope may be omitted completely.
+        // Do not charge it against text here and throw away fallback rows before that decision.
+        var remaining = if (workflow) 14_000 else 14_000 - (structured?.toString()?.length ?: 0)
         var omitted = 0
         var truncated = rawStructured != null && structured == null
         val text = content.mapNotNull { element ->
@@ -396,13 +398,7 @@ internal class StudioMcpClient(
             if (excerpt.length < value.length) truncated = true
             JsonPrimitive(excerpt).also { remaining -= it.toString().length + 1 }
         }
-        return buildJsonObject {
-            if (structured != null) put("structured_content", structured)
-            put("content", JsonArray(text))
-            if (omitted > 0) put("omitted_content_items", omitted)
-            if (truncated) put("truncated", true)
-            put("untrusted", true)
-        }.toString()
+        return mcpResultReceipt(structured, rawStructured != null, text, omitted, truncated, workflow)
     }
 
     private companion object {
