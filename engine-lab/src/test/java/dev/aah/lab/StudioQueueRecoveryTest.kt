@@ -1,0 +1,175 @@
+package dev.aah.lab
+
+import java.io.File
+import java.io.IOException
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class StudioQueueRecoveryTest {
+    @get:Rule val files = TemporaryFolder()
+    private val active = MutableStateFlow<StudioTaskExecution?>(null)
+    private val scope = StudioTaskScope(TaskMode.PROJECT, "project", "", "")
+    private val run = StudioRun(RunKind.MODEL, "local", ApprovalMode.REQUEST, minutes = 1)
+    private fun open() = StudioTaskStore(File(files.root, "sessions"))
+
+    private fun claim(initial: StudioRun = run): StudioTaskExecution {
+        val store = open()
+        val task = StudioTaskExecution(store, store.start(StudioTaskRecord(scope, "long task", run = initial)))
+        assertTrue(task.claim())
+        return task
+    }
+
+    private fun StudioTaskExecution.reopen(): StudioTaskExecution {
+        val store = open()
+        val saved = requireNotNull(store.load(scope, record.sessionId))
+        assertEquals(record.changeId, saved.changeId)
+        return StudioTaskExecution(store, saved)
+    }
+
+    @Test fun setupFailureReleasesOwnerAndLeavesOriginalTaskForConfirmation() = runBlocking {
+        val task = claim()
+        val failure = IllegalStateException("foreground notification failed")
+        try {
+            active.runClaimed(task) {
+                assertSame(task, active.value)
+                throw failure
+            }
+            fail("the service must see the failure")
+        } catch (actual: IllegalStateException) {
+            assertEquals(failure.message, actual.message)
+            // Coroutine stack-trace recovery can copy the exception and retain the original as its cause.
+            assertSame(failure, generateSequence<Throwable>(actual) { it.cause }.last())
+        }
+        assertNull(active.value)
+        val restored = task.reopen()
+        assertEquals(RunPhase.REVIEW, restored.record.phase)
+        assertNull(nextStudioQueued(listOf(restored)))
+        restored.checkpoint { it.resumeAfterConfirmation(strict = true, extra = false) }
+        assertTrue(restored.claim())
+        assertEquals(2, restored.record.run!!.attempt)
+    }
+
+    @Test fun exhaustedClockCannotRaceTheRunnerOrLeaveAnUnownedActiveTask() = runBlocking {
+        val task = claim(run.copy(elapsed = 60_000))
+        active.runClaimed(task) { fail("must not start any work") }
+        assertNull(active.value)
+        val restored = task.reopen()
+        assertEquals(RunPhase.BUDGET, restored.record.phase)
+        restored.checkpoint { it.resumeAfterConfirmation(strict = true, extra = false) }
+        assertFalse(restored.claim())
+        restored.checkpoint { it.resumeAfterConfirmation(strict = true, extra = true) }
+        assertTrue(restored.claim())
+        assertEquals(60_000L, restored.record.run!!.elapsed)
+    }
+
+    @Test fun setupFailureCannotReopenACancelledTask() {
+        val task = claim()
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                active.runClaimed(task) {
+                    task.finish(StudioTaskStatus.CANCELLED, "用户已取消")
+                    error("foreground notification failed")
+                }
+            }
+        }
+        assertNull(active.value)
+        val restored = task.reopen()
+        assertEquals(RunPhase.CANCELLED, restored.record.phase)
+        assertEquals("用户已取消", restored.record.endNote)
+        assertFalse(restored.claim())
+    }
+
+    @Test fun serviceCancellationRetainsLeaseUntilOldWorkerHasFinished() = runBlocking {
+        val task = claim()
+        val stopping = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val service = launch(start = CoroutineStart.UNDISPATCHED) {
+            active.runClaimed(task) {
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        withContext(NonCancellable) {
+                            stopping.complete(Unit)
+                            release.await()
+                            task.checkpoint { it.copy(elapsed = 1234) }
+                        }
+                    }
+                }
+                awaitCancellation()
+            }
+        }
+        service.cancel()
+        try {
+            withTimeout(5_000) { stopping.await() }
+            assertSame(task, active.value)
+            assertFalse(service.isCompleted)
+        } finally {
+            release.complete(Unit)
+            service.join()
+        }
+        assertNull(active.value)
+        val saved = task.reopen().record
+        assertEquals(RunPhase.REVIEW, saved.phase)
+        assertEquals(1234L, saved.run!!.elapsed)
+    }
+
+    @Test fun interruptedTurnPreservesCheckpointsAndNeedsManualContinuation() = runBlocking {
+        val task = claim(run.copy(requests = 8, executed = mapOf("op" to "already done")))
+        task.updateAgentProgress { it.copy(goal = "finish tests") }
+        task.recordGradleJob("build-1", "project")
+        active.runClaimed(task) {
+            task.recordRunFailure(EngineTurnInterrupted("Codex connection lost"), "Codex connection lost", 4567)
+        }
+        val restored = task.reopen()
+        assertEquals(StudioTaskStatus.RUNNING, restored.record.status)
+        assertEquals(RunPhase.PAUSED, restored.record.phase)
+        assertEquals("Codex connection lost", restored.record.run!!.reason)
+        assertNull(nextStudioQueued(listOf(restored)))
+        restored.checkpoint { it.resumeAfterConfirmation(strict = true, extra = false) }
+        assertTrue(restored.claim())
+        val next = restored.record
+        val resumed = requireNotNull(next.run)
+        assertEquals(2, resumed.attempt)
+        assertEquals(4567L, resumed.elapsed)
+        assertEquals(8, resumed.requests)
+        assertEquals(run.limit, resumed.limit)
+        assertEquals("already done", resumed.executed["op"])
+        assertEquals("finish tests", next.agentProgress.goal)
+        assertEquals("build-1", next.gradleJobs.single().jobId)
+    }
+
+    @Test fun turnBoundaryChecksFreshTimeAndRequestBudgetBeforePendingReceipts() {
+        val pending = run.copy(pending = mapOf("op" to "git_push"))
+        fun interrupted(initial: StudioRun, elapsed: Long): StudioTaskRecord {
+            val task = claim(initial)
+            task.recordRunFailure(EngineTurnInterrupted("limit"), "limit", elapsed)
+            return task.reopen().record.also {
+                assertEquals(pending.pending, it.run!!.pending)
+                assertTrue(it.requiresManualReview)
+            }
+        }
+        assertEquals(RunPhase.REVIEW, interrupted(pending, 59_999).phase)
+        assertEquals(RunPhase.BUDGET, interrupted(pending, 60_000).phase)
+        assertEquals(RunPhase.BUDGET, interrupted(pending.copy(requests = run.limit), 100).phase)
+    }
+
+    @Test fun explicitCancellationDenialAndUnrelatedErrorsStayTerminal() = runBlocking {
+        val cancelled = claim()
+        active.runClaimed(cancelled) {
+            cancelled.finish(StudioTaskStatus.CANCELLED)
+            cancelled.recordRunFailure(EngineTurnInterrupted("late"), "late", 50)
+        }
+        assertEquals(RunPhase.CANCELLED, cancelled.reopen().record.phase)
+        val denied = claim()
+        denied.recordRunFailure(ToolApprovalDenied("denied"), "denied", 100)
+        assertEquals(RunPhase.CANCELLED, denied.reopen().record.phase)
+        val failed = claim()
+        failed.recordRunFailure(IOException("invalid"), "invalid", 200)
+        assertEquals(RunPhase.FAILED, failed.reopen().record.phase)
+    }
+}

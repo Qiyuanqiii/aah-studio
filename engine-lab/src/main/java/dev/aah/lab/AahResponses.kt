@@ -165,7 +165,6 @@ internal class AahResponses(private val turn: AgentTurn) {
                         if (prior != call) throw IOException("模型重复使用工具调用 ID，但工具或参数已改变")
                         continue
                     }
-                    if (calls.size >= remaining) throw IOException("本次任务超过 ${turn.mode.toolCalls} 次工具调用上限")
                     calls[call.id] = call
                     replay["call_id"] = item.getValue("call_id")
                     replay["name"] = item.getValue("name")
@@ -178,6 +177,8 @@ internal class AahResponses(private val turn: AgentTurn) {
         // A validated refusal is terminal for the entire batch: no history, tool calls or repair.
         refusal?.let { return AahBatch(emptyList(), null, it.toString().ifBlank { "模型拒绝了本次请求" }) }
         if (!hasCalls && answer.isBlank()) throw IOException("模型未返回有效的最终答复")
+        // Only a valid batch can pause the turn. Never commit or dispatch a partial batch.
+        if (calls.size > remaining) throw EngineTurnInterrupted("本回合超过 ${turn.mode.toolCalls} 次工具调用上限")
         history.batch(items, calls.values)
         checkpoints?.commit(items.firstOrNull())
         remaining -= calls.size

@@ -87,13 +87,14 @@ final class StudioQueueProjectFixture implements AutoCloseable {
 
     String read(int i, String path) { return tree(i).readFile(path); }
 
-    private StudioTaskRecord input(String engine, String task, boolean interrupted) throws Exception {
+    private StudioTaskRecord input(String engine, String task, String target, boolean interrupted) throws Exception {
         JSONObject run = new JSONObject("""
             {"kind":"MODEL","project":"Sample","approval":"FULL","limit":24,"minutes":15,"rounds":0,
              "phase":"QUEUED","attempt":0,"elapsed":0,"requests":0,"tokens":0,"repairs":0,"reason":"","step":"",
              "log":"","pending":{},"executed":{},"child":"","evidence":{}}
             """).put("engine", engine).put("queued", System.currentTimeMillis());
-        JSONObject turn = new JSONObject().put("mode", "PROJECT").put("target", root(0).getUri())
+        if (target == null) run.put("project", "本机").put("approval", "AUTO");
+        JSONObject turn = new JSONObject().put("mode", target == null ? "CODE" : "PROJECT").put("target", target)
                 .put("endpoint", "https://fixture.invalid/v1/responses").put("model", "replay")
                 .put("sessionId", UUID.randomUUID().toString()).put("changeId", UUID.randomUUID().toString())
                 .put("task", task).put("status", "RUNNING").put("restarted", false)
@@ -112,9 +113,16 @@ final class StudioQueueProjectFixture implements AutoCloseable {
         }
     }
 
+    Runnable prepareCode(String engine, String task) throws Exception {
+        StudioTaskRecord record = input(engine, task, null, false);
+        assertTrue("Only prior offline runs in this private workspace are allowed",
+                queue.getStore().tasks().stream().allMatch(r -> record.getScope().equals(r.getScope())));
+        return () -> submitted = queue.submit(record, new StudioTurnAttachments(), false);
+    }
+
     Runnable prepare(String engine, String task) throws Exception {
         // Only the production submit path may freeze the roster of a new turn.
-        StudioTaskRecord record = input(engine, task, false);
+        StudioTaskRecord record = input(engine, task, root(0).getUri(), false);
         return () -> {
             StudioTurnAttachments attachment = new StudioTurnAttachments(
                     Uri.parse(root(0).getUri()), "counter.txt", null, null, "", null);
@@ -127,7 +135,7 @@ final class StudioQueueProjectFixture implements AutoCloseable {
 
     void interruptAfterWrite(String task, String path, String changed) throws Exception {
         // Persist the exact gap between an actual SAF write and the missing host completion receipt.
-        submitted = queue.getStore().start(input("KOTLIN", task, true));
+        submitted = queue.getStore().start(input("KOTLIN", task, root(0).getUri(), true));
         AndroidProjectTree target = tree(1);
         ProjectChangeJournal journal = new ProjectChangeJournal(new File(queue.getApp().getFilesDir(), "project-changes"));
         new AndroidProjectTree(queue.getApp(), target.getUri(),
