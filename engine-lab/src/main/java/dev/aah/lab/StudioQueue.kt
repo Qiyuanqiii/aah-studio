@@ -409,17 +409,11 @@ internal class StudioQueue(
             }
             current = job
             val ticker = launch(Dispatchers.IO) {
-                while (isActive) {
-                    val remaining = run.minutes * 60000L - elapsed()
-                    if (remaining <= 0L) {
-                        job.cancel(TaskHold(RunPhase.BUDGET, TIME_BUDGET_EXHAUSTED))
-                        break
-                    }
-                    delay(minOf(5000L, remaining))
+                watchStudioRunBudget(timing.awaitingDecision, { run.minutes * 60000L - elapsed() }, onTick = {
                     task.checkpoint { it.copy(elapsed = elapsed()) }
                     if (app.getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE)
                         withContext(Dispatchers.Main) { pause(record.changeId) }
-                }
+                }, onExpired = { job.cancel(TaskHold(RunPhase.BUDGET, TIME_BUDGET_EXHAUSTED)) })
             }
             try { job.join() } finally {
                 ticker.cancel()
