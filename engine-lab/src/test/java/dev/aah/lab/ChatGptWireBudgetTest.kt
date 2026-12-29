@@ -66,7 +66,22 @@ class ChatGptWireBudgetTest {
             val failure = assertThrows(AahRequestFailure::class.java) {
                 Request.Builder().configureModelRequest(plan, bytes, allowed, original.wireBytes)
             }
-            assertEquals(MAX_MODEL_REQUEST_BYTES - (maxOf(bytes.size, finalSize) - original.wireBytes), failure.localInputLimit)
+            val flatLimit = requireNotNull(failure.localInputLimit)
+            val projected = requireNotNull(failure.projectedBudget)
+            // Both constraints must agree with independent serialization, even if the
+            // candidate has a different mix of system roles and already-null namespaces.
+            val pair = listOf(JsonObject(aahTestCall("past", name = "read_file") + ("namespace" to JsonNull)),
+                buildJsonObject { put("type", "function_call_output"); put("call_id", "past"); put("output", "") })
+            val system = JsonObject(original.body.getValue("input").jsonArray.last().jsonObject + ("role" to JsonPrimitive("system")))
+            assertEquals(minOf(MAX_MODEL_REQUEST_BYTES, MAX_MODEL_REQUEST_BYTES - (bytes.size - original.wireBytes)), flatLimit)
+            for (extra in listOf(emptyList(), listOf(system), pair, listOf(system) + pair)) {
+                val items = JsonArray(extra + original.body.getValue("input").jsonArray)
+                val candidate = JsonObject(original.body + ("input" to items))
+                val candidateWire = chatGptRequest(JsonObject(filtered + ("input" to items)), "fixture", allowed).encodeToByteArray().size
+                val variableBytes = items.sumOf { projected.itemDelta(it.jsonObject) }
+                assertEquals(candidateWire, candidate.wireBytes() + variableBytes + MAX_MODEL_REQUEST_BYTES - projected.limit)
+            }
+            assertTrue(maxOf(bytes.size, finalSize) > MAX_MODEL_REQUEST_BYTES)
             val relay = assertThrows(PlanFailure::class.java) {
                 Request.Builder().configureModelRequest(plan, bytes, allowed)
             }

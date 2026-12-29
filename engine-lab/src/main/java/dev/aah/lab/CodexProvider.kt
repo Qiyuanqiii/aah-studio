@@ -499,19 +499,28 @@ internal fun Request.Builder.configureModelRequest(
     settings: ProviderSettings, body: ByteArray, allowed: Set<String>, measuredInputBytes: Int?,
 ) {
     val plan = settings.chatGpt
-    val wire = if (plan == null) body else {
-        val input = Json.parseToJsonElement(body.toString(Charsets.UTF_8)) as? JsonObject ?: throw IllegalArgumentException()
-        chatGptRequest(input, plan.model, allowed).toByteArray(Charsets.UTF_8)
+    val input = plan?.let {
+        Json.parseToJsonElement(body.toString(Charsets.UTF_8)) as? JsonObject ?: throw IllegalArgumentException()
     }
-    // Kotlin can repack once, before acquiring a credential or reserving a request.
-    // Account for both provider options and plan namespace expansion in that one pass.
-    // The Rust relay does not own the history, so its local 413 stays terminal.
+    val wire = if (plan == null) body else chatGptRequest(requireNotNull(input), plan.model, allowed).toByteArray(Charsets.UTF_8)
+    // Kotlin owns the replay window and can repack once. The Rust relay's 413 stays terminal.
     val largest = maxOf(body.size, wire.size)
     if (largest > MAX_MODEL_REQUEST_BYTES) {
         val detail = if (plan == null) "本地模型请求加上模型设置后超过 512 KiB，未发送"
             else "ChatGPT 模型请求超过 512 KiB，未发送"
-        if (measuredInputBytes != null)
-            throw AahRequestFailure(413, detail, localInputLimit = MAX_MODEL_REQUEST_BYTES - (largest - measuredInputBytes))
+        if (measuredInputBytes != null) {
+            // The filter changes only the envelope. Plan serialization additionally rewrites
+            // individual inputs: dropping an old call also drops its namespace. Separate the
+            // fixed charge from the variable one instead of charging deleted calls again.
+            val rawLimit = minOf(MAX_MODEL_REQUEST_BYTES, MAX_MODEL_REQUEST_BYTES - (body.size - measuredInputBytes))
+            val projected = input?.let { original ->
+                val delta = { item: JsonObject -> planInputDelta(item, allowed) }
+                val historyDelta = (original.getValue("input") as JsonArray).sumOf { delta(it as JsonObject) }
+                val fixed = wire.size - measuredInputBytes - historyDelta
+                ProjectedInputBudget(MAX_MODEL_REQUEST_BYTES - fixed, delta)
+            }
+            throw AahRequestFailure(413, detail, localInputLimit = rawLimit, projectedBudget = projected)
+        }
         throw PlanFailure(detail, tooLarge = true)
     }
     url(settings.responsesUrl)
