@@ -1,6 +1,9 @@
 """Launcher readiness checks for the disposable Android 15 runner."""
 from contextlib import redirect_stdout
 from io import StringIO
+from pathlib import Path
+from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import call, patch
 
@@ -58,3 +61,35 @@ class LauncherTest(unittest.TestCase):
         with patch.object(ci_ui.time, "monotonic", side_effect=[0, 1, 31]):
             with self.assertRaisesRegex(RuntimeError, "did not become ready"):
                 ci_ui.await_launcher()
+
+
+class SelectionGateTest(unittest.TestCase):
+    def test_exercise_checks_the_exact_selector_passed_to_the_runner(self):
+        path = Path(self.enterContext(TemporaryDirectory()))
+        cases = ["One#keepsDraft", "Two#keepsDraft"]
+        wrong_class = False
+
+        def instrument(command, *, stdout, **kwargs):
+            selected = command[command.index("class") + 1].split(",")
+            self.assertEqual(["dev.aah.One#keepsDraft", "dev.aah.Two#keepsDraft"], selected)
+            for case in selected:
+                cls, name = case.split("#")
+                if wrong_class:
+                    cls = "example.other." + cls.rsplit(".", 1)[-1]
+                for code in (1, 0):
+                    stdout.write((f"INSTRUMENTATION_STATUS: class={cls}\nINSTRUMENTATION_STATUS: test={name}\n"
+                                  f"INSTRUMENTATION_STATUS_CODE: {code}\n").encode())
+            stdout.write(b"OK (2 tests)\nINSTRUMENTATION_CODE: -1\n")
+            return CompletedProcess(command, 0)
+
+        self.enterContext(patch.object(ci_ui, "OUTPUT", path))
+        self.enterContext(patch.object(ci_ui, "configure", side_effect=lambda s, d, w, log: log.write_bytes(b"")))
+        self.enterContext(patch.object(ci_ui, "await_launcher"))
+        self.enterContext(patch.object(ci_ui, "screenshots", return_value={
+            "draft", "tools", "approval-draft", "reasoning", "task-list", "settings-current-theme"}))
+        self.enterContext(patch.object(ci_ui.subprocess, "run", side_effect=instrument))
+        self.enterContext(redirect_stdout(StringIO()))
+        ci_ui.exercise("fixture", cases, "1080x2400", 420, 400, set())
+        wrong_class = True
+        with self.assertRaises(ValueError):
+            ci_ui.exercise("fixture", cases, "1080x2400", 420, 400, set())

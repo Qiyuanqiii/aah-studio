@@ -42,18 +42,40 @@ def check_jvm(root):
         print(f"- {module} · {count} JVM tests passed")
 
 
+def case_statuses(log):
+    # Each AndroidJUnitRunner status code closes one bundle. Never borrow a class/method
+    # from a different bundle or assume that a method name uniquely identifies a test.
+    cases = []
+    fields = {}
+    for line in log.splitlines():
+        if match := re.fullmatch(r"INSTRUMENTATION_STATUS: (class|test)=(.+)", line):
+            key, value = match.groups()
+            if key in fields:
+                raise ValueError(f"Duplicate {key} in UI test status")
+            fields[key] = value.strip()
+        elif re.fullmatch(r"INSTRUMENTATION_STATUS_CODE: -?\d+\s*", line):
+            if set(fields) != {"class", "test"}:
+                raise ValueError("Missing class or method in UI test status")
+            cases.append(f"{fields['class']}#{fields['test']}")
+            fields.clear()
+    if fields:
+        raise ValueError("Unfinished UI test status")
+    return cases
+
+
 def check_instrumentation(log, minimum, expected=()):
     # adb shell can exit with 0 even when the runner failed or an assumption skipped a test.
     codes = re.findall(r"^INSTRUMENTATION_STATUS_CODE: (-?\d+)\s*$", log, re.M)
     final = re.findall(r"^INSTRUMENTATION_CODE: (-?\d+)\s*$", log, re.M)
     count = codes.count("0")
+    unit = "test" if count == 1 else "tests"
+    summaries = re.findall(r"^OK \((\d+) (tests?)\)\s*$", log, re.M)
     if (count < minimum or codes != ["1", "0"] * count
-            or final != ["-1"] or not re.search(rf"^OK \({count} tests\)\s*$", log, re.M)):
+            or final != ["-1"] or summaries != [(str(count), unit)]):
         raise ValueError("Incomplete, skipped or failed Android tests")
     if expected:
-        names = re.findall(r"^INSTRUMENTATION_STATUS: test=(\w+)\s*$", log, re.M)
-        required = [case.split("#")[-1] for case in expected]
-        if (count != len(required) or Counter(names[::2]) != Counter(required)
+        names = case_statuses(log)
+        if (count != len(expected) or Counter(names[::2]) != Counter(expected)
                 or names[::2] != names[1::2]):
             raise ValueError(f"Unexpected UI test selection: {names}")
     return count
