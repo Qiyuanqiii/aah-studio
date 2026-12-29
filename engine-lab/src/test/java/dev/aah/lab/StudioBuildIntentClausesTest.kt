@@ -51,4 +51,61 @@ class StudioBuildIntentClausesTest {
             assertEquals(emptyList<String>(), task(text).dependencyTasks { true })
         }
     }
+
+    @Test fun quotedExamplesCannotHoldAnExplanationAtTheBuildGate() {
+        for (text in listOf(
+            "Explain the README line “Install the SDK. Run the tests.”",
+            "Explain what the label ‘Step 1. Run ./gradlew :app:test’ means.",
+            "Explain: ‘Don’t panic. Run ./gradlew :app:test’.",
+            "Explain \"Step 1; then run ./gradlew :app:test\".",
+            "Explain 'Step 1. Run ./gradlew :app:test'.",
+            "Explain `Step 1. Run ./gradlew :app:test`.",
+            "Explain \"Set \\\"debug\\\". Run the tests.\"",
+            "解释「步骤一。\n运行 :app:test」的含义。",
+            "Explain this example:\n```text\nInstall the SDK.\nRun ./gradlew :app:test\n```",
+        )) {
+            val record = task(text)
+            assertFalse(text, record.needsProjectBuild())
+            assertEquals(text, emptyList<String>(), record.dependencyTasks { error("no project lookup") })
+            record.checkBuildPrerequisites(ProjectBuildPreflight.unknown) {} // No TaskHold.
+        }
+    }
+
+    @Test fun anInstructionOutsideTheQuotationStillSelectsItsOwnTarget() {
+        for (text in listOf(
+            "Explain the label “Step 1. Run :legacy:test”. Run `:lib:test`.",
+            "Explain the README line “Install the SDK. Run :legacy:test.” Run :lib:test.",
+            "Explain `Step 1. Run :legacy:test`, then run `./gradlew :lib:test`.",
+            "Explain what 'Run :legacy:test' means. Run './wrapper folder/gradlew' \":lib:test\" --no-daemon.",
+            "Don't edit build.gradle.kts. Run :lib:test.",
+            "解释「步骤一。运行 :legacy:test」。运行 :lib:test",
+        )) {
+            val record = task(text)
+            assertTrue(text, record.needsProjectBuild())
+            assertEquals(text, listOf(":lib:test"), record.dependencyTasks { error("explicit module") })
+        }
+    }
+
+    @Test fun projectDirectoryArgumentsDoNotEndANegatedCommand() {
+        for (option in listOf("-p .", "--project-dir ..", "--project-dir=.", "-p ../.", "-p 'release. One'")) {
+            val negative = "Do not run ./gradlew $option :app:test"
+            val record = task(negative)
+            assertFalse(negative, record.needsProjectBuild())
+            assertEquals(emptyList<String>(), record.dependencyTasks { error("no project lookup") })
+            assertEquals(listOf(":lib:test"), task("$negative. Run :lib:test.").dependencyTasks { error("explicit module") })
+        }
+    }
+
+    @Test fun commandOptionsAndPathsAreNotProseNegations() {
+        for (suffix in listOf("--no-daemon", "--no-build-cache --info", "-Pnote=skip", "-Pfile=../no/project",
+            "-Pnote=\"do not use; then :legacy:test\"", "--project-dir \"scripts/no space/..\"")) {
+            val command = "./gradlew :lib:test $suffix"
+            for (text in listOf(command, "Run tests.\n$command", "Run `$command`")) {
+                val record = task(text)
+                assertTrue(text, record.needsProjectBuild())
+                assertEquals(text, listOf(":lib:test"), record.dependencyTasks { error("explicit module") })
+            }
+            assertFalse(task("Do not run $command").needsProjectBuild())
+        }
+    }
 }

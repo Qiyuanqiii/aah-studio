@@ -103,16 +103,25 @@ internal fun checkGradleBuild(
 // Before the model creates a plan we have only the user's request. Recognize explicit build
 // actions, never bare mentions of Gradle scripts, test sources or an existing APK. Ambiguous
 // requests may still edit the project; every actual build is checked again at dispatch.
-// A sentence-ending dot separates instructions; dots in filenames, Gradle versions
-// and common inline examples (e.g. / i.e.) do not start a new command.
+// A prose period is attached to its preceding word, unlike the path arguments `.`, `..`,
+// `../.` and `--project-dir=.`. Filenames and inline abbreviations also stay intact.
 private val clauses = Regex(
-    """[，,。；;！？!?]|(?<!\S)(?:but|then)(?=\s|$)|(?<!\be\.g)(?<!\bi\.e)(?<!\bvs)(?<!\betc)\.(?=\s|$)""",
+    """[，,。；;！？!?\r\n]|(?<!\S)(?:but|then)(?=\s|$)|""" +
+        """(?<=[^\s./\\=])(?<!\be\.g)(?<!\bi\.e)(?<!\bvs)(?<!\betc)\.(?=\s|$)""",
     RegexOption.IGNORE_CASE,
 )
 private val noExecution = Regex(
     """只读|只(?:需|要)?(?:改|看|写|检查|分析|解释)|仅(?:修改|改|写|检查|分析)|不要|不用|不必|无需|禁止|暂不|不(?:要再|需|进行|做|跑|构建|编译|打包|执行|运行)|如何|怎么|为何|为什么|解释|是否|能否|""" +
-        """\b(?:without|never|no|not|don't|skip|explain|why|how to|how do|read.only|source.only)\b""", RegexOption.IGNORE_CASE)
+        // A word in an option, assignment, task or path is not prose (e.g. --no-daemon or :skip:test).
+        """(?<![-./\\:=])\b(?:without|never|no|not|don['’]t|skip|explain|why|how to|how do|read[ -]only|source[ -]only)\b(?![-./\\:=]\w)""",
+    RegexOption.IGNORE_CASE,
+)
 private val spaces = Regex("""\s+""")
+private val followUpAfterQuote = Regex("""\s+(?=(?:Run|Execute|Build|Compile|Assemble|Test|Please)\b|运行|执行|构建|编译)""")
+private val gradleArgument = Regex("""(?<!\S)(?:(?:-p|--project-dir)(?:=|\s+)|-[DP][\w.-]+=)(\S+)""")
+// Unquote only a complete shell token that identifies a Gradle executable or task.
+private val quotedGradleToken = Regex(
+    """(?<!\S)(["'])(?:(?:[^"'\r\n]*[/\\])?(gradlew?(?:\.bat)?)|((?::[\w.-]+)+))\1(?=$|[\s.,;!?，。；！？])""", RegexOption.IGNORE_CASE)
 private val quotedLabel = Regex("""(?:改为|改成|换成|文案为?|显示|标题为?)\s*["“‘「][^"”’」]*["”’」]""")
 // Only strip a quoted command being edited as documentation, not a later execution request.
 private val documentedExample = Regex(
@@ -137,12 +146,77 @@ private val englishAction = Regex(
 
 internal fun buildRequestText(part: String): String = part.trim().replace(spaces, " ")
     .replace(quotedLabel, "").replace(documentedExample, "").replace("`", "")
+    .replace(quotedGradleToken) { it.groups[2]?.value ?: it.groupValues[3] }
 
-// Reuse the same scope for start-up admission and optional dependency probes. In
-// particular, do not split on a gradlew token until its surrounding negation is known.
-internal fun buildActionClauses(task: String): Sequence<String> = task.lineSequence()
-    .flatMap { clauses.splitToSequence(buildRequestText(it)) }
-    .map(String::trim).filter { it.isNotEmpty() && !noExecution.containsMatchIn(it) }
+// Match boundaries in a same-length view so that quotes (including newlines in a code
+// span) cannot introduce a new instruction. Slice the ORIGINAL: a requested quoted
+// Gradle command is still useful to both admission and dependency selection.
+private fun String.outsideBuildQuotes(): String {
+    val view = toCharArray()
+    var i = 0
+    while (i < length) {
+        val start = i
+        val close = when (val open = this[i++]) {
+            '“' -> '”'
+            '‘' -> '’'
+            '「' -> '」'
+            '『' -> '』'
+            '"', '`' -> open
+            '\'' -> if (getOrNull(start - 1)?.isLetterOrDigit() == true) continue else open
+            else -> continue
+        }
+        // A quotation introduced by a colon stays with its instruction across the line break.
+        var before = start
+        while (before > 0 && this[before - 1].isWhitespace()) before--
+        if (getOrNull(before - 1) == ':' || getOrNull(before - 1) == '：') view.fill('_', before, start)
+        if (close == '`') while (getOrNull(i) == '`') i++
+        val width = i - start
+        while (i < length) {
+            val c = this[i++]
+            if (c == '\\' && close != '`' && (getOrNull(i) == close || getOrNull(i) == '\\')) {
+                i++
+            } else if (c == close) {
+                val apostrophe = (c == '\'' || c == '’') && getOrNull(i - 2)?.isLetterOrDigit() == true &&
+                    getOrNull(i)?.isLetterOrDigit() == true
+                if (apostrophe) continue
+                val endStart = i - 1
+                if (close == '`') while (getOrNull(i) == '`') i++
+                if (i - endStart != width) continue
+                // English terminal punctuation can be inside the closing quotation mark:
+                // Explain “Run tests.” Run :lib:test. Keep the mark in the first slice.
+                if (getOrNull(endStart - 1)?.let { it in ".!?。！？" } == true && followUpAfterQuote.matchesAt(this, i)) {
+                    view[i] = ';'
+                }
+                break
+            }
+        }
+        view.fill('_', start, i)
+    }
+    return view.concatToString()
+}
+
+// A project-directory operand or Gradle property value is data, even when it contains
+// spaces, the word "not", a semicolon, or something that looks like another module.
+private fun String.withoutGradleArgumentValues(): String {
+    if ('-' !in this) return this
+    val text = toCharArray()
+    for (match in gradleArgument.findAll(outsideBuildQuotes())) {
+        val value = match.groups[1]!!.range
+        text.fill('_', value.first, value.last + 1)
+    }
+    return text.concatToString()
+}
+
+// Do not split on the gradlew token before determining whether the enclosing instruction is negated.
+internal fun buildActionClauses(task: String): Sequence<String> = sequence {
+    var start = 0
+    for (boundary in clauses.findAll(task.outsideBuildQuotes())) {
+        yield(task.substring(start, boundary.range.first))
+        start = boundary.range.last + 1
+    }
+    yield(task.substring(start))
+}.map { buildRequestText(it).withoutGradleArgumentValues() }
+    .filter { it.isNotEmpty() && !noExecution.containsMatchIn(it) }
 
 internal fun StudioTaskRecord.needsProjectBuild(): Boolean {
     val current = run ?: return false
