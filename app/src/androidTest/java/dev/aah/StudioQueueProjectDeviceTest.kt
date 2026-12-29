@@ -4,7 +4,6 @@ import android.content.Context
 import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
-import androidx.test.platform.app.InstrumentationRegistry
 import dev.aah.lab.AgentEngineKind
 import dev.aah.lab.ModelVault
 import dev.aah.lab.ProviderSettings
@@ -15,6 +14,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import okhttp3.Dns
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.json.JSONArray
 import org.json.JSONObject
@@ -22,10 +24,12 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
-/** Only the remote Responses stream is scripted. Both engines use the normal queue, service, runner and SAF. */
+/** Only the remote Responses stream is scripted. Both engines use the normal queue, service and runner. */
 class StudioQueueProjectDeviceTest : StudioUiFixture() {
     @Test fun nativeKotlinQueue() = exercise(AgentEngineKind.KOTLIN)
     @Test fun upstreamCodexQueue() = exercise(AgentEngineKind.CODEX)
+    @Test fun nativeKotlinLongTask() = exercise(AgentEngineKind.KOTLIN, longTask = true)
+    @Test fun upstreamCodexLongTask() = exercise(AgentEngineKind.CODEX, longTask = true)
 
     private val source = "package $RECOVERY_APP_ID\n\n$RECOVERY_BEFORE\n"
     private fun changed(i: Int) = source.replace(RECOVERY_BEFORE, "$RECOVERY_BEFORE + ${i + 1}")
@@ -38,9 +42,8 @@ class StudioQueueProjectDeviceTest : StudioUiFixture() {
         }
     """.trimIndent() + "\n"
 
-    private fun requireDisposableProfile() {
-        assumeTrue("Use only the disposable, explicitly granted emulator described in the spec.",
-            InstrumentationRegistry.getArguments().getString("studioQueueProject") == "true")
+    private fun requireDisposableProfile(flag: String = "studioQueueProject") {
+        assumeTrue("Use only a disposable emulator.", args.getString(flag) == "true")
         check(android.os.Build.HARDWARE in setOf("ranchu", "goldfish"))
     }
 
@@ -77,20 +80,22 @@ class StudioQueueProjectDeviceTest : StudioUiFixture() {
         }
     }
 
-    private fun exercise(engine: AgentEngineKind) {
-        requireDisposableProfile()
+    private fun exercise(engine: AgentEngineKind, longTask: Boolean = false) {
+        requireDisposableProfile(if (longTask) "studioLongTask" else "studioQueueProject")
+        if (longTask) check(app.contentResolver.persistedUriPermissions.isEmpty() &&
+            app.filesDir.resolve("workspace").listFiles().isNullOrEmpty())
         fun prefs(name: String) = app.getSharedPreferences(name, Context.MODE_PRIVATE)
         val vault = ModelVault(app)
         val connection = listOf(prefs("encrypted_model_settings"), prefs("encrypted_chatgpt_accounts"))
         check(connection.all { it.all.isEmpty() } && vault.load() == null) { "Requires an empty test profile" }
         val approval = prefs("studio-approval")
         val priorMode = approval.getString("mode", null)
-        val transport = Replay()
+        val transport = Replay(longTask)
         val fixture = StudioQueueProjectFixture(app, transport::client)
         try {
-            seed(fixture)
+            if (!longTask) seed(fixture)
             vault.save(ProviderSettings("https://fixture.invalid/v1", "replay", "queue-fixture-only"))
-            check(approval.edit().putString("mode", "FULL").commit())
+            check(approval.edit().putString("mode", if (longTask) "AUTO" else "FULL").commit())
             ActivityScenario.launch(MainActivity::class.java).use { activity ->
                 runQueue(engine, activity, fixture, transport)
             }
@@ -104,6 +109,12 @@ class StudioQueueProjectDeviceTest : StudioUiFixture() {
     private fun runQueue(engine: AgentEngineKind, activity: ActivityScenario<MainActivity>,
                          fixture: StudioQueueProjectFixture, transport: Replay) {
         fun state() = JSONObject(fixture.state())
+        fun receipt(wire: String, id: String): String {
+            val input = JSONObject(wire).getJSONArray("input")
+            return (0 until input.length()).map(input::getJSONObject).single {
+                it.optString("type") == "function_call_output" && it.optString("call_id") == id
+            }.get("output").toString()
+        }
         fun await(label: String, condition: () -> Boolean) {
             val deadline = SystemClock.elapsedRealtime() + 150_000L
             while (SystemClock.elapsedRealtime() < deadline) {
@@ -117,7 +128,7 @@ class StudioQueueProjectDeviceTest : StudioUiFixture() {
             await(phase) { fixture.phaseWhenIdle() != null }
             assertEquals("${transport.count} requests · ${state()}", phase, fixture.phaseWhenIdle())
             assertEquals(engine.name, state().getString("engine"))
-            fixture.assertReleased()
+            if (!transport.longTask) fixture.assertReleased()
         }
         fun submit(text: String) {
             val turn = fixture.prepare(engine.name, text)
@@ -126,6 +137,52 @@ class StudioQueueProjectDeviceTest : StudioUiFixture() {
         fun prompt(): String {
             await("decision") { fixture.prompt() != null || fixture.phaseWhenIdle() != null }
             return checkNotNull(fixture.prompt()) { "Expected a prompt: ${state()}" }
+        }
+        if (transport.longTask) {
+            // Legal progress fields whose former double-escaped resume text exceeded 12,288 characters.
+            val title = "Resume ${engine.name} after throttling"
+            val todos = JSONArray(List(10) { JSONObject().put("text", "\\".repeat(150) + "todo$it")
+                .put("status", "completed") })
+            val steps = JSONArray(List(8) { "\\".repeat(210) + "step$it" })
+            transport.call("update_task_progress", args = JSONObject().put("goal", "Keep progress").put("todos", todos))
+            transport.call("request_plan_review", args = JSONObject().put("summary", "Review progress").put("steps", steps))
+            transport.throttle()
+            val turn = fixture.prepareCode(engine.name, title)
+            activity.onActivity { turn.run() }
+            assertTrue(fixture.review(prompt(), true))
+            idle("NETWORK")
+            val held = state()
+            assertTrue("429" in held.getString("reason"))
+            assertEquals(1, held.getInt("attempt"))
+            assertEquals(3, held.getInt("requests"))
+            assertEquals(3, transport.count)
+
+            click("任务")
+            click(title)
+            scrollTo("核对并继续")
+            transport.call("read_task_progress")
+            transport.finish("Progress verified")
+            transport.inspect = { round, wire ->
+                when (round) {
+                    4 -> {
+                        val input = JSONObject(wire).getJSONArray("input").toString()
+                        assertTrue(title in input && "APPROVED" in input && "read_task_progress" in input)
+                    }
+                    5 -> {
+                        val progress = receipt(wire, "call_4")
+                        assertTrue("todo9" in progress && "step7" in progress && "approved" in progress)
+                    }
+                }
+            }
+            click("核对并继续")
+            idle("DONE")
+            val done = state() // Reopening the saved task also verifies the original session and change ID.
+            assertEquals(2, done.getInt("attempt"))
+            assertEquals(5, done.getInt("requests"))
+            assertEquals(5, transport.count)
+            assertEquals(held.getInt("limit"), done.getInt("limit"))
+            assertTrue(done.getLong("elapsed") >= held.getLong("elapsed"))
+            return
         }
         fun interruptAndResume(): Pair<String, String> {
             val original = prompt()
@@ -186,11 +243,7 @@ class StudioQueueProjectDeviceTest : StudioUiFixture() {
         transport.finish()
         transport.inspect = { round, wire ->
             if (round == 6) {
-                val input = JSONObject(wire).getJSONArray("input")
-                val receipt = (0 until input.length()).map(input::getJSONObject).single {
-                    it.optString("type") == "function_call_output" && it.optString("call_id") == "call_5"
-                }
-                assertTrue("The provider must see the conflict", "conflict" in receipt.get("output").toString())
+                assertTrue("The provider must see the conflict", "conflict" in receipt(wire, "call_5"))
                 assertTrue("未写入，请回读后修正" in state().getString("log"))
                 verifyFiles(source, source)
                 assertEquals(0, state().getJSONObject("pending").length())
@@ -234,8 +287,8 @@ class StudioQueueProjectDeviceTest : StudioUiFixture() {
         verifyFiles(changed(0), changed(1))
     }
 
-    private class Replay {
-        private val frames = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
+    private class Replay(val longTask: Boolean) {
+        private val frames = java.util.concurrent.CopyOnWriteArrayList<JSONObject?>()
         private val next = AtomicInteger()
         val count get() = next.get()
         val failure = AtomicReference<Throwable?>()
@@ -248,10 +301,12 @@ class StudioQueueProjectDeviceTest : StudioUiFixture() {
                 .put("call_id", "call_$id").put("name", name).put("arguments", args.toString()))
         }
 
-        fun finish() {
+        fun throttle() { frames.add(null) }
+
+        fun finish(text: String = "Reviewed both test receipts") {
             frames.add(JSONObject().put("type", "message").put("id", "msg_done").put("role", "assistant")
                 .put("content", JSONArray().put(JSONObject().put("type", "output_text")
-                    .put("text", "Reviewed both test receipts").put("annotations", JSONArray()))))
+                    .put("text", text).put("annotations", JSONArray()))))
         }
 
         fun client() = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).dns(object : Dns {
@@ -262,9 +317,12 @@ class StudioQueueProjectDeviceTest : StudioUiFixture() {
             try {
                 check(request.url.host == "fixture.invalid")
                 val wire = Buffer().apply { requireNotNull(request.body).writeTo(this) }.readUtf8()
-                check("project_id" in wire && "apply_project_patch" in wire)
+                if (!longTask) check("project_id" in wire && "apply_project_patch" in wire)
                 inspect(round, wire)
-                eventStream(request, frames[round - 1], round)
+                val frame = frames[round - 1]
+                if (frame == null) Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(429).message("Too Many Requests").body("".toResponseBody()).build()
+                else eventStream(request, frame, round)
             } catch (error: Throwable) {
                 failure.compareAndSet(null, error)
                 throw IOException("Unexpected replay request $round", error)

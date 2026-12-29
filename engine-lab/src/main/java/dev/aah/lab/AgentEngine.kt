@@ -1,11 +1,31 @@
 package dev.aah.lab
 
 import java.io.IOException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 
 /** A single model task. Tool implementations, approvals and durable state stay with Studio. */
 internal fun interface AgentEngine {
     suspend fun run(turn: AgentTurn): RunResult
+}
+
+/** The current engine turn stopped, but Studio can retain the task for an explicit resume. */
+internal class EngineTurnInterrupted(message: String) : IOException(message)
+
+internal suspend fun AgentEngine.runTurn(
+    kind: AgentEngineKind,
+    turn: AgentTurn,
+    timeoutMillis: Long = turn.mode.timeoutMillis,
+): RunResult {
+    // Consume only this turn's deadline. A caller or nested tool may have its own timeout.
+    val result = withTimeoutOrNull(timeoutMillis) { this@runTurn.run(turn) }
+    if (result != null) return result
+    currentCoroutineContext().ensureActive()
+    val message = "${kind.title} 回合超时"
+    turn.log(message)
+    throw EngineTurnInterrupted(message)
 }
 
 internal class AgentTurn(

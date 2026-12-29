@@ -86,6 +86,8 @@ internal class AahEngine private constructor(
             retries = 0
             val batch = try {
                 responses.accept(response.output, omitPublicSummaryFromReplay = response.publicSummaryRequested)
+            } catch (interrupted: EngineTurnInterrupted) {
+                throw interrupted
             } catch (failure: IOException) {
                 return RunResult("failed", failure.message.orEmpty())
             }

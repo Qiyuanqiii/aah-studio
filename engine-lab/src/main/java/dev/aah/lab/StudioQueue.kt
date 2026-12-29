@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 private const val PUBLIC_WORK_CHECKPOINT_MILLIS = 1_500L
+private const val TIME_BUDGET_EXHAUSTED = "有效运行时间已用完"
 
 internal data class StudioLiveProgress(val changeId: String, val attempt: Int, val snapshot: StudioLiveSnapshot)
 
@@ -43,6 +44,68 @@ private class StudioLiveAttempt(val task: StudioTaskExecution, val attempt: Int,
         }
         timeline.finish(started, end, detail)
         timeline.close(end)
+    }
+}
+
+/** Keep the lease until all children, including a cancelled runner's cleanup, have stopped. */
+internal suspend fun MutableStateFlow<StudioTaskExecution?>.runClaimed(
+    task: StudioTaskExecution, execute: suspend CoroutineScope.() -> Unit,
+) {
+    value = task
+    try {
+        if (requireNotNull(task.record.run).remaining <= 0L) {
+            task.checkpoint { it.copy(phase = RunPhase.BUDGET, reason = TIME_BUDGET_EXHAUSTED).note(TIME_BUDGET_EXHAUSTED) }
+        } else coroutineScope(execute)
+    } finally {
+        try {
+            // Notification or runner setup may fail before the runner's exception handler exists.
+            task.checkpoint {
+                if (it.phase.busy) it.copy(phase = RunPhase.REVIEW, reason = "执行中断，请核对记录后继续") else it
+            }
+        } finally {
+            value = null
+        }
+    }
+}
+
+// A submission during cancellation sees an occupied queue, but the old drain cannot pick it up.
+// Wait in the queue's own scope until the service and all of its children have finished.
+internal fun CoroutineScope.wakeAfterServiceExit(
+    drain: Job, requireForeground: () -> Unit, start: () -> Unit,
+) = launch {
+    drain.join()
+    try {
+        requireForeground()
+    } catch (_: TaskHold) {
+        // The next foreground resume will wake the queue without marking pending tasks for review.
+        return@launch
+    }
+    start()
+}
+
+internal fun StudioTaskExecution.recordRunFailure(
+    failure: Exception, message: String, elapsed: Long,
+    work: (StudioTaskStatus, RunPhase) -> StudioPublicWorkAttempt? = { _, _ -> null },
+) {
+    val run = requireNotNull(record.run).copy(elapsed = elapsed)
+    val hold = when {
+        failure is TaskHold -> failure
+        run.phase == RunPhase.REVIEW -> TaskHold(RunPhase.REVIEW, run.reason)
+        failure is EngineTurnInterrupted -> run.modelQuotaHold(false) ?: when {
+            run.remaining <= 0L -> TaskHold(RunPhase.BUDGET, TIME_BUDGET_EXHAUSTED)
+            run.pending.isNotEmpty() -> TaskHold(RunPhase.REVIEW, "回合已中断，请先核对未确认的操作")
+            else -> TaskHold(RunPhase.PAUSED, message)
+        }
+        failure is ProjectAccessException || failure is SecurityException -> TaskHold(RunPhase.REVIEW, message)
+        failure is CancellationException -> TaskHold(RunPhase.REVIEW, "执行中断，请核对记录")
+        else -> null
+    }
+    checkpointWithPublicWork(hold?.let { work(StudioTaskStatus.RUNNING, it.phase) }) {
+        it.copy(phase = hold?.phase ?: it.phase, elapsed = elapsed, reason = hold?.message ?: message).note(message)
+    }
+    if (hold == null) {
+        val status = if (failure is ToolApprovalDenied) StudioTaskStatus.CANCELLED else StudioTaskStatus.FAILED
+        finish(status, message, work(status, record.phase))
     }
 }
 
@@ -177,6 +240,11 @@ internal class StudioQueue(
         current?.cancel()
     }
 
+    fun onServiceDestroyed(drain: Job) {
+        stopForSystem("系统已停止执行服务")
+        scope.wakeAfterServiceExit(drain, { foreground() }, ::start)
+    }
+
     fun pause(id: String) {
         val task = jobs[id] ?: return
         task.checkpoint {
@@ -253,12 +321,31 @@ internal class StudioQueue(
     suspend fun drain(show: (StudioTaskRecord) -> Unit) {
         startup.clearRequest()
         while (true) {
+            currentCoroutineContext().ensureActive()
             val task = next() ?: return
             if (!task.claim()) {
                 if (jobs.remove(task.record.changeId, task)) files.remove(task.record.changeId)?.projectAttachment?.release()
                 continue
             }
-            active.value = task
+            try {
+                runAttempt(task, show)
+            } finally {
+                val progress = liveAttempt
+                current = null
+                clock = null
+                liveAttempt = null
+                progress?.finish()
+                _liveProgress.value = progress?.snapshot()
+                if (task.record.phase.ended) {
+                    jobs.remove(task.record.changeId)
+                    files.remove(task.record.changeId)?.projectAttachment?.release()
+                }
+            }
+        }
+    }
+
+    private suspend fun runAttempt(task: StudioTaskExecution, show: (StudioTaskRecord) -> Unit) =
+        active.runClaimed(task) {
             val record = task.record
             val run = requireNotNull(record.run)
             show(record)
@@ -278,12 +365,12 @@ internal class StudioQueue(
             liveAttempt = progress
             _liveProgress.value = progress?.snapshot()
             val followProgress = progress?.let { attempt ->
-                scope.launch {
+                launch {
                     attempt.timeline.state.collect { if (liveAttempt === attempt) _liveProgress.value = attempt.snapshot() }
                 }
             }
             val savePublicProgress = progress?.let { attempt ->
-                scope.launch(Dispatchers.IO) {
+                launch(Dispatchers.IO) {
                     attempt.timeline.state.collectPublicWorkCheckpoints(
                         attempt.attempt,
                         // A process kill may lose this in-memory window. Terminal writes do not
@@ -300,12 +387,13 @@ internal class StudioQueue(
                     }
                 }
             }
-            val runner = StudioRunner(this, task, files[record.changeId] ?: StudioTurnAttachments(), progress?.timeline)
-            val job = scope.launch(start = CoroutineStart.LAZY) {
+            val runner = StudioRunner(this@StudioQueue, task, files[record.changeId] ?: StudioTurnAttachments(), progress?.timeline)
+            // Enter the handler before a timer or user action can cancel this attempt.
+            val job = launch(start = CoroutineStart.UNDISPATCHED) {
                 try {
                     withContext(Dispatchers.IO) {
                         writers.awaitPriorWrites(record)
-                        if (run.remaining <= 0L) throw TaskHold(RunPhase.BUDGET, "有效运行时间已用完")
+                        if (elapsed() >= run.minutes * 60000L) throw TaskHold(RunPhase.BUDGET, TIME_BUDGET_EXHAUSTED)
                         val (reply, outcome, testsOnly) = runner.runTask()
                         ensureActive()
                         val target = task.record.target
@@ -316,29 +404,15 @@ internal class StudioQueue(
                     }
                 } catch (failure: Exception) {
                     val message = runner.safe(failure.message ?: failure.javaClass.simpleName).take(STUDIO_FAILURE_LIMIT)
-                    val hold = when {
-                        failure is TaskHold -> failure
-                        task.record.phase == RunPhase.REVIEW -> TaskHold(RunPhase.REVIEW, task.record.run!!.reason)
-                        failure is ProjectAccessException || failure is SecurityException -> TaskHold(RunPhase.REVIEW, message)
-                        failure is CancellationException -> TaskHold(RunPhase.REVIEW, "执行中断，请核对记录")
-                        else -> null
-                    }
-                    task.checkpointWithPublicWork(hold?.let { progress?.finalWork(StudioTaskStatus.RUNNING, it.phase) }) {
-                        val phase = hold?.phase ?: it.phase
-                        it.copy(phase = phase, elapsed = elapsed(), reason = hold?.message ?: message).note(message)
-                    }
-                    if (hold == null) {
-                        val status = if (failure is ToolApprovalDenied) StudioTaskStatus.CANCELLED else StudioTaskStatus.FAILED
-                        task.finish(status, message, progress?.finalWork(status, task.record.phase))
-                    }
+                    task.recordRunFailure(failure, message, elapsed()) { status, phase -> progress?.finalWork(status, phase) }
                 }
             }
             current = job
-            val ticker = scope.launch(Dispatchers.IO) {
+            val ticker = launch(Dispatchers.IO) {
                 while (isActive) {
                     val remaining = run.minutes * 60000L - elapsed()
                     if (remaining <= 0L) {
-                        job.cancel(TaskHold(RunPhase.BUDGET, "有效运行时间已用完"))
+                        job.cancel(TaskHold(RunPhase.BUDGET, TIME_BUDGET_EXHAUSTED))
                         break
                     }
                     delay(minOf(5000L, remaining))
@@ -351,21 +425,8 @@ internal class StudioQueue(
                 ticker.cancel()
                 followProgress?.cancel()
                 savePublicProgress?.cancel()
-                progress?.finish()
-                if (liveAttempt === progress) {
-                    _liveProgress.value = progress?.snapshot()
-                    liveAttempt = null
-                }
-                current = null
-                clock = null
-                active.value = null
-                if (task.record.phase.ended) {
-                    jobs.remove(record.changeId)
-                    files.remove(record.changeId)?.projectAttachment?.release()
-                }
             }
         }
-    }
 
     companion object {
         @Volatile private var shared: StudioQueue? = null
@@ -400,6 +461,7 @@ class StudioTaskService : Service() {
                 yield()
                 try { queue.drain(::show) }
                 catch (e: Exception) {
+                    if (e is CancellationException && !isActive) throw e
                     queue.error.value = "执行服务中断 · ${e.message}"
                     queue.stopForSystem("服务已中断，请核对后继续")
                 } finally {
@@ -443,7 +505,7 @@ class StudioTaskService : Service() {
         stopSelf()
     }
     override fun onDestroy() {
-        if (loop?.isActive == true) queue.stopForSystem("系统已停止执行服务")
+        loop?.takeIf { it.isActive }?.let { queue.onServiceDestroyed(it) }
         scope.cancel()
         super.onDestroy()
     }

@@ -1,16 +1,20 @@
 package dev.aah.lab
 
 import android.content.Context
+import android.system.ErrnoException
+import android.system.OsConstants.EPIPE
+import java.io.EOFException
 import java.io.File
 import java.io.IOException
 import java.net.URI
+import java.nio.channels.ClosedChannelException
+import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.currentCoroutineContext
@@ -18,7 +22,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -315,13 +319,7 @@ class EngineSession @JvmOverloads constructor(
                     }
                 }
             }
-            try {
-                withTimeout(mode.timeoutMillis) { engine.run(input) }
-            } catch (_: TimeoutCancellationException) {
-                currentCoroutineContext().ensureActive()
-                log("${kind.title} 回合超时")
-                throw IOException("${kind.title} 回合超时")
-            }
+            engine.runTurn(kind, input)
         }
     }
 
@@ -361,7 +359,7 @@ class EngineSession @JvmOverloads constructor(
                 })
             }
 
-            val served = mutableMapOf<String, ServedCall>()
+            val calls = CodexToolCalls(this@runCodex)
             val adjustment = UserAdjustmentDelivery(currentUserAdjustment)
             suspend fun runTurn(requestId: Int, input: String): TurnOutcome {
                 val queued = mutableListOf<JsonObject>()
@@ -383,8 +381,7 @@ class EngineSession @JvmOverloads constructor(
                 }, queued).requiredObject("turn")
                 adjustment.delivered(update)
                 log("Codex 回合已开始")
-                return server.readTurn(threadId, turn.requiredString("id"), queued,
-                    mode.toolCalls, served, dispatch, adjustment)
+                return server.readTurn(threadId, turn.requiredString("id"), queued, calls, adjustment)
             }
             suspend fun finish(initial: TurnOutcome): RunResult {
                 var turn = initial
@@ -495,6 +492,31 @@ class EngineSession @JvmOverloads constructor(
     private class CodexRpcRejected(message: String) : IOException(message)
 
     private data class ServedCall(val tool: JsonElement?, val namespace: JsonElement?, val arguments: JsonElement?, val result: JsonObject)
+
+    internal class CodexToolCalls(private val turn: AgentTurn) {
+        private val served = mutableMapOf<String, ServedCall>()
+
+        suspend fun serve(params: JsonObject): JsonObject {
+            val callId = params.requiredString("callId")
+            val cached = served[callId]
+            if (cached != null) {
+                if (cached.tool != params["tool"] || cached.namespace != params["namespace"] || cached.arguments != params["arguments"]) {
+                    throw IOException("Codex 重复使用了工具调用 ID，但工具或参数已改变")
+                }
+                return cached.result
+            }
+            if ((params["namespace"] ?: JsonNull) != JsonNull) throw IOException("未授权的工具命名空间")
+            val name = params.requiredString("tool")
+            val arguments = params.requiredObject("arguments")
+            if (served.size >= turn.mode.toolCalls) {
+                if (!turn.accepts(name, arguments)) throw IOException("Codex 调用的工具或参数未通过验证")
+                throw EngineTurnInterrupted("本回合超过 ${turn.mode.toolCalls} 次工具调用上限")
+            }
+            return turn.dispatch(name, arguments).also {
+                served[callId] = ServedCall(params["tool"], params["namespace"], arguments, it)
+            }
+        }
+    }
 
     private data class TurnFailure(val message: String, val couldBeTransport: Boolean = false, val httpStatus: Int? = null)
     private data class TurnOutcome(val result: RunResult, val failure: TurnFailure?) {
@@ -751,10 +773,40 @@ class EngineSession @JvmOverloads constructor(
         }
     }
 
+    internal enum class CodexPhase {
+        STARTING, TURN_STARTED;
+
+        private fun interrupted(detail: String): IOException =
+            if (this == TURN_STARTED) EngineTurnInterrupted(detail) else IOException(detail)
+
+        fun rpcTimeout(method: String) = interrupted("Codex $method 超时")
+
+        fun stdinFailure(failure: IOException, processAlive: Boolean): IOException {
+            val cause = failure.cause
+            val disconnected = when {
+                failure is AccessDeniedException || cause is SecurityException -> false
+                cause is ErrnoException -> cause.errno == EPIPE
+                else -> !processAlive || failure is EOFException || failure is ClosedChannelException
+            }
+            return if (disconnected) interrupted("Codex stdin 已断开") else IOException("写入 Codex stdin 失败")
+        }
+
+        fun stdoutClosed(cause: Throwable?): IOException {
+            // Only a clean EOF is a lost process. A reader exception can have a null message.
+            if (cause == null) return interrupted("Codex stdout 提前关闭")
+            return IOException(when (cause.message) {
+                "Codex stdout 消息过大" -> "Codex stdout 消息过大"
+                "Codex stdout 不是有效的 JSON-RPC 消息" -> "Codex stdout 不是有效的 JSON-RPC 消息"
+                else -> "读取 Codex stdout 失败"
+            })
+        }
+    }
+
     private class AppServer(private val process: Process, private val log: (String) -> Unit) {
         private val stdin = process.outputStream.bufferedWriter()
         private val messages = Channel<JsonObject>(64)
         private val stderr = AtomicReference<String?>(null)
+        private var phase = CodexPhase.STARTING
         private var nextSteerId = 10_000
 
         init {
@@ -817,18 +869,17 @@ class EngineSession @JvmOverloads constructor(
             params: JsonObject,
             queued: MutableList<JsonObject>? = null,
         ): JsonObject {
-            return try {
-                withTimeout(RPC_TIMEOUT_MS) {
-                    send(buildJsonObject {
-                        put("id", id)
-                        put("method", method)
-                        put("params", params)
-                    })
-                    awaitResponse(id, method, queued)
-                }
-            } catch (_: TimeoutCancellationException) {
+            return withTimeoutOrNull(RPC_TIMEOUT_MS) {
+                send(buildJsonObject {
+                    put("id", id)
+                    put("method", method)
+                    put("params", params)
+                })
+                awaitResponse(id, method, queued)
+            } ?: run {
+                currentCoroutineContext().ensureActive()
                 log("Codex $method 超时")
-                throw IOException("Codex $method 超时")
+                throw phase.rpcTimeout(method)
             }
         }
 
@@ -853,8 +904,7 @@ class EngineSession @JvmOverloads constructor(
                     if (queued.size >= MAX_PENDING_MESSAGES) throw IOException("回合启动前消息过多")
                     queued += message
                 } else if (incomingId != null) {
-                    refuseRequest(incomingId)
-                    throw IOException("Codex $method 收到意外请求")
+                    refuseRequest(incomingId, "Codex $method 收到意外请求")
                 }
             }
         }
@@ -863,11 +913,11 @@ class EngineSession @JvmOverloads constructor(
             threadId: String,
             turnId: String,
             queued: List<JsonObject>,
-            maxToolCalls: Int,
-            servedCalls: MutableMap<String, ServedCall>,
-            dispatch: suspend (String, JsonObject) -> JsonObject,
+            calls: CodexToolCalls,
             adjustment: UserAdjustmentDelivery,
         ): TurnOutcome {
+            // A valid turn/start reply is required before a lost connection can interrupt work.
+            phase = CodexPhase.TURN_STARTED
             val early = ArrayDeque(queued)
             var rejectedSteer: String? = null
             suspend fun steerWhileToolIsPending() {
@@ -911,24 +961,10 @@ class EngineSession @JvmOverloads constructor(
                     if (method != "item/tool/call" || params?.string("threadId") != threadId ||
                         params.string("turnId") != turnId
                     ) {
-                        refuseRequest(id)
-                        throw IOException("Codex 回合收到未授权的服务端请求")
+                        refuseRequest(id, "Codex 回合收到未授权的服务端请求")
                     }
                     steerWhileToolIsPending()
-                    val callId = params.requiredString("callId")
-                    val cached = servedCalls[callId]
-                    val result = if (cached != null) {
-                        if (cached.tool != params["tool"] || cached.namespace != params["namespace"] || cached.arguments != params["arguments"]) {
-                            throw IOException("Codex 重复使用了工具调用 ID，但工具或参数已改变")
-                        }
-                        cached.result
-                    } else {
-                        if (servedCalls.size >= maxToolCalls) throw IOException("本次任务超过 $maxToolCalls 次工具调用上限")
-                        if ((params["namespace"] ?: JsonNull) != JsonNull) throw IOException("未授权的工具命名空间")
-                        dispatch(params.requiredString("tool"), params.requiredObject("arguments")).also {
-                            servedCalls[callId] = ServedCall(params["tool"], params["namespace"], params["arguments"], it)
-                        }
-                    }
+                    val result = calls.serve(params)
                     // An approval may have been open while the user narrowed the scope.
                     steerWhileToolIsPending()
                     send(buildJsonObject { put("id", id); put("result", result) })
@@ -963,14 +999,21 @@ class EngineSession @JvmOverloads constructor(
             }
         }
 
-        private suspend fun refuseRequest(id: JsonElement) {
-            send(buildJsonObject {
-                put("id", id)
-                put("error", buildJsonObject {
-                    put("code", -32601)
-                    put("message", "Unsupported server request")
+        private suspend fun refuseRequest(id: JsonElement, reason: String): Nothing {
+            val rejection = IOException(reason)
+            try {
+                send(buildJsonObject {
+                    put("id", id)
+                    put("error", buildJsonObject {
+                        put("code", -32601)
+                        put("message", "Unsupported server request")
+                    })
                 })
-            })
+            } catch (failure: IOException) {
+                // Losing the pipe while refusing a forbidden request cannot make it resumable.
+                rejection.addSuppressed(failure)
+            }
+            throw rejection
         }
 
         private fun classifyTurnFailure(info: JsonElement?): TurnFailure {
@@ -1000,23 +1043,20 @@ class EngineSession @JvmOverloads constructor(
                     stdin.newLine()
                     stdin.flush()
                 }
-            } catch (_: IOException) {
+            } catch (failure: IOException) {
+                currentCoroutineContext().ensureActive()
                 log("写入 Codex stdin 失败")
-                throw IOException("Codex stdin 已断开")
+                throw phase.stdinFailure(failure, process.isAlive)
             }
         }
 
         private suspend fun receive(): JsonObject {
             val result = messages.receiveCatching()
             result.getOrNull()?.let { return it }
-            val detail = when (result.exceptionOrNull()?.message) {
-                "Codex stdout 消息过大" -> "Codex stdout 消息过大"
-                "Codex stdout 不是有效的 JSON-RPC 消息" -> "Codex stdout 不是有效的 JSON-RPC 消息"
-                null -> "Codex stdout 提前关闭"
-                else -> "读取 Codex stdout 失败"
-            }
-            log(detail)
-            throw IOException(detail)
+            currentCoroutineContext().ensureActive()
+            val failure = phase.stdoutClosed(result.exceptionOrNull())
+            log(failure.message.orEmpty())
+            throw failure
         }
 
         fun close() {

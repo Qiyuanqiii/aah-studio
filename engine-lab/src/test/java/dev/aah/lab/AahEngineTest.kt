@@ -142,7 +142,8 @@ class AahEngineTest {
             assertEquals("failed", result.status)
         }
         val excess = JsonArray((0..TaskMode.CODE.toolCalls).map { aahTestCall("id$it") })
-        assertEquals("failed", AahEngine { excess }.run(aahTestTurn()).status)
+        val limit = runCatching { AahEngine { excess }.run(aahTestTurn()) }.exceptionOrNull()
+        assertTrue(limit is EngineTurnInterrupted)
     }
 
     @Test fun rejectsConflictingReplayBeforeRunningANewCall() = runBlocking {
@@ -153,6 +154,34 @@ class AahEngineTest {
         val result = engine.run(aahTestTurn { _, _ -> writes++; receipt("ok") })
         assertEquals("failed", result.status)
         assertEquals(1, writes)
+    }
+
+    @Test fun toolLimitStopsBeforeDispatchingAnyPartOfAnOversizedSecondBatch() {
+        val mode = TaskMode.DOCUMENT
+        var requests = 0
+        var dispatched = 0
+        val limit = assertThrows(EngineTurnInterrupted::class.java) {
+            runBlocking {
+                AahEngine {
+                    if (++requests == 1) JsonArray(List(mode.toolCalls - 1) { aahTestCall("prior-$it") })
+                    else JsonArray(listOf(write, read))
+                }.run(aahTestTurn(mode = mode) { _, _ -> dispatched++; receipt("saved") })
+            }
+        }
+        assertTrue("${mode.toolCalls} 次工具调用上限" in limit.message.orEmpty())
+        assertEquals(2, requests)
+        assertEquals(mode.toolCalls - 1, dispatched)
+    }
+
+    @Test fun toolLimitDoesNotOverrideARefusalOrInvalidCallLaterInTheBatch() = runBlocking {
+        val calls = (0..TaskMode.DOCUMENT.toolCalls).map { aahTestCall("id$it") }
+        val refusal = Json.parseToJsonElement("""{"type":"message","role":"assistant",
+            "content":[{"type":"refusal","refusal":"denied"}]}""")
+        val turn = aahTestTurn(mode = TaskMode.DOCUMENT)
+        val refused = AahEngine { JsonArray(calls + refusal) }.run(turn)
+        assertEquals(RunResult(AAH_REFUSED, "denied"), refused)
+        val invalid = AahEngine { JsonArray(calls + aahTestCall("invalid", name = "disabled")) }.run(turn)
+        assertEquals("failed", invalid.status)
     }
 
     @Test fun failedToolResultAndRepairPromptRemainInTheSameConversation() = runBlocking {
