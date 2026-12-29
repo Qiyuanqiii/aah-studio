@@ -96,7 +96,11 @@ internal class StudioDeepSeekHostedSearch(
 // not erase sources we already paid model tokens to retrieve; it is never a reason to retry.
 private fun JsonObject.confirmedSearchItems(): JsonArray {
     fun invalid(): Nothing = throw StudioExtensionToolException("模型未返回一组可核实的原生搜索结果；不会改用独立收费搜索")
-    if (toolString("stop_reason") in setOf("pause_turn", "refusal")) invalid()
+    // This non-streaming request offers no client tools and sets no custom stop sequences.
+    // A valid search pair can precede an output-limit stop; only end_turn confirms completion.
+    if (toolString("stop_reason") != "end_turn") {
+        throw StudioExtensionToolException("原生搜索未正常结束，未返回部分结果；不会自动重试或改用独立收费搜索")
+    }
     val blocks = get("content") as? JsonArray ?: invalid()
     val seen = mutableSetOf<String>()
     val pending = mutableSetOf<String>()

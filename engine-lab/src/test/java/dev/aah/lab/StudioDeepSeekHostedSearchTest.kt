@@ -36,7 +36,7 @@ class StudioDeepSeekHostedSearchTest {
             .tools().filter { it.name.startsWith("web_") }
 
     private fun fixture(content: String = "[]", resultId: String = "search_1") = """
-        {"usage":{"input_tokens":90,"cache_creation_input_tokens":4,"cache_read_input_tokens":6,"output_tokens":9},
+        {"stop_reason":"end_turn","usage":{"input_tokens":90,"cache_creation_input_tokens":4,"cache_read_input_tokens":6,"output_tokens":9},
          "content":[{"type":"server_tool_use","name":"web_search","id":"search_1"},
            {"type":"web_search_tool_result","tool_use_id":"$resultId","content":$content},
            {"type":"text","text":"model summary","citations":[{"url":"https://a.test/","cited_text":"generated citation fragment"}]}]}
@@ -107,7 +107,7 @@ class StudioDeepSeekHostedSearchTest {
 
     @Test fun noResultAndProviderErrorsNeverTryStandaloneSearchAndErrorBodyStaysPrivate() {
         val t = Transport()
-        for (body in listOf("""{"content":[{"type":"text","text":"no tool call"}]}""",
+        for (body in listOf("""{"stop_reason":"end_turn","content":[{"type":"text","text":"no tool call"}]}""",
                 fixture(resultId = "other"), fixture("""{"type":"web_search_tool_result_error"}"""))) {
             t.body = body
             assertThrows(StudioExtensionToolException::class.java) { runBlocking { advertised(t).single().execute(args) } }
@@ -153,6 +153,30 @@ class StudioDeepSeekHostedSearchTest {
 
     private val source = buildJsonObject {
         put("type", "web_search_result"); put("url", "https://example.test/retained"); put("title", "retrieved")
+    }
+
+    @Test fun onlyANaturallyCompletedTurnCanReturnPairedSources() {
+        val complete = parseStudioJsonObject(searchMessage(searchUse("a"), searchResult("a", JsonArray(listOf(source)))))
+        val reasons = listOf<JsonElement?>(
+            JsonPrimitive("max_tokens"), JsonPrimitive("tool_use"), JsonPrimitive("stop_sequence"),
+            JsonPrimitive("refusal"), JsonPrimitive("pause_turn"), JsonPrimitive("future_reason"),
+            JsonNull, JsonPrimitive(true), null, // Explicit null, malformed, and absent.
+        )
+        for (reason in reasons) {
+            val t = Transport()
+            t.body = JsonObject(if (reason == null) complete - "stop_reason" else complete + ("stop_reason" to reason)).toString()
+            var reserved = 0
+            val reports = mutableListOf<ResponsesUsage>()
+            val tool = advertised(t, reserve = { reserved++; true }, record = reports::add).single()
+            assertThrows("stop_reason=$reason", StudioExtensionToolException::class.java) {
+                runBlocking { tool.execute(args) }
+            }
+            assertEquals(1, reserved)
+            assertEquals(ResponsesUsage(109, 100, 6), reports.single())
+            val request = t.requests.single()
+            assertEquals("POST", request.method)
+            assertEquals("https://api.deepseek.com/anthropic/v1/messages", request.url.toString())
+        }
     }
 
     @Test fun oneConfirmedSearchSurvivesSeparatelyPairedOverLimitAttempts() = runBlocking {
