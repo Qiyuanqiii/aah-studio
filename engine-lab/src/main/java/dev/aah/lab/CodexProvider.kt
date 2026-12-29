@@ -249,11 +249,6 @@ class CodexProvider @JvmOverloads internal constructor(
             val envelope = Json.parseToJsonElement(payload.toString()) as JsonObject
             val filtered = request["input"]?.let { JsonObject(envelope + ("input" to it)) } ?: envelope
             body = filtered.toString().toByteArray(Charsets.UTF_8)
-            if (body.size > MAX_MODEL_REQUEST_BYTES) {
-                val overhead = body.size - inputBytes
-                throw AahRequestFailure(413, "本地模型请求加上模型设置后超过 512 KiB，未发送",
-                    localInputLimit = MAX_MODEL_REQUEST_BYTES - overhead)
-            }
         } catch (_: JSONException) {
             throw rejectLocalRequest()
         } catch (_: IllegalArgumentException) {
@@ -262,7 +257,7 @@ class CodexProvider @JvmOverloads internal constructor(
             throw AahRequestFailure(recordFailure(failure.reason).status)
         }
         return try {
-            val call = newCall(body)
+            val call = newCall(body, inputBytes)
             // EngineSession runs on IO. Interrupt a blocked read immediately on pause/cancel.
             suspendCancellableCoroutine { continuation ->
                 continuation.invokeOnCancellation { call.cancel() }
@@ -299,10 +294,10 @@ class CodexProvider @JvmOverloads internal constructor(
         return newCall(body)
     }
 
-    private fun newCall(body: ByteArray): Call {
+    private fun newCall(body: ByteArray, measuredInputBytes: Int? = null): Call {
         val request = Request.Builder().url(settings.responsesUrl)
         try {
-            request.configureModelRequest(settings, body, allowed)
+            request.configureModelRequest(settings, body, allowed, measuredInputBytes)
         } catch (failure: PlanFailure) {
             val detail = failure.message.orEmpty()
             if (failure.tooLarge) throw ModelFailure(RelayFailure(RelayFailureKind.LOCAL_REQUEST, 413, detail))
@@ -497,15 +492,27 @@ class CodexProvider @JvmOverloads internal constructor(
     }
 }
 
-internal fun Request.Builder.configureModelRequest(settings: ProviderSettings, body: ByteArray, allowed: Set<String>) {
+internal fun Request.Builder.configureModelRequest(settings: ProviderSettings, body: ByteArray, allowed: Set<String>) =
+    configureModelRequest(settings, body, allowed, measuredInputBytes = null)
+
+internal fun Request.Builder.configureModelRequest(
+    settings: ProviderSettings, body: ByteArray, allowed: Set<String>, measuredInputBytes: Int?,
+) {
     val plan = settings.chatGpt
     val wire = if (plan == null) body else {
         val input = Json.parseToJsonElement(body.toString(Charsets.UTF_8)) as? JsonObject ?: throw IllegalArgumentException()
-        chatGptRequest(input, plan.model, allowed).toByteArray(Charsets.UTF_8).also {
-            // Adding a namespace may grow an otherwise valid envelope. Bound the final wire bytes independently.
-            if (it.size > MAX_MODEL_REQUEST_BYTES)
-                throw PlanFailure("ChatGPT 模型请求超过 512 KiB，未发送", tooLarge = true)
-        }
+        chatGptRequest(input, plan.model, allowed).toByteArray(Charsets.UTF_8)
+    }
+    // Kotlin can repack once, before acquiring a credential or reserving a request.
+    // Account for both provider options and plan namespace expansion in that one pass.
+    // The Rust relay does not own the history, so its local 413 stays terminal.
+    val largest = maxOf(body.size, wire.size)
+    if (largest > MAX_MODEL_REQUEST_BYTES) {
+        val detail = if (plan == null) "本地模型请求加上模型设置后超过 512 KiB，未发送"
+            else "ChatGPT 模型请求超过 512 KiB，未发送"
+        if (measuredInputBytes != null)
+            throw AahRequestFailure(413, detail, localInputLimit = MAX_MODEL_REQUEST_BYTES - (largest - measuredInputBytes))
+        throw PlanFailure(detail, tooLarge = true)
     }
     url(settings.responsesUrl)
     val credential = if (plan == null) settings.key else plan.authorization(settings.responsesUrl)
