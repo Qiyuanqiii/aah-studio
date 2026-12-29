@@ -1,5 +1,7 @@
 package dev.aah.lab
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.*
@@ -38,6 +40,23 @@ class StudioRunTest {
             val local = run.copy(kind = manual)
             assertFalse("engine" in local.json())
             assertEquals(local, StudioRun.read(local.json()))
+        }
+    }
+
+    @Test fun legacyReceiptKeysSurviveLoadSaveAndManualRetry() {
+        val args = Json.parseToJsonElement("""{"edits":[{"z":2,"a":1}]}""").jsonObject
+        val legacyId = studioDigest("apply_project_patch" + JsonObject(args.toSortedMap()))
+        val oldJson = JsonObject(run.copy(executed = mapOf(legacyId to "已执行")).json() - "receiptFormat")
+        val decoded = StudioRun.read(oldJson)
+        val retry = requireNotNull(StudioTaskRecord(scope, "Retry", status = StudioTaskStatus.FAILED, run = decoded)
+            .retryRecord().run)
+        for (state in listOf(decoded, StudioRun.read(decoded.json()), retry)) {
+            assertEquals(StudioReceiptFormat.LEGACY, state.receiptFormat)
+            assertTrue(operationId("apply_project_patch", args, null, state.receiptFormat) in state.executed)
+        }
+        assertNotEquals(legacyId, operationId("apply_project_patch", args, null))
+        assertThrows(IllegalArgumentException::class.java) {
+            StudioRun.read(JsonObject(oldJson + ("receiptFormat" to JsonPrimitive("UNKNOWN"))))
         }
     }
 

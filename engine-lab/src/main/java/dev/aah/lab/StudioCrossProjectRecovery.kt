@@ -46,7 +46,7 @@ internal class StudioCrossProjectRecovery(
         execution.checkpoint { run ->
             run.requireCrossProjectReceipts()
             val revision = run.fact(crossProjectFact(root.id, "revision")).takeIf { name == "gradle_start_job" }
-            val op = crossProjectOperationId(root, name, args, revision)
+            val op = crossProjectOperationId(root, name, args, revision, run.receiptFormat)
             if (op in run.executed) throw TaskHold(RunPhase.REVIEW, "已拦截重复工程操作 · ${root.id.takeLast(8)} · $name")
             admitted = op
             noWrite = false
