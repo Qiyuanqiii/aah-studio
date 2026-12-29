@@ -234,6 +234,18 @@ class CodexProvider @JvmOverloads internal constructor(
     /** The Kotlin engine stays in process. Only the Rust client needs a loopback server. */
     private suspend fun respond(measured: ModelRequest): AahResponse {
         val askForSummary = requestPublicSummary()
+        val inline = measured.inlineFallback ?: return respond(measured, askForSummary)
+        return try {
+            respond(measured, askForSummary)
+        } catch (failure: AahRequestFailure) {
+            // Only a preflight failure, before credentials, reservation or a POST, can
+            // select the smaller form. Never retry an upstream error or a consumed call.
+            if (!failure.localInputTooLarge) throw failure
+            respond(inline, askForSummary)
+        }
+    }
+
+    private suspend fun respond(measured: ModelRequest, askForSummary: Boolean): AahResponse {
         val request = measured.body
         val inputBytes = measured.wireBytes
         val body: ByteArray
@@ -280,6 +292,12 @@ class CodexProvider @JvmOverloads internal constructor(
                 })
             }
         } catch (failure: ModelFailure) {
+            // newCall also checks the final ChatGPT plan bytes. An unsent preferred
+            // candidate is not a terminal provider error while its inline form is available.
+            if (measured.inlineFallback != null && failure.reason.kind == RelayFailureKind.LOCAL_REQUEST &&
+                failure.reason.status == 413) {
+                throw AahRequestFailure(413, failure.reason.detail, localInputTooLarge = true)
+            }
             throw AahRequestFailure(recordFailure(failure.reason).status)
         }
     }
