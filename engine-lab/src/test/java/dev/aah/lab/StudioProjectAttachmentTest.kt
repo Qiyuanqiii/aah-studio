@@ -45,7 +45,8 @@ class StudioProjectAttachmentTest {
         val tools = file.tools { assertTrue(approvals.isNotEmpty()) }
         val names = tools.map { it.name }.toSet()
         val turn = AgentTurn(
-            "fixture", TaskMode.PROJECT, aahCodingInstructions(TaskMode.PROJECT, names), "Read one relevant page",
+            "fixture", TaskMode.PROJECT, aahCodingInstructions(TaskMode.PROJECT, names),
+            studioAttachmentTurnPrompt("Read one relevant page", file.modelMetadata(), names),
             tools.map { it.spec() }, emptyList(), null, accepts = { name, _ -> name in names },
             dispatch = { _, _ -> error("No model transport") },
         )

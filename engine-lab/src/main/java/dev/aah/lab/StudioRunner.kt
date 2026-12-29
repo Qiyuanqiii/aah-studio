@@ -632,6 +632,7 @@ internal class StudioRunner(
                     enableGradleJobs = gradleTools != null,
                     projectInstructions = rules,
                     extensionTools = turnExtensions,
+                    projectAttachmentMetadata = attachments.projectAttachment?.modelMetadata(),
                     toolGate = parentGate,
                     restoredItems = execution.record.modelHistory(),
                     projectPreflight = if (mode.androidProject) preflight else null,
