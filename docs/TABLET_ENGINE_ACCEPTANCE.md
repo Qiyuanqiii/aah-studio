@@ -80,6 +80,8 @@ python tools/run_tablet_benchmark.py @common @task --source seed --parent $id --
 
 每次使用唯一日志名，`lab14-` 后用 1 至 48 个小写字母、数字或短横线。用 `CODEX` 重复相同任务，保留实际初始哈希并交替执行顺序。`collect_tablet_project.py` 仅适用于可调试包，只读对应标签下的测试输入、最终源码、回执和已签名产物，先核对回执和摘要，再将快照与本次原始日志（`run.txt`）一并发布到新目录。读取或写入失败可以用同一标签重新导出，不会重跑模型。即使回合未通过也可导出已有记录。回合快照保留在应用私有的 `files/tablet-acceptance`，不加入用户作品库。测试接收器和这些入口都只存在于 androidTest。
 
+导出不会覆盖同名路径，即使其他进程在发布瞬间创建了空目录。Windows 使用不替换目标的系统重命名；Linux 需要 libc、内核及输出文件系统支持 `renameat2(RENAME_NOREPLACE)`，macOS 需要支持 `renamex_np(RENAME_EXCL)`。无法原子发布时会报错，不回退到可能覆盖文件的操作；可换到支持的本地文件系统，再用原日志导出。
+
 ### 多组首轮复验
 
 按[冻结的首轮方案](AAH_PROJECT_TURN_SPEC.md)运行。每题每次单独启动，不传 `--parent` 或 `--standard-project-budget`。同一次实验使用相同的新前缀，例如 `fp14`。标签结构为 `lab14-前缀-r组号-题目-引擎`。第一组依次为 receipt-kotlin、receipt-codex、ledger-codex、ledger-kotlin、history-kotlin、history-codex。第二组逐对交换引擎顺序，第三组恢复原顺序。

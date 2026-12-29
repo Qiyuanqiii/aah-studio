@@ -1,10 +1,13 @@
 """Export one isolated debug test run. This never starts instrumentation or sends a model request."""
 
 import argparse
+import errno
 import hashlib
 import json
+import os
 import re
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import zipfile
 from pathlib import Path
@@ -15,6 +18,43 @@ def source_hash(files):
     items = ["", *(v for k in sorted(files) for v in (k, files[k]))]
     raw = json.dumps(items, ensure_ascii=False, separators=(",", ":")).replace("/", r"\/")
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def publish_new_directory(stage, dest):
+    """Publish a staged directory atomically, without replacing even an empty directory."""
+    if sys.platform == "win32":
+        # os.rename on Windows refuses an existing destination (unlike POSIX rename).
+        os.rename(stage, dest)
+        return
+
+    # POSIX rename alone can replace an empty directory after an existence check.
+    # Require an exclusive native operation; never fall back to check-then-rename.
+    unsupported = OSError(errno.ENOTSUP, "Atomic no-replace directory rename is unavailable", str(dest))
+    if sys.platform not in ("linux", "darwin"):
+        raise unsupported
+
+    try:
+        import ctypes
+    except ImportError as error:
+        raise unsupported from error
+    libc = ctypes.CDLL(None, use_errno=True)
+    source, target = os.fsencode(stage), os.fsencode(dest)
+    if sys.platform == "linux":
+        rename = getattr(libc, "renameat2", None)
+        types = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        # AT_FDCWD = -100; RENAME_NOREPLACE = 1 (Linux UAPI).
+        args = (-100, source, -100, target, 1)
+    else:
+        rename = getattr(libc, "renamex_np", None)
+        types = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+        args = (source, target, 0x4)  # Darwin RENAME_EXCL, <sys/stdio.h>.
+    if rename is None:
+        raise unsupported
+    rename.argtypes = types
+    rename.restype = ctypes.c_int
+    if rename(*args) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, f"Atomic no-replace directory rename: {os.strerror(code)}", str(dest))
 
 
 def collect(serial, log, output):
@@ -82,9 +122,7 @@ def collect(serial, log, output):
             with zipfile.ZipFile(apk) as archive:
                 if "classes.dex" not in archive.namelist() or archive.testzip() is not None:
                     raise ValueError("Invalid APK")
-        if dest.exists() or dest.is_symlink():
-            raise FileExistsError(f"Export destination already exists: {dest}")
-        stage.rename(dest)
+        publish_new_directory(stage, dest)
     return dest
 
 

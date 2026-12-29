@@ -1,4 +1,5 @@
 """Exercise the tablet export boundary without starting instrumentation or contacting a model."""
+import errno
 import hashlib
 import io
 import json
@@ -6,7 +7,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 if __package__:
@@ -104,3 +105,46 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(self.dest, self.collect())
         self.streams.assert_not_called()
         self.assertFalse((self.dest / "app.apk").exists())
+
+    def test_competing_empty_directory_at_publish_is_preserved(self):
+        publish = export.publish_new_directory
+        competing = None
+
+        def competitor_goes_first(stage, dest):
+            nonlocal competing
+            self.assertTrue((stage / "run.txt").is_file())
+            self.assertFalse(dest.exists())
+            dest.mkdir()
+            competing = dest.stat()
+            return publish(stage, dest)
+
+        with patch.object(export, "publish_new_directory", side_effect=competitor_goes_first):
+            with self.assertRaises(FileExistsError):
+                self.collect()
+        self.assertTrue(self.dest.is_dir())
+        self.assertEqual(competing.st_ino, self.dest.stat().st_ino)
+        self.assertEqual([], list(self.dest.iterdir()))
+        self.assertEqual([self.dest], list(self.out.iterdir()))
+
+    def test_unsupported_platform_fails_closed_and_leaves_tag_available(self):
+        with patch.object(export.sys, "platform", "no-exclusive-rename"):
+            with self.assertRaises(OSError) as failure:
+                self.collect()
+        self.assertEqual(errno.ENOTSUP, failure.exception.errno)
+        self.assertEqual([], list(self.out.iterdir()))
+        self.assertEqual(self.dest, self.collect())
+
+    def test_missing_libc_entry_or_filesystem_refusal_does_not_fall_back(self):
+        import ctypes
+
+        def reject(*args):
+            ctypes.set_errno(errno.ENOTSUP)
+            return -1
+
+        # Simulate two Linux hosts: an older libc and a filesystem that rejects the flag.
+        for libc in (object(), Mock(renameat2=Mock(side_effect=reject))):
+            with self.subTest(libc=libc), patch.object(export.sys, "platform", "linux"):
+                with patch.object(ctypes, "CDLL", return_value=libc), self.assertRaises(OSError) as failure:
+                    self.collect()
+                self.assertEqual(errno.ENOTSUP, failure.exception.errno)
+                self.assertEqual([], list(self.out.iterdir()))
