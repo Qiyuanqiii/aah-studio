@@ -103,7 +103,12 @@ internal fun checkGradleBuild(
 // Before the model creates a plan we have only the user's request. Recognize explicit build
 // actions, never bare mentions of Gradle scripts, test sources or an existing APK. Ambiguous
 // requests may still edit the project; every actual build is checked again at dispatch.
-private val clauses = Regex("""[，,。；;！？!?\n]|\b(?:but|then)\b""", RegexOption.IGNORE_CASE)
+// A sentence-ending dot separates instructions; dots in filenames, Gradle versions
+// and common inline examples (e.g. / i.e.) do not start a new command.
+private val clauses = Regex(
+    """[，,。；;！？!?]|(?<!\S)(?:but|then)(?=\s|$)|(?<!\be\.g)(?<!\bi\.e)(?<!\bvs)(?<!\betc)\.(?=\s|$)""",
+    RegexOption.IGNORE_CASE,
+)
 private val noExecution = Regex(
     """只读|只(?:需|要)?(?:改|看|写|检查|分析|解释)|仅(?:修改|改|写|检查|分析)|不要|不用|不必|无需|禁止|暂不|不(?:要再|需|进行|做|跑|构建|编译|打包|执行|运行)|如何|怎么|为何|为什么|解释|是否|能否|""" +
         """\b(?:without|never|no|not|don't|skip|explain|why|how to|how do|read.only|source.only)\b""", RegexOption.IGNORE_CASE)
@@ -133,6 +138,12 @@ private val englishAction = Regex(
 internal fun buildRequestText(part: String): String = part.trim().replace(spaces, " ")
     .replace(quotedLabel, "").replace(documentedExample, "").replace("`", "")
 
+// Reuse the same scope for start-up admission and optional dependency probes. In
+// particular, do not split on a gradlew token until its surrounding negation is known.
+internal fun buildActionClauses(task: String): Sequence<String> = task.lineSequence()
+    .flatMap { clauses.splitToSequence(buildRequestText(it)) }
+    .map(String::trim).filter { it.isNotEmpty() && !noExecution.containsMatchIn(it) }
+
 internal fun StudioTaskRecord.needsProjectBuild(): Boolean {
     val current = run ?: return false
     if (current.kind == RunKind.BUILD) return true
@@ -143,10 +154,9 @@ internal fun StudioTaskRecord.needsProjectBuild(): Boolean {
         "apk", "install", "verify" -> return true
         "source", "files" -> return false
     }
-    return clauses.split(task).any { part ->
-        val text = buildRequestText(part)
-        !noExecution.containsMatchIn(text) && (buildDelivery.containsMatchIn(text) || runTests.containsMatchIn(text) ||
-            gradleTask.containsMatchIn(text) || englishAction.containsMatchIn(text))
+    return buildActionClauses(task).any { text ->
+        buildDelivery.containsMatchIn(text) || runTests.containsMatchIn(text) ||
+            gradleTask.containsMatchIn(text) || englishAction.containsMatchIn(text)
     }
 }
 

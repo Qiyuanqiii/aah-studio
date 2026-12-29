@@ -38,7 +38,7 @@ internal fun StudioTaskRecord.dependencyTasks(hasApp: () -> Boolean): List<Strin
             null // An optional lookup cannot decide whether the excluded path is in scope.
         }
     }
-    val commands = task.lineSequence().flatMap { commandBoundary.splitToSequence(buildRequestText(it)) }
+    val commands = buildActionClauses(task).flatMap(commandBoundary::splitToSequence)
     for (request in commands) {
         val exclusions = excludedTask.findAll(request).map {
             val path = it.groupValues[1]
