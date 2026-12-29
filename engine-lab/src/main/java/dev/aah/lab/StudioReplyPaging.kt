@@ -16,6 +16,7 @@ internal fun replyBlocks(text: String): List<ReplyBlock> = buildList {
     // Match lineSequence()'s CR/LF normalization, but only slice the final blocks.
     val body = if ('\r' in text) text.replace("\r\n", "\n").replace('\r', '\n') else text
     var openingFenceLength = 0
+    var openingMarker: Char? = null
     var language = ""
     var blockStart = -1
     var blockEnd = 0
@@ -40,20 +41,22 @@ internal fun replyBlocks(text: String): List<ReplyBlock> = buildList {
         var first = lineStart
         while (first < lineEnd && body[first].isWhitespace()) first++
         var fenceEnd = first
-        while (fenceEnd < lineEnd && body[fenceEnd] == '`') fenceEnd++
+        val marker = body.getOrNull(first)?.takeIf { it == '`' || it == '~' }
+        if (marker != null) while (fenceEnd < lineEnd && body[fenceEnd] == marker) fenceEnd++
         val fenceLength = fenceEnd - first
         // Only a fence at least as long as the opener, with no trailing text, closes code.
-        if (openingFenceLength > 0 && fenceLength >= openingFenceLength) {
+        if (openingFenceLength > 0 && marker == openingMarker && fenceLength >= openingFenceLength) {
             while (fenceEnd < lineEnd && body[fenceEnd].isWhitespace()) fenceEnd++
         }
         // A backtick fence's info string cannot contain backticks: a same-line code span
         // is prose, not an opening fence. Bound this scan to the current line.
         val opens = openingFenceLength == 0 && fenceLength >= 3 &&
-            (fenceEnd until lineEnd).none { body[it] == '`' }
-        val closes = openingFenceLength > 0 && fenceLength >= openingFenceLength && fenceEnd == lineEnd
+            (marker == '~' || (fenceEnd until lineEnd).none { body[it] == '`' })
+        val closes = openingFenceLength > 0 && marker == openingMarker && fenceLength >= openingFenceLength && fenceEnd == lineEnd
         if (opens || closes) {
             flush()
             openingFenceLength = if (opens) fenceLength else 0
+            openingMarker = if (opens) marker else null
             language = if (opens) body.substring(fenceEnd, fenceEnd + minOf(64, lineEnd - fenceEnd))
                 .trimStart().takeWhile { !it.isWhitespace() } else ""
         } else {
