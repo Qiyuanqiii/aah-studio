@@ -10,9 +10,11 @@ private const val CHECKPOINT_INTERVAL_MS = 5_000L
 internal suspend fun watchStudioRunBudget(
     awaitingDecision: StateFlow<Boolean>,
     remainingMillis: () -> Long,
+    monotonicMillis: () -> Long,
     onTick: suspend () -> Unit,
     onExpired: () -> Unit,
 ) {
+    var nextCheckpoint = monotonicMillis() + CHECKPOINT_INTERVAL_MS
     while (true) {
         val waiting = awaitingDecision.value
         val left = remainingMillis()
@@ -20,13 +22,19 @@ internal suspend fun watchStudioRunBudget(
             onExpired()
             return
         }
-        val interval = if (waiting) CHECKPOINT_INTERVAL_MS else minOf(CHECKPOINT_INTERVAL_MS, left)
-        // Observe the current value as well as future changes: leaving approval must re-arm even
-        // a one-millisecond budget immediately, rather than granting another entire checkpoint.
-        val changed = withTimeoutOrNull(interval) {
-            awaitingDecision.first { it != waiting }
-            true
+        val untilCheckpoint = nextCheckpoint - monotonicMillis()
+        if (untilCheckpoint > 0L) {
+            val interval = if (waiting) untilCheckpoint else minOf(untilCheckpoint, left)
+            // A phase change re-arms only the active-time budget, not the wall-clock checkpoint.
+            val changed = withTimeoutOrNull(interval) {
+                awaitingDecision.first { it != waiting }
+                true
+            }
+            if (changed != null) continue
         }
-        if (changed == null) onTick()
+        val now = monotonicMillis()
+        // Coalesce missed checkpoints; never replay a backlog after a delayed scheduler wake.
+        if (now >= nextCheckpoint) nextCheckpoint = now + CHECKPOINT_INTERVAL_MS
+        onTick()
     }
 }

@@ -18,7 +18,7 @@ class StudioBudgetWatchdogTest {
         var ticks = 0
         var expiredAt: Long? = null
         val watch = launch {
-            watchStudioRunBudget(clock.awaitingDecision, { 60_000L - clock.elapsed(currentTime) },
+            watchStudioRunBudget(clock.awaitingDecision, { 60_000L - clock.elapsed(currentTime) }, { currentTime },
                 { ticks++ }, { expiredAt = currentTime })
         }
         runCurrent()
@@ -39,25 +39,68 @@ class StudioBudgetWatchdogTest {
         assertEquals(resumedAt + 1L, expiredAt)
     }
 
+    @Test fun repeatedApprovalTransitionsCannotStarvePeriodicChecksOrMoveTheActiveCutoff() = runTest {
+        val clock = RunClock(base = 0L, start = currentTime)
+        val ticks = mutableListOf<Long>()
+        var expiredAt: Long? = null
+        val watch = launch {
+            watchStudioRunBudget(clock.awaitingDecision, { 22_003L - clock.elapsed(currentTime) }, { currentTime },
+                { ticks += currentTime }, { expiredAt = currentTime })
+        }
+        runCurrent()
+        repeat(10) { i ->
+            advanceTimeBy(4_000L)
+            clock.transition(currentTime, if (i % 2 == 0) RunPhase.WAITING else RunPhase.ACTIVE)
+            runCurrent()
+        }
+        assertEquals((5_000L..40_000L step 5_000L).toList(), ticks)
+        assertNull(expiredAt)
+        advanceTimeBy(2_002L)
+        runCurrent()
+        assertNull(expiredAt)
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(42_003L, expiredAt)
+        assertTrue(watch.isCompleted)
+        assertEquals(42_003L, ticks.last())
+    }
+
+    @Test fun phaseChangeImmediatelyBeforeACheckDoesNotPostponeIt() = runTest {
+        val clock = RunClock(base = 0L, start = currentTime)
+        val ticks = mutableListOf<Long>()
+        val watch = launch {
+            watchStudioRunBudget(clock.awaitingDecision, { 60_000L - clock.elapsed(currentTime) }, { currentTime },
+                { ticks += currentTime }, { fail("unexpected expiration") })
+        }
+        runCurrent()
+        advanceTimeBy(4_999L)
+        clock.transition(currentTime, RunPhase.WAITING)
+        runCurrent()
+        advanceTimeBy(2L)
+        runCurrent()
+        assertEquals(listOf(5_000L), ticks)
+        watch.cancelAndJoin()
+    }
+
     @Test fun regularCheckpointsAndAnAlreadyExhaustedBudgetStillWork() = runTest {
         val ticks = mutableListOf<Long>()
         var expirations = 0
         val watch = launch {
-            watchStudioRunBudget(MutableStateFlow(false), { 12_300L - currentTime },
+            watchStudioRunBudget(MutableStateFlow(false), { 12_300L - currentTime }, { currentTime },
                 { ticks += currentTime }, { expirations++ })
         }
         watch.join()
         assertEquals(listOf(5_000L, 10_000L, 12_300L), ticks)
         assertEquals(1, expirations)
 
-        watchStudioRunBudget(MutableStateFlow(true), { 0L }, { fail("exhausted budget") }, { expirations++ })
+        watchStudioRunBudget(MutableStateFlow(true), { 0L }, { currentTime }, { fail("exhausted budget") }, { expirations++ })
         assertEquals(2, expirations)
     }
 
     @Test fun cancellingWhileWaitingDoesNotWakeOrExpireTheRunner() = runTest {
         var checks = 0
         val watch = launch {
-            watchStudioRunBudget(MutableStateFlow(true), { 1L }, { checks++ }, { fail("unowned timer") })
+            watchStudioRunBudget(MutableStateFlow(true), { 1L }, { currentTime }, { checks++ }, { fail("unowned timer") })
         }
         runCurrent()
         watch.cancelAndJoin()
