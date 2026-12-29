@@ -58,16 +58,7 @@ internal class StudioDeepSeekHostedSearch(
     }
 
     private fun sources(result: JsonObject, count: Int): String {
-        val blocks = (result["content"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
-        val use = blocks.singleOrNull { it.toolString("type") == "server_tool_use" }
-        val id = use?.takeIf { it.toolString("name") == "web_search" }?.toolString("id")?.takeIf(String::isNotBlank)
-        val answer = blocks.singleOrNull { it.toolString("type") == "web_search_tool_result" }
-        if (id == null || answer == null || answer.toolString("tool_use_id") != id ||
-            blocks.indexOf(answer) <= blocks.indexOf(use) || result.toolString("stop_reason") in setOf("pause_turn", "refusal")) {
-            throw StudioExtensionToolException("模型未返回一组已执行的原生搜索；不会改用独立收费搜索")
-        }
-        val items = answer["content"] as? JsonArray
-            ?: throw StudioExtensionToolException("DeepSeek 未提供成功的原生搜索结果")
+        val items = result.confirmedSearchItems()
         val rows = mutableListOf<JsonObject>()
         val seen = mutableSetOf<String>()
         var omitted = false
@@ -99,6 +90,46 @@ internal class StudioDeepSeekHostedSearch(
         }
         return receipt(omitted)
     }
+}
+
+// max_uses limits executions, not attempts. A later, separately paired rejection must
+// not erase sources we already paid model tokens to retrieve; it is never a reason to retry.
+private fun JsonObject.confirmedSearchItems(): JsonArray {
+    fun invalid(): Nothing = throw StudioExtensionToolException("模型未返回一组可核实的原生搜索结果；不会改用独立收费搜索")
+    if (toolString("stop_reason") in setOf("pause_turn", "refusal")) invalid()
+    val blocks = get("content") as? JsonArray ?: invalid()
+    val seen = mutableSetOf<String>()
+    val pending = mutableSetOf<String>()
+    var success: JsonArray? = null
+    for (value in blocks) {
+        val block = value as? JsonObject ?: invalid()
+        when (block.toolString("type") ?: invalid()) {
+            "server_tool_use" -> {
+                val id = block.toolString("id")?.takeIf(String::isNotBlank) ?: invalid()
+                if (block.toolString("name") != "web_search" || !seen.add(id)) invalid()
+                pending += id
+            }
+            "web_search_tool_result" -> {
+                val id = block.toolString("tool_use_id") ?: invalid()
+                if (!pending.remove(id)) invalid() // Orphan, out of order or duplicate result.
+                val content = block["content"]
+                if (content.isSearchLimitError()) continue
+                val items = content as? JsonArray ?: invalid()
+                if (success != null || items.any { (it as? JsonObject)?.toolString("type") != "web_search_result" }) invalid()
+                success = items // [] is a confirmed search with no matches, not an error.
+            }
+            "web_fetch_tool_result" -> invalid() // This request offered no fetch tool.
+        }
+    }
+    if (pending.isNotEmpty()) invalid()
+    return success ?: invalid()
+}
+
+private fun JsonElement?.isSearchLimitError(): Boolean {
+    // DeepSeek documents an array of error items; also accept the Anthropic error-object form.
+    val error = (if (this is JsonArray) singleOrNull() else this) as? JsonObject ?: return false
+    return error.toolString("type") == "web_search_tool_result_error" &&
+        error.toolString("error_code") == "max_uses_exceeded"
 }
 
 // Anthropic input_tokens excludes cache hits/writes; Responses input_tokens includes them.

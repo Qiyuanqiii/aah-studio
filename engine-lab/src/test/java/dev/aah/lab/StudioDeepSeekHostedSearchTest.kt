@@ -133,6 +133,81 @@ class StudioDeepSeekHostedSearchTest {
         assertTrue(t.requests.all { it.url.encodedPath == "/anthropic/v1/messages" })
     }
 
+    private fun searchUse(id: String, name: String = "web_search") = buildJsonObject {
+        put("type", "server_tool_use"); put("id", id); put("name", name)
+    }
+
+    private fun searchResult(id: String, content: JsonElement) = buildJsonObject {
+        put("type", "web_search_tool_result"); put("tool_use_id", id); put("content", content)
+    }
+
+    private fun searchError(code: String) = buildJsonObject {
+        put("type", "web_search_tool_result_error"); put("error_code", code)
+    }
+
+    private fun searchMessage(vararg blocks: JsonObject) = buildJsonObject {
+        put("stop_reason", "end_turn")
+        put("content", JsonArray(blocks.toList()))
+        put("usage", parseStudioJsonObject(fixture()).getValue("usage"))
+    }.toString()
+
+    private val source = buildJsonObject {
+        put("type", "web_search_result"); put("url", "https://example.test/retained"); put("title", "retrieved")
+    }
+
+    @Test fun oneConfirmedSearchSurvivesSeparatelyPairedOverLimitAttempts() = runBlocking {
+        val t = Transport()
+        var reserved = 0
+        val reports = mutableListOf<ResponsesUsage>()
+        val tool = advertised(t, reserve = { reserved++; true }, record = reports::add).single()
+        val error = searchError("max_uses_exceeded")
+        val sourceBlock = searchResult("first", JsonArray(listOf(source)))
+        // DeepSeek's Messages schema returns error items in an array. The equivalent
+        // Anthropic error-object form must not discard an independently verified source either.
+        for (errorContent in listOf(JsonArray(listOf(error)), error)) {
+            t.body = searchMessage(searchUse("first"), sourceBlock,
+                searchUse("second"), searchResult("second", errorContent))
+            val rows = parseStudioJsonObject(tool.execute(args)).getValue("results").jsonArray
+            assertEquals("https://example.test/retained", rows.single().jsonObject.toolString("url"))
+        }
+        assertEquals(2, reserved)
+        assertEquals(List(2) { ResponsesUsage(109, 100, 6) }, reports)
+        assertEquals(List(2) { "/anthropic/v1/messages" }, t.requests.map { it.url.encodedPath })
+    }
+
+    @Test fun rejectOrphanDuplicateAmbiguousAndErrorOnlyPairsWithoutAnotherSend() {
+        val a = searchUse("a")
+        val b = searchUse("b")
+        val payload = JsonArray(listOf(source))
+        val good = searchResult("a", payload)
+        val over = searchError("max_uses_exceeded")
+        val limit = searchResult("b", JsonArray(listOf(over)))
+        val cases = listOf(
+            searchMessage(a, good, b),                                 // missing result
+            searchMessage(a, good, limit),                             // orphan result
+            searchMessage(a, good, limit, b),                          // result before its use
+            searchMessage(a, good, b, limit, limit),                   // duplicate result
+            searchMessage(a, good, a, searchResult("a", over)),        // reused ID
+            searchMessage(a, good, b, searchResult("b", payload)),     // two successful uses
+            searchMessage(a, good, searchUse("b", "web_fetch"), limit),
+            searchMessage(a, good, searchUse(""), searchResult("", over)),
+            searchMessage(a, good, b, searchResult("b", searchError("unavailable"))),
+            searchMessage(a, good, b, searchResult("b", JsonArray(listOf(over, source)))),
+            searchMessage(a, searchResult("a", JsonArray(listOf(over)))), // never a successful empty search
+            searchMessage(a, searchResult("a", JsonArray(listOf(source, over)))),
+            searchMessage(a, searchResult("a", JsonArray(listOf(JsonNull)))),
+        )
+        val t = Transport()
+        val reports = mutableListOf<ResponsesUsage>()
+        val tool = advertised(t, record = reports::add).single()
+        for (body in cases) {
+            t.body = body
+            assertThrows(body, StudioExtensionToolException::class.java) { runBlocking { tool.execute(args) } }
+        }
+        assertEquals(List(cases.size) { ResponsesUsage(109, 100, 6) }, reports)
+        assertEquals(List(cases.size) { "/anthropic/v1/messages" }, t.requests.map { it.url.encodedPath })
+    }
+
     @Test fun reportTokensEvenIfSearchDidNotRunAndNeverInventCacheHits() {
         val t = Transport()
         t.body = fixture(resultId = "wrong")
@@ -144,6 +219,28 @@ class StudioDeepSeekHostedSearchTest {
         val empty = runBlocking { parseStudioJsonObject(tool.execute(args)) }
         assertEquals(0, empty.getValue("results").jsonArray.size)
         assertEquals(1, reports.size)
+    }
+
+    @Test fun meteredSearchRoundTripsInOverallTaskWithoutOverwritingMainStats() = runBlocking {
+        val main = ModelRequestKind.MAIN
+        val hosted = ModelRequestKind.WEB_SEARCH
+        var run = StudioRun(RunKind.MODEL, "task", ApprovalMode.AUTO).recordModelRequest(main)
+            .withResponseUsage(ResponsesUsage(12, 10, 0, 3.0), main)
+        val t = Transport()
+        val tool = advertised(t, reserve = { run = run.recordModelRequest(hosted); true },
+            record = { run = run.withResponseUsage(it, hosted) }).single()
+        t.body = fixture()
+        tool.execute(args)
+        t.body = fixture(resultId = "unmatched")
+        assertThrows(StudioExtensionToolException::class.java) { runBlocking { tool.execute(args) } }
+
+        val restored = StudioRun.read(run.json())
+        assertEquals(230L, restored.tokens) // 12 main plus 2 × (90 uncached + 4 writes + 6 reads + 9 output).
+        assertEquals(3, restored.requests)
+        assertEquals(StudioRequestMetrics(2, InputCache(200, 12, 2)), restored.requestMetrics[hosted])
+        assertEquals(10L, restored.latestMainInputTokens)
+        assertEquals(3.0, restored.latestMainTokensPerSecond!!, 0.0)
+        assertEquals(List(2) { "/anthropic/v1/messages" }, t.requests.map { it.url.encodedPath })
     }
 
     @Test fun exhaustedBudgetAndInvalidQueryDoNotSendAnyRequest() {
