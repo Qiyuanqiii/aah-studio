@@ -199,6 +199,41 @@ class DocumentTextReaderTest {
         }
     }
 
+    @Test fun aGrowingLogCannotBeHiddenByAnEarlierLastPageHint() {
+        val data = ("a".repeat(PAGE_BYTES) + "b".repeat(PAGE_BYTES) + "new 🧪").toByteArray()
+        for (oldSize in listOf(0L, PAGE_BYTES.toLong(), PAGE_BYTES.toLong() + 1)) {
+            val opens = mutableListOf<Long>()
+            val growing = DocumentTextReader(openAt = { offset ->
+                opens += offset
+                val pos = minOf(data.size.toLong(), offset).toInt()
+                ByteArrayInputStream(data, pos, data.size - pos)
+            }, sizeHint = { oldSize })
+            assertEquals("Page 3 of 3\nnew 🧪", growing.readPage(3))
+            assertTrue("ordinary page must not scan the entire file: $opens", opens.size <= 3)
+            assertEquals("Page 2", growing.readPage(2).lineSequence().first())
+        }
+    }
+
+    @Test fun aContradictedLastPageDoesNotAdvertiseEndOfDocument() {
+        val data = ByteArray(PAGE_BYTES * 2 + 4) { 'x'.code.toByte() }
+        val reader = DocumentTextReader(openAt = { offset -> data.inputStream(offset.toInt(), data.size - offset.toInt()) },
+            sizeHint = { PAGE_BYTES.toLong() })
+        assertEquals("Page 1", reader.readPage(1).lineSequence().first())
+        assertEquals("Page 3 of 3\nxxxx", reader.readPage(3))
+    }
+
+    @Test fun aStableShortDocumentRejectsADistantPageWithoutSeekingToThatPage() {
+        val data = "abc".toByteArray()
+        val requested = mutableListOf<Long>()
+        val reader = DocumentTextReader(openAt = { offset ->
+            requested += offset
+            val pos = minOf(data.size.toLong(), offset).toInt()
+            data.inputStream(pos, data.size - pos)
+        }, sizeHint = { data.size.toLong() })
+        assertThrows(DocumentReadException::class.java) { reader.readPage(Int.MAX_VALUE) }
+        assertTrue(requested.all { it <= data.size })
+    }
+
     private fun reader(
         bytes: ByteArray,
         knownSize: Boolean = true,
