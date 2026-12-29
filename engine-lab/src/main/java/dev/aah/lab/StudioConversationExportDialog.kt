@@ -54,6 +54,7 @@ internal fun StudioConversationExportDialog(
         }
         export = current
         if (uri == null) return@LaunchedEffect
+        var destinationMayHaveChanged = false
         try {
             if (expectedRevision != current.revision) {
                 error = "对话已更新，未写入内容。请确认后重新导出。"
@@ -61,13 +62,18 @@ internal fun StudioConversationExportDialog(
             }
             withContext(Dispatchers.IO) {
                 require(uri.scheme == "content")
-                checkNotNull(context.contentResolver.openOutputStream(uri, "wt"))
-                    .bufferedWriter(Charsets.UTF_8).use { current.writeTo(it, format) }
+                writeVerifiedConversation(context.cacheDir, { current.writeTo(it, format) }) {
+                    destinationMayHaveChanged = true
+                    checkNotNull(context.contentResolver.openOutputStream(uri, "wt"))
+                }
             }
             Toast.makeText(context, "已导出 ${current.turns} 轮对话", Toast.LENGTH_SHORT).show()
             onDismiss()
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { error = "保存失败，文件可能不完整。请重新导出或更换位置。" }
+        catch (_: Exception) {
+            error = if (destinationMayHaveChanged) "保存失败，文件可能不完整。请重新导出或更换位置。"
+                else "无法准备完整对话，未写入所选文件。请重新确认后导出。"
+        }
         finally {
             destination = null
             expectedRevision = null
