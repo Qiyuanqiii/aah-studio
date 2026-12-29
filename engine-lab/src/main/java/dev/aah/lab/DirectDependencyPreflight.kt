@@ -40,6 +40,10 @@ internal fun StudioTaskRecord.dependencyTasks(hasApp: () -> Boolean): List<Strin
     }
     val commands = buildActionClauses(task).flatMap(commandBoundary::splitToSequence)
     for (request in commands) {
+        if (request.hasUnresolvedGradleDirectory()) {
+            explicit = true // An empty selection must not fall back to the current app.
+            continue
+        }
         val exclusions = excludedTask.findAll(request).map {
             val path = it.groupValues[1]
             if (':' in path) ":" + path.removePrefix(":") else path

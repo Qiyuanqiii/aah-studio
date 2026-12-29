@@ -98,7 +98,7 @@ class StudioBuildIntentClausesTest {
 
     @Test fun commandOptionsAndPathsAreNotProseNegations() {
         for (suffix in listOf("--no-daemon", "--no-build-cache --info", "-Pnote=skip", "-Pfile=../no/project",
-            "-Pnote=\"do not use; then :legacy:test\"", "--project-dir \"scripts/no space/..\"")) {
+            "-Pnote=\"do not use; then :legacy:test\"")) {
             val command = "./gradlew :lib:test $suffix"
             for (text in listOf(command, "Run tests.\n$command", "Run `$command`")) {
                 val record = task(text)
@@ -125,5 +125,104 @@ class StudioBuildIntentClausesTest {
             assertEquals(listOf(":app:test"), task(command).dependencyTasks { error("explicit module") })
             assertFalse(command, task("Do not $command").needsProjectBuild())
         }
+    }
+
+    @Test fun separatelyQuotedDocumentationTokensNeverBecomeAnInvocation() {
+        for (text in listOf(
+            "Update the docs with this example: \"./gradlew\" \":app:test\".",
+            "In the README, document the Windows command \"gradlew.bat\" \":app:test\".",
+            "Add the following example, \"./gradlew\" \":app:test\".",
+            "\"./gradlew\" \":app:test\" are the two tokens to add to the README.",
+            "Add the two tokens './gradlew' ':app:test' to the guide.",
+        )) {
+            val record = task(text)
+            assertFalse(text, record.needsProjectBuild())
+            assertEquals(text, emptyList<String>(), record.dependencyTasks { error("no lookup") })
+            record.checkBuildPrerequisites(ProjectBuildPreflight.unknown) {}
+            val next = task("$text Run './wrapper folder/gradlew' \":lib:test\".")
+            assertTrue(next.needsProjectBuild())
+            assertEquals(text, listOf(":lib:test"), next.dependencyTasks { error("explicit module") })
+        }
+        for (text in listOf("Please run './wrapper folder/gradlew' \":lib:test\"",
+            "Could you run './gradlew' ':lib:test'?", "Run tests.\n'./gradlew' ':lib:test' --no-daemon", "请帮我执行 './gradlew' ':lib:test'")) {
+            assertEquals(text, listOf(":lib:test"), task(text).dependencyTasks { error("explicit module") })
+        }
+        val joined = task("Fix the warning and run './wrapper folder/gradlew' ':lib:test'.")
+        assertEquals(listOf(":lib:test"), joined.dependencyTasks { error("explicit module") })
+        val mixed = task("Run ./gradlew :lib:test and add the example \"./gradlew\" \":legacy:test\" to the README.")
+        assertEquals(listOf(":lib:test"), mixed.dependencyTasks { error("explicit module") })
+    }
+
+    @Test fun unmatchedMeasurementsDoNotSwallowTheNextInstruction() {
+        for (text in listOf(
+            "Do not change the 6\" display layout.\nRun :app:test.",
+            "Do not edit the 7\" tablet layout; run :app:test",
+            "Don't change the 6\" label \"Run :legacy:build.\". Run :app:test.",
+            "Do not edit the unfinished label “preview; run :app:test.",
+        )) {
+            val record = task(text)
+            assertTrue(text, record.needsProjectBuild())
+            assertEquals(text, listOf(":app:test"), record.dependencyTasks { error("explicit module") })
+            assertThrows(TaskHold::class.java) { record.checkBuildPrerequisites(ProjectBuildPreflight.unknown) {} }
+        }
+    }
+
+    @Test fun punctuationCanIntroduceAFollowUpButCommandTokensCannot() {
+        for (text in listOf(
+            "Don't edit the README—but run :app:test.",
+            "Don't edit the README (but run :app:test).",
+            "Do not build the app—but run :app:test.",
+            "Do not build the app (then run :app:test).",
+            "Do not build the app; then run :app:test.",
+            "Don't edit docs/README—but run :app:test.",
+        )) {
+            val record = task(text)
+            assertTrue(text, record.needsProjectBuild())
+            assertEquals(text, listOf(":app:test"), record.dependencyTasks { error("explicit module") })
+            assertThrows(TaskHold::class.java) { record.checkBuildPrerequisites(ProjectBuildPreflight.unknown) {} }
+        }
+        for (token in listOf("./tools/then/gradlew", ":but:build", "--then", "-Dlabel=but", "before.then.after",
+            "-Pnote=demo—then", "./bin/gradlew—then", "-Pnote=(but", "./tools/(then)/gradlew")) {
+            val record = task("Do not run $token :app:test.")
+            assertFalse(token, record.needsProjectBuild())
+            assertEquals(emptyList<String>(), record.dependencyTasks { error("no lookup") })
+        }
+    }
+
+    @Test fun explicitProjectDirectoriesNeverReadAnUnrelatedCurrentModule() {
+        val ready = checkGradleBuild(WorkerInstall.VERIFIED,
+            { WorkerReadiness(1, "8.11.1", "present", "present") },
+            { "distributionUrl=https://example.invalid/gradle-8.11.1-bin.zip" })
+        val roots = mapOf("app/build.gradle" to "dependencies { testImplementation 'dev.example:outer-only:1.0' }",
+            "nested/app/build.gradle" to "dependencies {}")
+        for (options in listOf("--project-dir nested --no-daemon", "-p nested", "--project-dir=..",
+            "--project-dir \"scripts/no space/..\"", "-p './nested'", "-p ../.", "-pnested",
+            "\"--project-dir=nested\" --no-daemon", "\"-p\" nested")) {
+            val cmd = "./gradlew :app:test $options"
+            for (text in listOf("Run $cmd", "Run tests.\n$cmd", "Run `$cmd`")) {
+                val record = task(text)
+                assertTrue(text, record.needsProjectBuild()) // Still needs a Gradle worker.
+                assertThrows(TaskHold::class.java) { record.checkBuildPrerequisites(ProjectBuildPreflight.unknown) {} }
+                val reads = mutableListOf<String>()
+                val selected = record.dependencyTasks { error("explicit module") }
+                val checked = ready.checkDirectDependencies(selected, { error("no default") }, { path ->
+                    reads += path
+                    roots[path]
+                }) { DirectCacheReport(1, "8.11.1", "present", it) }
+                assertEquals(text, emptyList<String>(), selected)
+                assertEquals(text, emptyList<String>(), reads)
+                assertSame(text, ready, checked)
+                record.checkBuildPrerequisites(checked) {}
+            }
+            for (sequence in listOf("Do not run $cmd; run :lib:test.", "$cmd && ./gradlew :lib:test")) {
+                assertEquals(sequence, listOf(":lib:test"), task(sequence).dependencyTasks { true })
+            }
+        }
+        val here = task("Run ./gradlew -p . :app:test --no-daemon")
+        val checked = ready.checkDirectDependencies(here.dependencyTasks { true }, { true }, roots::get) {
+            DirectCacheReport(1, "8.11.1", "present", it)
+        }
+        assertEquals(listOf("dev.example:outer-only:1.0"), checked.unindexed)
+        assertThrows(TaskHold::class.java) { here.checkBuildPrerequisites(checked) {} }
     }
 }
