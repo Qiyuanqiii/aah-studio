@@ -14,6 +14,11 @@ import org.junit.Test
 /** Exercise the real Kotlin engine, provider filter, namespace conversion and one-shot OkHttp body offline. */
 class PlanCompactionBoundaryTest {
     private val tools = setOf("read_file", "write_file")
+    // Independent inline oracle. A candidate with spare room may legally place the same
+    // notice in a trailing host message; don't use that candidate to construct the oracle.
+    private val compactedRules = aahTestTurn().instructions +
+        " Some history was shortened to fit the request. Check current state for missing details. " +
+        "Do not repeat completed actions. "
     private val oldCall = aahTestCall("old", name = "read_file")
     private val oldReceipt = buildJsonObject {
         put("type", "function_call_output"); put("call_id", "old"); put("output", "")
@@ -60,12 +65,8 @@ class PlanCompactionBoundaryTest {
     private suspend fun boundary(image: Boolean) {
         // Calibrate using the *already compacted* equivalent through the real wire builder.
         // The shortening notice is mandatory; don't manufacture headroom by omitting it.
-        val history = AahResponses(turn(0, image))
-        val rules = history.measuredRequest(history.measuredRequest().wireBytes - 1).body
-            .getValue("instructions").jsonPrimitive.content
-        assertTrue("history was shortened" in rules)
-        val pad = MAX_MODEL_REQUEST_BYTES - run(turn(0, image, rules)).requests.single().size
-        val canonical = run(turn(pad, image, rules)).requests.single()
+        val pad = MAX_MODEL_REQUEST_BYTES - run(turn(0, image, compactedRules)).requests.single().size
+        val canonical = run(turn(pad, image, compactedRules)).requests.single()
         assertEquals(MAX_MODEL_REQUEST_BYTES, canonical.size)
 
         val exact = run(turn(pad, image))
@@ -91,11 +92,8 @@ class PlanCompactionBoundaryTest {
             JsonObject(oldReceipt + ("call_id" to JsonPrimitive("recent"))),
             aahTestMessage("newer answer"),
         )
-        val history = AahResponses(turn(0, false, recent = recent))
-        val rules = history.measuredRequest(history.measuredRequest().wireBytes - 1).body
-            .getValue("instructions").jsonPrimitive.content
-        val pad = MAX_MODEL_REQUEST_BYTES - run(turn(0, false, rules, recent)).requests.single().size
-        val canonical = run(turn(pad, false, rules, recent)).requests.single()
+        val pad = MAX_MODEL_REQUEST_BYTES - run(turn(0, false, compactedRules, recent)).requests.single().size
+        val canonical = run(turn(pad, false, compactedRules, recent)).requests.single()
         assertEquals(MAX_MODEL_REQUEST_BYTES, canonical.size)
         val actual = run(turn(pad, false, recent = recent))
         assertEquals(RunResult("completed", "done"), actual.result)
