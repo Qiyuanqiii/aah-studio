@@ -108,4 +108,22 @@ class StudioBuildIntentClausesTest {
             assertFalse(task("Do not run $command").needsProjectBuild())
         }
     }
+
+    @Test fun singleQuotesNextToChineseTextAreNotEnglishApostrophes() {
+        for ((open, close) in listOf("'" to "'", "‘" to "’")) {
+            val label = "解释${open}Step 1. Run ./gradlew :legacy:test${close}的含义"
+            assertFalse(label, task(label).needsProjectBuild())
+            assertEquals(emptyList<String>(), task(label).dependencyTasks { error("no lookup") })
+            assertEquals(listOf(":lib:test"), task("$label。运行 :lib:test").dependencyTasks { error("explicit module") })
+        }
+    }
+
+    @Test fun anExplicitCurrentDirectoryDoesNotHideTheRequestedTask() {
+        for (directory in listOf("-p .", "--project-dir=.", "--project-dir './'")) {
+            val command = "run ./gradlew $directory :app:test"
+            assertTrue(command, task(command).needsProjectBuild())
+            assertEquals(listOf(":app:test"), task(command).dependencyTasks { error("explicit module") })
+            assertFalse(command, task("Do not $command").needsProjectBuild())
+        }
+    }
 }

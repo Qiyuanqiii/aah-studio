@@ -151,6 +151,8 @@ internal fun buildRequestText(part: String): String = part.trim().replace(spaces
 // Match boundaries in a same-length view so that quotes (including newlines in a code
 // span) cannot introduce a new instruction. Slice the ORIGINAL: a requested quoted
 // Gradle command is still useful to both admission and dependency selection.
+private fun Char?.isEnglishWordChar() = this != null && (this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9')
+
 private fun String.outsideBuildQuotes(): String {
     val view = toCharArray()
     var i = 0
@@ -162,7 +164,7 @@ private fun String.outsideBuildQuotes(): String {
             '「' -> '」'
             '『' -> '』'
             '"', '`' -> open
-            '\'' -> if (getOrNull(start - 1)?.isLetterOrDigit() == true) continue else open
+            '\'' -> if (getOrNull(start - 1).isEnglishWordChar()) continue else open
             else -> continue
         }
         // A quotation introduced by a colon stays with its instruction across the line break.
@@ -176,8 +178,8 @@ private fun String.outsideBuildQuotes(): String {
             if (c == '\\' && close != '`' && (getOrNull(i) == close || getOrNull(i) == '\\')) {
                 i++
             } else if (c == close) {
-                val apostrophe = (c == '\'' || c == '’') && getOrNull(i - 2)?.isLetterOrDigit() == true &&
-                    getOrNull(i)?.isLetterOrDigit() == true
+                val apostrophe = (c == '\'' || c == '’') && getOrNull(i - 2).isEnglishWordChar() &&
+                    getOrNull(i).isEnglishWordChar()
                 if (apostrophe) continue
                 val endStart = i - 1
                 if (close == '`') while (getOrNull(i) == '`') i++
@@ -202,9 +204,12 @@ private fun String.withoutGradleArgumentValues(): String {
     val text = toCharArray()
     for (match in gradleArgument.findAll(outsideBuildQuotes())) {
         val value = match.groups[1]!!.range
-        text.fill('_', value.first, value.last + 1)
+        val currentDirectory = (match.value.startsWith("-p") || match.value.startsWith("--project-dir")) &&
+            substring(value).trim('\'', '"') in setOf(".", "./", ".\\")
+        if (currentDirectory) text.fill(' ', match.range.first, value.last + 1) // Same as omitting -p .
+        else text.fill('_', value.first, value.last + 1)
     }
-    return text.concatToString()
+    return text.concatToString().replace(spaces, " ").trim()
 }
 
 // Do not split on the gradlew token before determining whether the enclosing instruction is negated.
