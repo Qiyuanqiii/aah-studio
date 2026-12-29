@@ -78,7 +78,7 @@ python tools/collect_tablet_project.py @common --log "$dir/$id.txt" --output "$d
 python tools/run_tablet_benchmark.py @common @task --source seed --parent $id --output "$dir/$id-check.txt"
 ```
 
-每次使用唯一日志名，`lab14-` 后用 1 至 48 个小写字母、数字或短横线。用 `CODEX` 重复相同任务，保留实际初始哈希并交替执行顺序。`collect_tablet_project.py` 仅适用于可调试包，只读对应标签下的测试输入、最终源码、回执和已签名产物，先核对回执和摘要再写入新目录。即使回合未通过也可导出已有记录。回合快照保留在应用私有的 `files/tablet-acceptance`，不加入用户作品库。测试接收器和这些入口都只存在于 androidTest。
+每次使用唯一日志名，`lab14-` 后用 1 至 48 个小写字母、数字或短横线。用 `CODEX` 重复相同任务，保留实际初始哈希并交替执行顺序。`collect_tablet_project.py` 仅适用于可调试包，只读对应标签下的测试输入、最终源码、回执和已签名产物，先核对回执和摘要，再将快照与本次原始日志（`run.txt`）一并发布到新目录。读取或写入失败可以用同一标签重新导出，不会重跑模型。即使回合未通过也可导出已有记录。回合快照保留在应用私有的 `files/tablet-acceptance`，不加入用户作品库。测试接收器和这些入口都只存在于 androidTest。
 
 ### 多组首轮复验
 
@@ -90,7 +90,6 @@ python tools/run_tablet_benchmark.py @common @task --source seed --parent $id --
 $id = 'lab14-fp14-r1-receipt-kotlin'
 python tools/run_tablet_benchmark.py @common --source deepseek --engine KOTLIN --project receipt --allow-project-fixture --output "$dir/$id.txt"
 python tools/collect_tablet_project.py @common --log "$dir/$id.txt" --output "$dir/projects"
-Copy-Item -LiteralPath "$dir/$id.txt" -Destination "$dir/projects/$id/run.txt"
 ```
 
 完成一整组时可用 `--rounds 1`，三组到齐后用以下命令离线校验。工具按预定的全部槽位检查时间先后、输入、工具事件、允许变更、测试与签名回执、APK 摘要和终态。签名真实性与 ELF 另用 Android 工具复核。退出码 0 表示全部通过，1 表示有真实任务失败并保留统计，2 表示记录缺失或矛盾。独立复核归档时用 `--scenarios` 指向归档的 TabletScenarios.kt。
