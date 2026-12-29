@@ -692,10 +692,20 @@ internal fun readResponsesEvents(
         val received = if (usageDetails != null) nanoTime() else 0L
         val event = try {
             val parsed = Json.parseToJsonElement(frame.toString()) as? JsonObject ?: invalidEvent()
-            if (offered !is PlanTools) parsed else offered.localEvent(parsed).also {
+            if (offered !is PlanTools) parsed else {
+                val normalized = try {
+                    offered.localEvent(parsed)
+                } catch (failure: PlanFailure) {
+                    // Plan normalization maps provider errors to safe UI messages before forwarding.
+                    // A failed response can still report billed usage, just like a failed BYOK call.
+                    if (parsed.string("type") == "response.failed")
+                        reportUnsuccessfulUsage(parsed["response"] as? JsonObject, "failed")
+                    throw failure
+                }
                 // Rust gets only verified, flat local tool names, just like the Kotlin engine.
-                writeLine("data: $it")
+                writeLine("data: $normalized")
                 writeLine("")
+                normalized
             }
         } catch (_: SerializationException) {
             invalidEvent()
