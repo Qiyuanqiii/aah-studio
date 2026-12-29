@@ -1,6 +1,8 @@
 package dev.aah.lab
 
 import kotlinx.serialization.json.*
+import okhttp3.Request
+import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -53,8 +55,74 @@ class AahCompactionPrefixTest {
         }
     }
 
+    // Capture the actual POST body after BYOK / plan routing, not just the engine's JsonObject.
+    private fun ProviderSettings.wire(request: ModelRequest): JsonObject {
+        val post = Request.Builder().apply {
+            configureModelRequest(this@wire, request.body.toString().toByteArray(Charsets.UTF_8), setOf("read_file", "write_file"))
+        }.build()
+        assertEquals(responsesUrl, post.url)
+        return Json.parseToJsonElement(Buffer().apply { post.body!!.writeTo(this) }.readUtf8()).jsonObject
+    }
+
+    @Test fun resumedProNoticeIsSystemOnWireWithoutInventingAUserTurn() =
+        verifyResume(ProviderSettings(ProviderSettings.DEFAULT_BASE, "deepseek-v4-pro", "test"), "system")
+
+    @Test fun resumedFlashNoticeRemainsDeveloperOnWire() =
+        verifyResume(ProviderSettings(ProviderSettings.DEFAULT_BASE, "deepseek-flash", "test"), "developer")
+
+    @Test fun resumedPlanNoticeRemainsDeveloperOnWire() =
+        verifyResume(ProviderSettings(ChatGptConnection("local", "fixture") { "test" }), "developer")
+
+    private fun verifyResume(settings: ProviderSettings, hostRole: String) {
+        val originalTask = buildJsonObject {
+            put("type", "message")
+            put("role", "user")
+            put("content", buildJsonArray { add(buildJsonObject { put("type", "input_text"); put("text", "original task") }) })
+        }
+        val restoredCall = aahTestCall("checkpoint", name = "read_file")
+        val restoredOutput = buildJsonObject {
+            put("type", "function_call_output"); put("call_id", "checkpoint"); put("output", "saved private text")
+        }
+        val resumed = AahResponses(aahTestTurn(model = settings.model, restored = listOf(
+            aahTestMessage("old".repeat(5000)), originalTask, restoredCall, restoredOutput,
+        )))
+        fun wire() = settings.wire(resumed.measuredRequest(4096))
+        fun inputs(body: JsonObject) = body.getValue("input").jsonArray.map { it.jsonObject }
+        val first = wire()
+        val liveCall = resumed.accept(JsonArray(listOf(aahTestCall("next", name = "write_file")))).calls.single()
+        resumed.record(liveCall, buildJsonObject {
+            put("success", false)
+            put("contentItems", buildJsonArray { add(buildJsonObject { put("text", "new private text") }) })
+        })
+        val second = wire()
+        assertEquals(JsonPrimitive("rules"), first["instructions"])
+        assertEquals(first["instructions"], second["instructions"])
+        val before = inputs(first)
+        val after = inputs(second)
+        assertEquals(hostRole, before.last().getValue("role").jsonPrimitive.content)
+        assertEquals(hostRole, after.last().getValue("role").jsonPrimitive.content)
+        val users = after.filter { it["role"] == JsonPrimitive("user") }
+        assertEquals(listOf("original task", "task"), users.map {
+            it.getValue("content").jsonArray.single().jsonObject.getValue("text").jsonPrimitive.content
+        })
+        assertEquals(before.dropLast(1), after.take(before.size - 1))
+        assertEquals(listOf("checkpoint", "checkpoint", "next", "next"),
+            after.mapNotNull { it["call_id"]?.jsonPrimitive?.content })
+        assertEquals(restoredOutput, after.single {
+            it["type"] == JsonPrimitive("function_call_output") && it["call_id"] == JsonPrimitive("checkpoint")
+        })
+        assertTrue("Do not repeat completed actions" in first.aahProgress())
+        assertTrue("write_file:failed" in second.aahProgress())
+        assertFalse("private text" in second.aahProgress())
+        assertEquals(second, wire())
+    }
+
     @Test fun compactInlineFallbackPreservesMandatoryInputOnAnExactByteBoundary() {
-        fun fresh() = AahResponses(aahTestTurn(restored = listOf(aahTestMessage("large".repeat(3000))),
+        for (model in listOf("fixture", "deepseek-v4-pro")) verifyInlineBoundary(model)
+    }
+
+    private fun verifyInlineBoundary(model: String) {
+        fun fresh() = AahResponses(aahTestTurn(model = model, restored = listOf(aahTestMessage("large".repeat(3000))),
             image = "data:image/png;base64,//x"))
         val baseline = fresh().measuredRequest(8192)
         val exact = fresh().measuredRequest(baseline.wireBytes)

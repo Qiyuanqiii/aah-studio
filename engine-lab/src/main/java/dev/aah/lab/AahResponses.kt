@@ -99,7 +99,10 @@ internal class AahResponses(private val turn: AgentTurn) {
             // Receipt statuses change after every tool. Keep them out of the instruction
             // prefix, but never evict an otherwise fitting item just for a cache hint.
             // At the exact boundary the old inline representation needs fewer wire bytes.
-            val suffix = message("developer", notice.trimStart())
+            // DeepSeek V4 Pro maps developer to user. Use its supported system role
+            // for this host-authored notice; leave Flash and other routes unchanged.
+            val role = if (turn.model == "deepseek-v4-pro") "system" else "developer"
+            val suffix = message(role, notice.trimStart())
             val stableBytes = envelopeBytes + suffix.wireBytes() + 1
             if (stableBytes + itemBytes <= limit) {
                 header = envelope
