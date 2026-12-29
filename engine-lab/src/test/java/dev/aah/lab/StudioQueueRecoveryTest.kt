@@ -118,6 +118,79 @@ class StudioQueueRecoveryTest {
         assertEquals(1234L, saved.run!!.elapsed)
     }
 
+    @Test fun submissionDuringServiceCleanupWakesOnceAfterRelease() = runBlocking {
+        val first = claim()
+        val jobs = mutableListOf(first)
+        val startup = StudioQueueStartup()
+        var starts = 0
+        fun start() {
+            if (startup.requestService { active.value == null && nextStudioQueued(jobs) != null }) starts++
+        }
+        val stopping = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val service = launch(start = CoroutineStart.UNDISPATCHED) {
+            active.runClaimed(first) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    withContext(NonCancellable) {
+                        stopping.complete(Unit)
+                        release.await()
+                    }
+                }
+            }
+        }
+        val wake = wakeAfterServiceExit(service, {
+            assertTrue(service.isCompleted)
+            assertNull(active.value)
+        }, ::start)
+        service.cancel()
+        try {
+            withTimeout(5_000) { stopping.await() }
+            val store = open()
+            jobs.add(StudioTaskExecution(store, store.start(StudioTaskRecord(scope, "next task", run = run))))
+            start()
+            yield()
+            assertEquals(0, starts)
+            assertSame(first, active.value)
+        } finally {
+            release.complete(Unit)
+            service.join()
+            wake.join()
+        }
+        assertEquals(RunPhase.REVIEW, first.record.phase)
+        assertEquals(1, starts)
+        start()
+        assertEquals(1, starts)
+        assertTrue(requireNotNull(nextStudioQueued(jobs)).claim())
+        assertEquals(RunPhase.ACTIVE, jobs.last().record.phase)
+    }
+
+    @Test fun leavingForegroundDuringCleanupPreservesQueueUntilResume() = runBlocking {
+        val drain = Job()
+        val store = open()
+        val task = StudioTaskExecution(store, store.start(StudioTaskRecord(scope, "next task", run = run)))
+        val startup = StudioQueueStartup()
+        var foreground = true
+        var starts = 0
+        fun start() {
+            if (startup.requestService { nextStudioQueued(listOf(task)) != null }) starts++
+        }
+        val wake = wakeAfterServiceExit(drain, {
+            if (!foreground) throw TaskHold(RunPhase.WAITING, "请在前台重新确认")
+        }, ::start)
+        yield()
+        foreground = false
+        drain.cancel()
+        wake.join()
+        assertEquals(0, starts)
+        assertEquals(RunPhase.QUEUED, task.reopen().record.phase)
+        foreground = true
+        start()
+        assertEquals(1, starts)
+        assertTrue(task.claim())
+    }
+
     @Test fun interruptedTurnPreservesCheckpointsAndNeedsManualContinuation() = runBlocking {
         val task = claim(run.copy(requests = 8, executed = mapOf("op" to "already done")))
         task.updateAgentProgress { it.copy(goal = "finish tests") }

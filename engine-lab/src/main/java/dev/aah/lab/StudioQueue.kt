@@ -68,6 +68,21 @@ internal suspend fun MutableStateFlow<StudioTaskExecution?>.runClaimed(
     }
 }
 
+// A submission during cancellation sees an occupied queue, but the old drain cannot pick it up.
+// Wait in the queue's own scope until the service and all of its children have finished.
+internal fun CoroutineScope.wakeAfterServiceExit(
+    drain: Job, requireForeground: () -> Unit, start: () -> Unit,
+) = launch {
+    drain.join()
+    try {
+        requireForeground()
+    } catch (_: TaskHold) {
+        // The next foreground resume will wake the queue without marking pending tasks for review.
+        return@launch
+    }
+    start()
+}
+
 internal fun StudioTaskExecution.recordRunFailure(
     failure: Exception, message: String, elapsed: Long,
     work: (StudioTaskStatus, RunPhase) -> StudioPublicWorkAttempt? = { _, _ -> null },
@@ -223,6 +238,11 @@ internal class StudioQueue(
                 execution.checkpoint { it.copy(phase = RunPhase.REVIEW, reason = reason) }
         }
         current?.cancel()
+    }
+
+    fun onServiceDestroyed(drain: Job) {
+        stopForSystem("系统已停止执行服务")
+        scope.wakeAfterServiceExit(drain, { foreground() }, ::start)
     }
 
     fun pause(id: String) {
@@ -485,7 +505,7 @@ class StudioTaskService : Service() {
         stopSelf()
     }
     override fun onDestroy() {
-        if (loop?.isActive == true) queue.stopForSystem("系统已停止执行服务")
+        loop?.takeIf { it.isActive }?.let { queue.onServiceDestroyed(it) }
         scope.cancel()
         super.onDestroy()
     }
