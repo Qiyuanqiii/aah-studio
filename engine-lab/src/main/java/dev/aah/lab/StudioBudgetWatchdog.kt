@@ -1,5 +1,7 @@
 package dev.aah.lab
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -14,11 +16,15 @@ internal suspend fun watchStudioRunBudget(
     onTick: suspend () -> Unit,
     onExpired: () -> Unit,
 ) {
+    val owner = currentCoroutineContext()
     var nextCheckpoint = monotonicMillis() + CHECKPOINT_INTERVAL_MS
     while (true) {
+        // Neither the overdue path nor a synchronous checkpoint necessarily suspends.
+        owner.ensureActive()
         val waiting = awaitingDecision.value
         val left = remainingMillis()
         if (left <= 0L) {
+            owner.ensureActive()
             onExpired()
             return
         }
@@ -32,9 +38,14 @@ internal suspend fun watchStudioRunBudget(
             }
             if (changed != null) continue
         }
-        val now = monotonicMillis()
-        // Coalesce missed checkpoints; never replay a backlog after a delayed scheduler wake.
-        if (now >= nextCheckpoint) nextCheckpoint = now + CHECKPOINT_INTERVAL_MS
+        owner.ensureActive()
         onTick()
+        // Persistence may itself span several timer slots. Skip them in O(1), without
+        // replaying writes or shifting the next check away from the five-second cadence.
+        val finished = monotonicMillis()
+        if (finished >= nextCheckpoint) {
+            val intoInterval = (finished - nextCheckpoint) % CHECKPOINT_INTERVAL_MS
+            nextCheckpoint = finished + (CHECKPOINT_INTERVAL_MS - intoInterval)
+        }
     }
 }

@@ -1,6 +1,7 @@
 package dev.aah.lab
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -95,6 +96,78 @@ class StudioBudgetWatchdogTest {
 
         watchStudioRunBudget(MutableStateFlow(true), { 0L }, { currentTime }, { fail("exhausted budget") }, { expirations++ })
         assertEquals(2, expirations)
+    }
+
+    @Test fun cancellingDuringASlowSynchronousCheckpointStopsAllFurtherCallbacks() = runTest {
+        var blocked = 0L
+        var ticks = 0
+        var expirations = 0
+        val watch = launch {
+            watchStudioRunBudget(MutableStateFlow(true),
+                // Bound the failing case too: a cancelled watchdog used to run four callbacks and expire.
+                { if (ticks < 4) 1L else 0L }, { currentTime + blocked },
+                onTick = {
+                    ticks++
+                    blocked += 5_001L // synchronous persistence consumes wall time without suspending
+                    if (ticks == 1) cancel()
+                },
+                onExpired = { expirations++ })
+        }
+        watch.join()
+        assertTrue(watch.isCancelled)
+        assertEquals(1, ticks)
+        assertEquals(0, expirations)
+    }
+
+    @Test fun cancellationAtTheFinalActiveCheckpointDoesNotExpireTheAttempt() = runTest {
+        var checks = 0
+        var expirations = 0
+        val watch = launch {
+            watchStudioRunBudget(MutableStateFlow(false), { 1L - currentTime }, { currentTime },
+                onTick = { checks++; cancel() }, onExpired = { expirations++ })
+        }
+        watch.join()
+        assertTrue(watch.isCancelled)
+        assertEquals(1, checks)
+        assertEquals(0, expirations)
+    }
+
+    @Test fun slowCheckpointSkipsElapsedSlotsButKeepsTheNextFiveSecondBoundary() = runTest {
+        var blocked = 0L
+        fun wall() = currentTime + blocked
+        val ticks = mutableListOf<Long>()
+        val watch = launch {
+            watchStudioRunBudget(MutableStateFlow(true), { 1L }, { wall() },
+                onTick = {
+                    ticks += wall()
+                    if (ticks.size == 1) blocked += 12_000L
+                },
+                onExpired = { fail("frozen budget") })
+        }
+        runCurrent()
+        advanceTimeBy(5_000L)
+        runCurrent()
+        assertEquals(17_000L, wall())
+        assertEquals(listOf(5_000L), ticks)
+        advanceTimeBy(2_999L)
+        runCurrent()
+        assertEquals(listOf(5_000L), ticks)
+        advanceTimeBy(1L)
+        runCurrent()
+        assertEquals(listOf(5_000L, 20_000L), ticks)
+        watch.cancelAndJoin()
+    }
+
+    @Test fun activeBudgetConsumedDuringACheckpointExpiresAsSoonAsItReturns() = runTest {
+        var blocked = 0L
+        fun wall() = currentTime + blocked
+        val clock = RunClock(base = 0L, start = wall())
+        val ticks = mutableListOf<Long>()
+        var expiredAt: Long? = null
+        watchStudioRunBudget(clock.awaitingDecision, { 6_000L - clock.elapsed(wall()) }, { wall() },
+            onTick = { ticks += wall(); blocked += 4_000L }, onExpired = { expiredAt = wall() })
+        assertEquals(listOf(5_000L), ticks)
+        assertEquals(9_000L, expiredAt)
     }
 
     @Test fun cancellingWhileWaitingDoesNotWakeOrExpireTheRunner() = runTest {

@@ -413,6 +413,7 @@ internal class StudioQueue(
                     timing.awaitingDecision, { run.minutes * 60000L - elapsed() }, SystemClock::elapsedRealtime,
                     onTick = {
                         task.checkpoint { it.copy(elapsed = elapsed()) }
+                        ensureActive() // The ticker may have been cancelled during the synchronous write.
                         if (app.getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE)
                             withContext(Dispatchers.Main) { pause(record.changeId) }
                     },
