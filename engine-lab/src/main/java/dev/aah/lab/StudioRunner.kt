@@ -567,7 +567,9 @@ internal class StudioRunner(
                 addAll(interactions.tools(execution))
                 if (mode.androidProject) add(development.plan())
                 if (mode.androidProject || mode == TaskMode.CODE) {
-                    val network = StudioExtensionTools(extensionSettings, providerSettings, projectTree)
+                    val network = StudioExtensionTools(extensionSettings, providerSettings, projectTree,
+                        reserveHosted = { reserveRequest(ModelRequestKind.WEB_SEARCH) },
+                        recordHosted = { usage(it, ModelRequestKind.WEB_SEARCH) })
                     connectors = network
                     addAll(network.tools())
                 }

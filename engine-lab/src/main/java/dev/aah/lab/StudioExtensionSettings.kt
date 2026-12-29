@@ -3,6 +3,7 @@ package dev.aah.lab
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -22,10 +23,14 @@ import okhttp3.OkHttpClient
 import org.json.JSONObject
 
 internal class StudioExtensionSettings(
-    val webEnabled: Boolean = false,
+    val webMode: StudioWebMode,
     mcpEndpoint: String = "",
     val mcpToken: String = "",
 ) {
+    constructor(webEnabled: Boolean = false, mcpEndpoint: String = "", mcpToken: String = "") :
+        this(StudioWebMode.legacy(webEnabled), mcpEndpoint, mcpToken)
+
+    val webEnabled get() = webMode != StudioWebMode.OFF
     val mcpUrl = mcpEndpoint.takeIf { it.isNotBlank() }?.let(::parseMcpEndpoint)
     val mcpEndpoint: String get() = mcpUrl?.toString().orEmpty()
 
@@ -59,7 +64,7 @@ internal class StudioExtensionVault(context: Context) {
 
     fun load(): StudioExtensionSettings = try {
         storage.load()?.let {
-            StudioExtensionSettings(it.getBoolean("web"), it.getString("endpoint"), it.getString("token"))
+            StudioExtensionSettings(StudioWebMode.read(it), it.getString("endpoint"), it.getString("token"))
         } ?: StudioExtensionSettings()
     } catch (_: Exception) {
         throw IOException("无法读取加密工具配置，请重新保存设置")
@@ -68,7 +73,7 @@ internal class StudioExtensionVault(context: Context) {
     fun save(settings: StudioExtensionSettings) {
         try {
             storage.save(JSONObject().apply {
-                put("web", settings.webEnabled)
+                settings.webMode.write(this)
                 put("endpoint", settings.mcpEndpoint)
                 put("token", settings.mcpToken)
             })
@@ -91,14 +96,12 @@ internal fun StudioExtensionSettingsDialog(
     mcpHttp: OkHttpClient = studioToolHttp,
 ) {
     val supportsWeb = provider.supportsStudioWebTools()
-    var webEnabled by remember(current) { mutableStateOf(current.webEnabled) }
-    val showWebEnabled = webEnabled && supportsWeb
-    val canToggleWeb = editable && supportsWeb
+    var webMode by remember(current) { mutableStateOf(current.webMode) }
     var endpoint by remember(current) { mutableStateOf(current.mcpEndpoint) }
     val setup = remember(current) { StudioMcpSetup(current, { endpoint }, { endpoint = it }) }
     DisposableEffect(setup, editable) {
         if (!editable) {
-            webEnabled = current.webEnabled
+            webMode = current.webMode
             setup.restore()
         }
         onDispose { setup.cancel() }
@@ -110,21 +113,36 @@ internal fun StudioExtensionSettingsDialog(
                 .verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Row(
-                Modifier.studioToggleRow(showWebEnabled, enabled = canToggleWeb, role = Role.Switch) { webEnabled = it }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("网页搜索与读取", style = MaterialTheme.typography.titleMedium)
-                    Text(if (supportsWeb) "DeepSeek 对成功的请求单独计费。" else "保存 DeepSeek 官方模型地址后可用。",
-                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            Text("网页搜索与读取", style = MaterialTheme.typography.titleMedium)
+            val hosted = provider.supportsHostedStudioSearch()
+            for (mode in listOf(StudioWebMode.OFF, StudioWebMode.HOSTED, StudioWebMode.DIRECT)) {
+                val enabled = editable && !setup.checking && when (mode) {
+                    StudioWebMode.OFF -> true
+                    StudioWebMode.DIRECT -> supportsWeb
+                    StudioWebMode.HOSTED -> hosted
                 }
-                Switch(showWebEnabled, onCheckedChange = null, enabled = canToggleWeb)
+                val (label, detail) = when (mode) {
+                    StudioWebMode.OFF -> "关闭" to "不提供网页工具。"
+                    StudioWebMode.HOSTED -> "模型原生搜索" to if (hosted)
+                        "仅搜索。遵循任务审批设置，使用 DeepSeek Flash，不收单次工具费；输入、搜索结果和输出按模型 token 计费。"
+                        else "需要官方 DeepSeek API Key 及根地址或 /v1。"
+                    StudioWebMode.DIRECT -> "独立 Search 与 Fetch" to if (supportsWeb)
+                        "网页搜索与读取按成功请求分别计费，不会作为原生搜索的后备方式。"
+                        else "保存 DeepSeek 官方模型地址后可用。"
+                }
+                Row(Modifier.fillMaxWidth().selectable(webMode == mode, enabled = enabled,
+                    role = Role.RadioButton, onClick = { webMode = mode }).padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    RadioButton(selected = webMode == mode, onClick = null, enabled = enabled)
+                    Column(Modifier.weight(1f)) {
+                        Text(label, style = MaterialTheme.typography.titleSmall)
+                        Text(detail, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    }
+                }
             }
             HorizontalDivider(color = colors.outlineVariant)
-            StudioMcpFields(setup, current, editable, webEnabled, onSave, mcpHttp)
+            StudioMcpFields(setup, current, editable, webMode, onSave, mcpHttp)
         }
     }
 }
@@ -134,7 +152,7 @@ private fun StudioMcpFields(
     setup: StudioMcpSetup,
     current: StudioExtensionSettings,
     editable: Boolean,
-    webEnabled: Boolean,
+    webMode: StudioWebMode,
     onSave: (StudioExtensionSettings) -> Unit,
     http: OkHttpClient,
 ) {
@@ -213,7 +231,7 @@ private fun StudioMcpFields(
                 }
             }
             if (setup.canSave) {
-                StudioButton(onClick = { setup.save(webEnabled, onSave) }, modifier = button, shape = MaterialTheme.shapes.medium) {
+                StudioButton(onClick = { setup.save(webMode, onSave) }, modifier = button, shape = MaterialTheme.shapes.medium) {
                     Text(when {
                         setup.unchanged -> "保存"
                         setup.endpoint.isBlank() -> "保存并断开 MCP"

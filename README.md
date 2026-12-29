@@ -168,7 +168,9 @@ DeepSeek 官方端点默认使用「高」思考强度和 256,000 个单次输�
 
 ## 联网与技能
 
-- 「设置 → 联网与 MCP」可以启用 DeepSeek 网页搜索与读取。使用官方 DeepSeek 模型地址及用户的 API Key，Search 与 Fetch 按对应服务的用量计费。 [DeepSeek Search 与 Fetch](https://api-docs.deepseek.com/zh-cn/guides/search/)
+- 「设置 → 联网与 MCP」可以启用 DeepSeek 网页搜索与读取。使用官方 DeepSeek 模型地址及用户的 API Key，可明确选择两种方式，均不自动回退：
+  - **模型原生搜索**：仅向官方 Messages 接口发送获准的搜索词，使用额外一次 DeepSeek Flash 模型请求（每次最多调用一次搜索工具），不提供独立 Fetch。服务端搜索没有单独的工具费；输入、结果和输出按模型 token 计费，**不是免费模型调用**。配置和列出工具不会发起请求。
+  - **独立 Search 与 Fetch**：搜索和网页读取按成功请求分别计费。升级保留已启用的旧设置为此方式，未启用的保持关闭。 [计费说明](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) · [DeepSeek Search 与 Fetch](https://api-docs.deepseek.com/zh-cn/guides/search/)
 - 同一入口点「粘贴 MCP 配置」，导入单个 HTTPS 地址或 JSON，核对目标后点「验证并预览」→「保存并启用 MCP」。验证只发现工具，不执行工具。可选 Bearer 令牌单独填写，由 Android Keystore 保护。[支持的格式、审批和排错](docs/MCP_SETUP.md)
 - 工程技能可放在 `.dsh/skills/<名称>/SKILL.md` 或 `.agents/skills/<名称>/SKILL.md`。助手在授权工程内查找并按需读取。
 
