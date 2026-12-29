@@ -143,9 +143,11 @@ internal class StudioQueue(
     fun attach(activity: CodingActivity) {
         screen = WeakReference(activity)
         interactions.foreground = { screen.get()?.lifecycle?.currentState == Lifecycle.State.RESUMED }
-        scope.launch {
-            startup.restore(::restoreTasks, { error.value = "恢复任务失败 · ${it.message}" }) {
-                if (screen.get()?.lifecycle?.currentState == Lifecycle.State.RESUMED) start()
+        startup.attachRecovery(activity.lifecycle, { screen.get() === activity }) {
+            scope.launch {
+                startup.restore(::restoreTasks, { error.value = "恢复任务失败 · ${it.message}" }) {
+                    if (screen.get()?.lifecycle?.currentState == Lifecycle.State.RESUMED) start()
+                }
             }
         }
         // Recovery can finish after this activity has gone into the background.

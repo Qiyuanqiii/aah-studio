@@ -2,6 +2,7 @@ package dev.aah.lab
 
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import java.io.IOException
 import java.net.URLDecoder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -13,19 +14,44 @@ internal fun Lifecycle.onStudioQueueResumed(wake: () -> Unit) {
 /** Attach and resume run on Main. A service request stays pending until its drain actually begins. */
 internal class StudioQueueStartup {
     private var restored = false
+    private var retryOnResume = false
     @Volatile var restoring = false
         private set
     private var serviceRequested = false
 
+    /** Register before the normal resume wake so recovery can gate FIFO selection while its disk read runs. */
+    fun attachRecovery(lifecycle: Lifecycle, currentHost: () -> Boolean, recover: () -> Unit) {
+        if (restored) return
+        // Adding an observer to an already-resumed host replays ON_RESUME. Attach owns that first attempt.
+        var nextResume = lifecycle.currentState != Lifecycle.State.RESUMED
+        lateinit var observer: LifecycleEventObserver
+        observer = LifecycleEventObserver { _, event ->
+            when {
+                restored || event == Lifecycle.Event.ON_DESTROY -> lifecycle.removeObserver(observer)
+                event == Lifecycle.Event.ON_PAUSE -> nextResume = true
+                event == Lifecycle.Event.ON_RESUME -> {
+                    val retry = nextResume && retryOnResume && currentHost()
+                    nextResume = false
+                    if (retry) recover()
+                }
+            }
+        }
+        lifecycle.addObserver(observer)
+        recover()
+    }
+
     suspend fun restore(load: suspend () -> Unit, failed: (Exception) -> Unit, wake: () -> Unit) {
         if (restored || restoring) return
         restoring = true
+        retryOnResume = false
         try {
             load()
             restored = true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
+            // Malformed/unknown records need attention, not a disk scan on every foreground transition.
+            retryOnResume = failure is IOException
             failed(failure)
         } finally {
             restoring = false
