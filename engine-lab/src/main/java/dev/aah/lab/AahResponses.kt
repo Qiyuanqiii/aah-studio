@@ -95,8 +95,20 @@ internal class AahResponses(private val turn: AgentTurn) {
             }
             checkpoints = null
         }
-        val items = if (rules == null) JsonArray(input) else buildJsonArray {
-            add(rules)
+        if (rules == null && notice.isNotEmpty()) {
+            // Receipt statuses change after every tool. Keep them out of the instruction
+            // prefix, but never evict an otherwise fitting item just for a cache hint.
+            // At the exact boundary the old inline representation needs fewer wire bytes.
+            val suffix = message("developer", notice.trimStart())
+            val stableBytes = envelopeBytes + suffix.wireBytes() + 1
+            if (stableBytes + itemBytes <= limit) {
+                header = envelope
+                fixedBytes = stableBytes
+                tail = suffix
+            }
+        }
+        val items = if (tail == null) JsonArray(input) else buildJsonArray {
+            rules?.let { add(it) }
             input.forEach { add(it) }
             add(requireNotNull(tail))
         }
