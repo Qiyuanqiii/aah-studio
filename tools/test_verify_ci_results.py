@@ -95,6 +95,24 @@ class CiResultsTest(unittest.TestCase):
             with self.subTest(log=invalid), self.assertRaises(ValueError):
                 ci.check_instrumentation(invalid, 2, cases)
 
+    def test_empty_class_or_method_is_a_malformed_identity_not_an_absent_line(self):
+        cases = ["dev.aah.Navigation#phone"]
+        valid = self.ui_log(cases)
+        # Empty unrelated runner metadata is allowed; only class/test identify a case.
+        self.assertEqual(1, ci.check_instrumentation(
+            valid.replace("current=1", "stream="), 1, cases))
+        for key, value in (("class", "dev.aah.Navigation"), ("test", "phone")):
+            field = f"INSTRUMENTATION_STATUS: {key}="
+            line = field + value + "\r\n"
+            for blank in ("", " \t"):
+                empty = field + blank + "\r\n"
+                for invalid in (valid.replace(line, line + empty, 1),  # blank duplicate
+                                valid.replace(line, empty, 1),         # blank required value
+                                valid + empty):                        # dangling after success
+                    with self.subTest(key=key, blank=blank, log=invalid), self.assertRaisesRegex(
+                            ValueError, f"Empty {key} in UI test status"):
+                        ci.check_instrumentation(invalid, 1, cases)
+
     def test_single_case_uses_junit_singular_and_rejects_duplicate_summaries(self):
         cases = ["dev.aah.Navigation#phone"]
         log = self.ui_log(cases)

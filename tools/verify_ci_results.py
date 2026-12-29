@@ -48,11 +48,14 @@ def case_statuses(log):
     cases = []
     fields = {}
     for line in log.splitlines():
-        if match := re.fullmatch(r"INSTRUMENTATION_STATUS: (class|test)=(.+)", line):
+        if match := re.fullmatch(r"INSTRUMENTATION_STATUS: (class|test)=(.*)", line):
             key, value = match.groups()
+            value = value.strip()
+            if not value:
+                raise ValueError(f"Empty {key} in UI test status")
             if key in fields:
                 raise ValueError(f"Duplicate {key} in UI test status")
-            fields[key] = value.strip()
+            fields[key] = value
         elif re.fullmatch(r"INSTRUMENTATION_STATUS_CODE: -?\d+\s*", line):
             if set(fields) != {"class", "test"}:
                 raise ValueError("Missing class or method in UI test status")
