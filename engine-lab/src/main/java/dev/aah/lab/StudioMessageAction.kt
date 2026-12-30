@@ -11,7 +11,11 @@ internal fun studioActionMessage(
     return StudioMessage(redactTaskText(body), fromUser)
 }
 
-internal data class StudioMessage(val text: String, val fromUser: Boolean) {
+internal data class StudioMessage(
+    val text: String, val fromUser: Boolean,
+    // Local provenance for a quote draft only. Never append IDs to the model input.
+    val sourceTurn: String? = null, val isSelection: Boolean = false,
+) {
     val isExcerpt get() = text.length > QUOTE_LIMIT
     // Android clipboard and chooser transactions must never silently receive just the preview.
     val transferText get() = text.takeIf { it.length <= 100_000 }
@@ -24,13 +28,18 @@ internal data class StudioMessage(val text: String, val fromUser: Boolean) {
         return copy(text = prefix + "\n…（仅引用前段）")
     }
 
+    // The caller supplies only the selected, displayed range (already redacted before rendering).
+    // Do not trim whitespace/code indentation or silently turn an oversized selection into a different quote.
+    fun selectedQuote(selection: String): StudioMessage? = if (selection.length !in 1..QUOTE_LIMIT || selection.isBlank())
+        null else redactTaskText(selection).takeIf { it.length <= QUOTE_LIMIT }?.let { copy(text = it, isSelection = true) }
+
     fun suggestedTitle(): String {
         val first = text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim()
         return first.take(36).trimEnd { it.isHighSurrogate() }
     }
 }
 
-private const val QUOTE_LIMIT = 2048
+internal const val QUOTE_LIMIT = 2048
 
 // Both engines accept a plain text instruction. Keep the user's question first so it also
 // remains the title of a new conversation. Mark every quoted line, including embedded blank lines.

@@ -39,11 +39,14 @@ class StudioSurfaceStringsTest(unittest.TestCase):
         source = RES.parent / "java/dev/aah/lab"
         actions = (source / "StudioMessageActionsUi.kt").read_text()
         editor = (source / "StudioPromptLibraryDialog.kt").read_text()
-        for data in (actions, editor):
+        selectable = (source / "StudioSelectableMessageText.kt").read_text()
+        for data in (actions, editor, selectable):
             self.assertNotRegex(data, r"context\.getString\(R\.string\.")
             self.assertNotRegex(data, r"Toast\.makeText\(context,\s*R\.string\.")
         for key in ("copied", "copy_error", "share_error", "share_title"):
             self.assertIn(f"stringResource(R.string.studio_message_{key})", actions)
+        self.assertIn("stringResource(R.string.studio_message_quote_selection)", selectable)
+        self.assertIn("stringResource(R.string.studio_message_selection_limit, QUOTE_LIMIT)", selectable)
         self.assertIn("rememberUpdatedState(LocalResources.current)", editor)
         self.assertIn("resources.getString(R.string.studio_message_template_saved)", editor)
         self.assertIn("errorRes = R.string.studio_template_read_error", editor)

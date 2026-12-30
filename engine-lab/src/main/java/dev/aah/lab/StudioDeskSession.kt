@@ -98,36 +98,18 @@ internal fun StudioSession(
         else null
     }
     val reader = rememberStudioReader(historySource, draftKey)
-    var selectedMessage by remember(mode, projectUri, record?.scope, record?.sessionId, record?.changeId, active) {
-        mutableStateOf<Pair<String?, StudioMessage>?>(null)
-    }
-    val showMessage: (String?, StudioMessage) -> Unit = { id, message ->
-        if (active) {
-            focus.clearFocus()
-            keyboard?.hide()
-            selectedMessage = id to message
+    val actionsFor: (String?, StudioMessage) -> StudioMessageUiActions? = { turn, source ->
+        if (!active) null else {
+            val mark = turn?.let { StudioBookmark(it, source.fromUser) }
+            StudioMessageUiActions(source.copy(sourceTurn = turn), hasDraft = task.isNotEmpty() || quote != null,
+                bookmarked = mark != null && reader?.bookmarks?.items?.contains(mark) == true,
+                onBookmark = if (reader == null || mark == null) null else { saved -> reader.bookmarks.set(mark, saved) },
+                onOpen = { focus.clearFocus(); keyboard?.hide() },
+                onQuote = if (!controlsEnabled) null else { fragment -> changeQuote(fragment); focusDraft() },
+                onEdit = if (!controlsEnabled || !source.fromUser) null else { original ->
+                    changeQuote(null); changeTask(original); focusDraft()
+                })
         }
-    }
-    selectedMessage?.let { (turn, message) ->
-        val mark = turn?.let { StudioBookmark(it, message.fromUser) }
-        StudioMessageActions(message, hasDraft = task.isNotEmpty() || quote != null, enabled = controlsEnabled,
-            bookmarked = mark != null && reader?.bookmarks?.items?.contains(mark) == true,
-            onBookmark = if (reader == null || mark == null) null else { saved ->
-                reader.bookmarks.set(mark, saved)
-                selectedMessage = null
-            },
-            dismiss = { selectedMessage = null },
-            onQuote = {
-                selectedMessage = null
-                changeQuote(it)
-                focusDraft()
-            },
-            onEdit = {
-                selectedMessage = null
-                changeQuote(null)
-                changeTask(it)
-                focusDraft()
-            })
     }
     var workExpanded by remember(record?.changeId) { mutableStateOf(false) }
     val workReader = remember(historySource) { historySource?.let { it.workReader(it.changeId) } }
@@ -184,7 +166,7 @@ internal fun StudioSession(
                             onCreate, onOpen, onFiles = { onSource(null) }, onBuild, onWorkspace)
                     }
                     if (!blank && historySource != null && reader != null) {
-                        StudioHistoricalConversation(historySource, reader, showMessage) { readingArchive = true }
+                        StudioHistoricalConversation(historySource, reader, actionsFor) { readingArchive = true }
                         if (reader.unreadTurn == reader.latest) StudioUnreadDivider()
                     }
                     if (title.isNotBlank()) key(title, record?.changeId) {
@@ -192,7 +174,7 @@ internal fun StudioSession(
                             studioActionMessage(title, fromUser = true, fullText = record?.task)
                         }
                         Box(reader?.anchor(reader.latest) ?: Modifier) {
-                            StudioPrompt(title, question, reader, record?.changeId) { showMessage(record?.changeId, it) }
+                            StudioPrompt(title, question?.let { actionsFor(record?.changeId, it) }, reader, record?.changeId)
                         }
                     }
                     StudioTestsOnlyStatus(record?.run)
@@ -201,7 +183,7 @@ internal fun StudioSession(
                         StudioTaskResult(title, output, reply, running, record, liveSnapshot, workExpanded,
                             { workExpanded = it }, workReader, savedReply = savedReply,
                             awaitingRecord = replyLoad != null, reader = reader,
-                            onMessage = { showMessage(record?.changeId, it) })
+                            actionsFor = { actionsFor(record?.changeId, it) })
                         if (replyLoad?.unavailable == true) {
                             TextButton(onClick = { retry++ }) { Text("完整回复读取失败，重试") }
                         } else if (replyLoad != null && savedReply == null) {
@@ -253,7 +235,7 @@ private fun StudioTaskResult(
     savedReply: String? = null,
     awaitingRecord: Boolean,
     reader: StudioConversationReader?,
-    onMessage: (StudioMessage) -> Unit,
+    actionsFor: (StudioMessage) -> StudioMessageUiActions?,
 ) {
     val trace = remember(output, title, reply) {
         val withoutPrompt = if (title.isBlank()) output else output.removePrefix("$title\n")
@@ -295,14 +277,16 @@ private fun StudioTaskResult(
             DeskBrandMark(24.dp)
             Column(Modifier.weight(1f).bookmarkTarget(reader, record?.changeId, false).studioPhotoBacking(12.dp, 10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                StudioReplyAuthor(reader, record?.changeId)
                 if (isLiveReply) {
+                    StudioReplyAuthor(reader, record?.changeId)
                     key(record?.changeId, record?.run?.attempt, live?.requestId) { StudioLiveReply(visibleReply) }
                 } else {
                     val message = remember(response, savedReply, awaitingRecord) {
                         studioActionMessage(response, fromUser = false, fullText = savedReply, awaitingRecord = awaitingRecord)
                     }
-                    StudioArchivedReply(visibleReply, reader, record?.changeId, message?.let { { onMessage(it) } })
+                    val actions = message?.let(actionsFor)
+                    StudioReplyAuthor(reader, record?.changeId, actions)
+                    StudioArchivedReply(message?.text ?: visibleReply, reader, record?.changeId, actions)
                 }
             }
         }

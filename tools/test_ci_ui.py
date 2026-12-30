@@ -144,7 +144,7 @@ class SelectionGateTest(unittest.TestCase):
                                    "1080x2340", "440", 393, {"message-actions-save", "message-save-choices"}, save_fixture=True))
         for actual, tag in [(english, "en-US"), (chinese, "zh-CN")]:
             lang = tag.split("-")[0]
-            required = {f"locale-{lang}-{s}" for s in ("appearance", "message-actions", "save-destinations")}
+            required = {f"locale-{lang}-{s}" for s in ("appearance", "message-actions", "save-destinations", "native-selection", "native-quote-toolbar", "selection-draft", "clipped-selection-feedback")}
             self.assertEqual(actual, call("phone", ["StudioMessageSaveDeviceTest#localizedSurfacesKeepOriginalMessageText"],
                                           "1080x2340", "440", 393, required, save_fixture=True, surface_locale=tag))
 

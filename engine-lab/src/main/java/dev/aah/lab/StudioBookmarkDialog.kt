@@ -36,12 +36,13 @@ internal fun Modifier.bookmarkTarget(reader: StudioConversationReader?, turn: St
 }
 
 @Composable
-internal fun StudioReplyAuthor(reader: StudioConversationReader?, turn: String?) {
+internal fun StudioReplyAuthor(reader: StudioConversationReader?, turn: String?, actions: StudioMessageUiActions? = null) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("AAH", style = MaterialTheme.typography.titleSmall)
         if (reader != null && turn != null && StudioBookmark(turn, false) in reader.bookmarks.items) {
             StudioMark(StudioSymbol.StarFilled, Modifier.size(16.dp), MaterialTheme.colorScheme.primary, stringResource(R.string.studio_message_marked))
         }
+        if (actions != null) { Spacer(Modifier.weight(1f)); StudioMessageMore(actions) }
     }
 }
 
