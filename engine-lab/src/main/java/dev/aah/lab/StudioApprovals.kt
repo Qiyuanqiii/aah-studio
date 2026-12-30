@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
@@ -30,7 +31,7 @@ private val ApprovalMode.details: String
     get() = when (this) {
         ApprovalMode.REQUEST -> "发送任务前确认。读取授权文件、修改、构建和联网等操作逐项询问。"
         ApprovalMode.AUTO -> "自动读取授权文件、初始化工程。列出工程附件、读取其正文，以及修改、构建、联网和操作设备仍需确认。"
-        ApprovalMode.FULL -> "跳过常规审批，可直接清空文件、运行工程脚本、联网和操作设备。Git 提交、推送、安装 APK 和调用 MCP 工具仍须逐次确认。"
+        ApprovalMode.FULL -> "跳过常规审批，可直接清空文件、运行工程脚本、联网和操作设备。创建本机日程、Git 提交、推送、安装 APK 和调用 MCP 工具仍须逐次确认。"
     }
 
 @Composable
@@ -82,6 +83,7 @@ internal data class StudioApprovalPrompt(
     val projectId: String? = null,
     val projectRole: String? = null,
     val gitCommit: GitCommitReview? = null,
+    val calendarCreate: Boolean = false,
 )
 
 @Composable
@@ -102,6 +104,7 @@ internal fun StudioApprovalDialog(
     val dangerous = prompt.acceptsClickLabel && label.isNotBlank() && ToolApprovalPolicy.isDangerousUiLabel(label)
     val confirm = when {
         review != null -> "提交 ${selection.size} 个文件"
+        prompt.calendarCreate -> stringResource(R.string.studio_calendar_allow_once)
         !prompt.acceptsClickLabel -> "允许"
         label.isBlank() -> "仅观察"
         else -> "允许点击"
@@ -112,14 +115,15 @@ internal fun StudioApprovalDialog(
             shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface,
         ) {
             val content: @Composable () -> Unit = {
-                Text(prompt.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                Text(if (prompt.calendarCreate) stringResource(R.string.studio_calendar_create_title) else prompt.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                 prompt.projectLabel?.takeIf { it.isNotBlank() }?.let { name ->
                     val role = prompt.projectRole?.takeIf { it == "主工程" || it == "次工程" }
                     Text(listOfNotNull("目标工程", role, studioTaskProjectLabel(name, prompt.projectId)).joinToString(" · "),
                         Modifier.testTag("studio-approval-project"), style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary)
                 }
-                Text(prompt.message, style = MaterialTheme.typography.bodyMedium)
+                Text(if (prompt.calendarCreate) stringResource(R.string.studio_calendar_create_scope) else prompt.message,
+                    style = MaterialTheme.typography.bodyMedium)
                 if (prompt.details.isNotEmpty()) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     SelectionContainer {
@@ -158,7 +162,7 @@ internal fun StudioApprovalDialog(
             }
             val actions: @Composable () -> Unit = {
                 if (onTestsOnly != null) StudioTestsOnlyAction(onTestsOnly)
-                TextButton(onClick = onDeny) { Text("拒绝") }
+                TextButton(onClick = onDeny) { Text(if (prompt.calendarCreate) stringResource(R.string.studio_calendar_decline) else "拒绝") }
                 StudioButton(enabled = !dangerous && !invalid && (review == null || selection.isNotEmpty()),
                     onClick = { onAllow(review?.plan?.choice(selection) ?: label.takeIf { it.isNotBlank() }) }) {
                     Text(confirm)

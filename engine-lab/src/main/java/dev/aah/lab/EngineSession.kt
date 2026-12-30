@@ -172,6 +172,7 @@ class EngineSession @JvmOverloads constructor(
         toolGate: AgentToolGate? = null,
         restoredItems: List<JsonObject> = emptyList(),
         onToolResult: (String, JsonObject, JsonObject) -> Unit = { _, _, _ -> },
+        onCalendarRejectedBeforeDispatch: () -> Unit = { log(CALENDAR_SENSITIVE_LOG) },
         prepareOutputContinuation: (() -> Boolean)? = null,
         continueRepair: (() -> String?)? = null,
         imageInput: String? = null,
@@ -293,7 +294,7 @@ class EngineSession @JvmOverloads constructor(
                 } else {
                     val params = buildJsonObject { put("tool", name); put("arguments", args) }
                     executor.invoke(params, tools, allowedTools, extensions, authorizeTool, toolGate, admitTool)
-                        .also { onToolResult(name, args, it) }
+                        .deliver(name, args, onToolResult, onCalendarRejectedBeforeDispatch)
                 }
                 // Scope-change metadata is for the host ledger, not part of either model protocol.
                 if ("scopeChanged" in result) JsonObject(result - "scopeChanged") else result
@@ -536,6 +537,26 @@ class EngineSession @JvmOverloads constructor(
         }
     }
 
+    private enum class HostDisposition { RETURNED, CALENDAR_REJECTED_BEFORE_DISPATCH }
+
+    // Host-only classification: no model/tool string or dispatched JSON can select this branch.
+    private data class ToolExecutionResult(
+        val envelope: JsonObject,
+        val disposition: HostDisposition = HostDisposition.RETURNED,
+    ) {
+        fun deliver(
+            name: String, args: JsonObject,
+            result: (String, JsonObject, JsonObject) -> Unit,
+            calendarRejected: () -> Unit,
+        ): JsonObject {
+            when (disposition) {
+                HostDisposition.RETURNED -> result(name, args, envelope)
+                HostDisposition.CALENDAR_REJECTED_BEFORE_DISPATCH -> calendarRejected()
+            }
+            return envelope
+        }
+    }
+
     private class ToolExecutor(
         private val log: (String) -> Unit,
         private val toolStarted: ((String) -> (JsonObject?) -> Unit)? = null,
@@ -550,18 +571,19 @@ class EngineSession @JvmOverloads constructor(
             authorizeTool: suspend (String, JsonObject) -> Unit,
             toolGate: AgentToolGate?,
             admitTool: ((String, JsonObject) -> Unit)?,
-        ): JsonObject {
+        ): ToolExecutionResult {
             val name = params.string("tool")
             val arguments = params["arguments"] as? JsonObject
             val namespace = params["namespace"]
             if (name !in allowedTools || arguments == null || (namespace != null && namespace != JsonNull)) {
                 log("已拒绝未授权的工具调用")
-                return toolResult(false, "Only tools enabled for this mode with object arguments are accepted.")
+                return ToolExecutionResult(toolResult(false, "Only tools enabled for this mode with object arguments are accepted."))
             }
             val schema = allowedTools.getValue(requireNotNull(name))
-            if (!matchesSchema(arguments, schema)) return toolResult(false, "Arguments do not match the tool schema.")
+            if (!matchesSchema(arguments, schema)) return ToolExecutionResult(toolResult(false, "Arguments do not match the tool schema."))
             var endProgress: ((JsonObject?) -> Unit)? = null
             var shellExitCode: Int? = null
+            var dispatchStarted = false
             // The observer is presentation-only. Do not let it change approvals or dispatch.
             fun report(result: JsonObject?) {
                 val end = endProgress
@@ -569,7 +591,8 @@ class EngineSession @JvmOverloads constructor(
                 try { end?.invoke(result) } catch (_: Exception) { }
             }
             fun observedResult(success: Boolean, text: String, scopeChanged: Boolean = false,
-                measuredUiFailure: Boolean = false) = toolResult(success, text, scopeChanged).also { result ->
+                measuredUiFailure: Boolean = false,
+                disposition: HostDisposition = HostDisposition.RETURNED) = toolResult(success, text, scopeChanged).let { result ->
                 // Host observations stay out of the model envelope and cannot be filled from stdout.
                 val exit = shellExitCode
                 report(when {
@@ -577,12 +600,14 @@ class EngineSession @JvmOverloads constructor(
                     success && exit != null -> JsonObject(result + (PROJECT_SCRIPT_EXIT to JsonPrimitive(exit)))
                     else -> result
                 })
+                ToolExecutionResult(result, disposition)
             }
             return try {
                 if (name == "read_project_lines") {
                     checkProjectPageLimits(arguments.int("max_lines", PROJECT_PAGE_LINES), arguments.int("max_chars", PROJECT_PAGE_CHARS))
                 }
                 val action: suspend () -> String = {
+                    dispatchStarted = true
                     currentCoroutineContext().ensureActive()
                     // The user's scope can narrow while an approval dialog is on screen.
                     // Admit at actual dispatch, including delegated workflow and extension tools.
@@ -749,6 +774,13 @@ class EngineSession @JvmOverloads constructor(
             } catch (conflict: ProjectFileChanged) {
                 log(conflict.message.orEmpty())
                 observedResult(false, conflict.message.orEmpty())
+            } catch (error: CalendarCredentialRejected) {
+                // Only the host's pre-dispatch rejection is known not executed.
+                // After entering the action, keep ordinary receipt and recovery handling.
+                if (name == CREATE_CALENDAR && !dispatchStarted)
+                    observedResult(false, CALENDAR_SENSITIVE_MODEL_MESSAGE,
+                        disposition = HostDisposition.CALENDAR_REJECTED_BEFORE_DISPATCH)
+                else observedResult(false, CALENDAR_SENSITIVE_MODEL_MESSAGE)
             } catch (error: DocumentReadException) {
                 val message = error.message ?: "无法读取所选文件"
                 log(message)
@@ -1287,6 +1319,7 @@ class EngineSession @JvmOverloads constructor(
             onToolResult: (String, JsonObject, JsonObject) -> Unit,
             admitTool: ((String, JsonObject) -> Unit)? = null,
             toolStarted: ((String) -> (JsonObject?) -> Unit)? = null,
+            onCalendarRejectedBeforeDispatch: () -> Unit = { log(CALENDAR_SENSITIVE_LOG) },
             authorize: suspend (String, JsonObject) -> Unit,
         ): suspend (String, JsonObject) -> String {
             val nestedTools = object : SampleTools by tools {
@@ -1300,7 +1333,8 @@ class EngineSession @JvmOverloads constructor(
                     tools.readWorkflowLines(path, firstLine, firstColumn, maxLines, maxChars)
             }
             val dispatch = projectWorkflowDispatch(mode, nestedTools, enableProjectScripts, enableGradleJobs,
-                extensionTools, gate, log, onToolResult, admitTool, toolStarted = toolStarted, authorize = authorize)
+                extensionTools, gate, log, onToolResult, admitTool, toolStarted = toolStarted,
+                onCalendarRejectedBeforeDispatch = onCalendarRejectedBeforeDispatch, authorize = authorize)
             return { name, args ->
                 val result = dispatch(name, args)
                 val output = ((result.getValue("contentItems") as JsonArray).single() as JsonObject).requiredString("text")
@@ -1322,6 +1356,7 @@ class EngineSession @JvmOverloads constructor(
             admitTool: ((String, JsonObject) -> Unit)? = null,
             restrictedTools: Set<String>? = null,
             toolStarted: ((String) -> (JsonObject?) -> Unit)? = null,
+            onCalendarRejectedBeforeDispatch: () -> Unit = { log(CALENDAR_SENSITIVE_LOG) },
             authorize: suspend (String, JsonObject) -> Unit,
         ): suspend (String, JsonObject) -> JsonObject {
             val extensions = extensionTools.associateBy(AgentExtensionTool::name)
@@ -1332,7 +1367,7 @@ class EngineSession @JvmOverloads constructor(
             return { name, args ->
                 val params = buildJsonObject { put("tool", name); put("arguments", args) }
                 executor.invoke(params, tools, allowed, extensions, authorize, gate, admitTool)
-                    .also { onToolResult(name, args, it) }
+                    .deliver(name, args, onToolResult, onCalendarRejectedBeforeDispatch)
             }
         }
 

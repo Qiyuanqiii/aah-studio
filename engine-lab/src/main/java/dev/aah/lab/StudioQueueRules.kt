@@ -169,7 +169,8 @@ internal val StudioTaskRecord.requiresManualReview: Boolean
 internal fun StudioTaskRecord.recoverRun(saved: StudioRun): StudioRun = when {
     hasTurnAttachments -> saved.copy(phase = RunPhase.REVIEW, reason = "请在对话中重新选择附件并提交")
     requiresManualReview -> saved.copy(phase = RunPhase.REVIEW, reason = "有操作缺少完成回执，请核对实际结果")
-    saved.phase == RunPhase.WAITING -> saved.copy(reason = "待重新确认 · " + saved.step)
+    saved.phase == RunPhase.WAITING -> saved.copy(reason = if (saved.step == CALENDAR_APPROVAL_TITLE)
+        CALENDAR_APPROVAL_WAIT else "待重新确认 · " + saved.step)
     projects != null && saved.phase.group == 0 ->
         saved.copy(phase = RunPhase.REVIEW, reason = "多工程执行已中断，请核对各工程回执后手动继续")
     else -> saved.interrupted(canRestart(scope))
