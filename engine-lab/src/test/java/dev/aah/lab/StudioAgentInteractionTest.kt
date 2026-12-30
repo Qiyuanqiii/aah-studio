@@ -136,6 +136,63 @@ class StudioAgentInteractionTest {
         } finally { call.cancelAndJoin() }
     }
 
+    // Exercise the tool entry points, not a UTF-16 helper in isolation.
+    private fun mixedText(limit: Int) = "項𠮷".repeat(limit / 2)
+
+    private fun progressArgs(goal: String, item: String) = buildJsonObject {
+        put("goal", goal)
+        put("todos", buildJsonArray { add(buildJsonObject { put("text", item); put("status", "pending") }) })
+    }
+
+    private fun planArgs(summary: String, step: String) = buildJsonObject {
+        put("summary", summary)
+        put("steps", buildJsonArray { add(JsonPrimitive(step)) })
+    }
+
+    @Test fun progressAcceptsUnicodeAtSchemaBoundariesAndRejectsOverflowAtomically(): Unit = runBlocking {
+        val task = execution()
+        val progress = tool(task, STUDIO_UPDATE_TASK_PROGRESS)
+        val goal = mixedText(300)
+        val item = mixedText(160)
+        progress.execute(progressArgs(goal, item))
+        val saved = requireNotNull(store().load()).agentProgress
+        assertEquals(goal, saved.goal)
+        assertEquals(listOf(StudioAgentTodo(item, StudioAgentTodoStatus.PENDING)), saved.todos)
+        for (tooLong in listOf(progressArgs(goal + "字", item), progressArgs("替换", item + "字"))) {
+            assertTrue(runCatching { progress.execute(tooLong) }.exceptionOrNull() is IllegalArgumentException)
+            assertEquals(saved, requireNotNull(store().load()).agentProgress)
+        }
+    }
+
+    @Test fun planUnicodeBoundariesSurviveApprovalAndReopenWhileInvalidRevisionsLeaveItAlone(): Unit = runBlocking {
+        val task = multiProjectTask()
+        val summary = mixedText(300)
+        val step = mixedText(220)
+        val review = tool(task, STUDIO_REQUEST_PLAN_REVIEW)
+        val awaiting = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { review.execute(planArgs(summary, step)) }
+        }
+        try {
+            val plan = requireNotNull(controller.pending.value as? StudioAgentPlan)
+            assertTrue(controller.reviewPlan(plan.id, true))
+            assertEquals(JsonPrimitive("approved"), args(awaiting.await().getOrThrow())["status"])
+        } finally { awaiting.cancelAndJoin() }
+        val restored = reopen(task)
+        controller.restore(restored)
+        assertNull(controller.pending.value)
+        val saved = requireNotNull(restored.record.agentProgress.plan)
+        assertEquals(summary, saved.summary)
+        assertEquals(listOf(step), saved.steps)
+        assertEquals(StudioAgentPlanReview.APPROVED, saved.review)
+
+        // No valid prompt should ever block this regression when an overlong revision slips through.
+        val limited = StudioAgentInteractionController(0).tools(restored).single { it.name == STUDIO_REQUEST_PLAN_REVIEW }
+        for (tooLong in listOf(planArgs(summary + "字", step), planArgs("替换", step + "字"))) {
+            assertTrue(runCatching { limited.execute(tooLong) }.exceptionOrNull() is IllegalArgumentException)
+            assertEquals(saved, requireNotNull(store().load()).agentProgress.plan)
+        }
+    }
+
     private fun questionArgs(question: String, label: String, description: String) = buildJsonObject {
         put("question", question)
         put("choices", buildJsonArray { add(buildJsonObject { put("label", label); put("description", description) }) })
