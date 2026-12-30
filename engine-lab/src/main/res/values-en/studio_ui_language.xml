@@ -1,0 +1,6 @@
+<resources>
+    <string name="studio_language_title">App language</string>
+    <string name="studio_language_summary">Use the device language or choose one just for Studio</string>
+    <string name="studio_language_system">Follow system</string>
+    <string name="studio_language_explanation">Changes apply immediately to interface text. Your conversations are not translated.</string>
+</resources>

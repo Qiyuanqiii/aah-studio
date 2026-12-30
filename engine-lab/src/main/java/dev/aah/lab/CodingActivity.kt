@@ -24,6 +24,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.window.Dialog
@@ -194,10 +196,16 @@ open class CodingActivity : ComponentActivity() {
                         notice = ""
                     }
                 }
-                val documentName = shizukuDocument?.path?.substringAfterLast('/') ?: selectedName(document, "所选文件")
-                val databaseName = selectedName(database, "所选数据库")
+                val selectedFileName = selectedName(document, "所选文件")
+                val selectedDatabaseName = selectedName(database, "所选数据库")
+                val documentName = shizukuDocument?.path?.substringAfterLast('/') ?: selectedFileName.stable
+                val unnamed = stringResource(R.string.studio_home_attachment_unnamed)
+                val documentLabel = shizukuDocument?.path?.substringAfterLast('/') ?: selectedFileName.label(
+                    unnamed, stringResource(R.string.studio_home_attachment_file))
+                val databaseLabel = selectedDatabaseName.label(
+                    unnamed, stringResource(R.string.studio_home_attachment_database))
                 val attachments = StudioTurnAttachments(document, documentName, shizukuDocument,
-                    database, databaseName, projectAttachment = draftFile.selected)
+                    database, selectedDatabaseName.stable, projectAttachment = draftFile.selected)
                 val hasAttachments = !attachments.isEmpty || draftFile.missing
                 fun clearDocuments() {
                     document = null
@@ -496,17 +504,22 @@ open class CodingActivity : ComponentActivity() {
                 }
 
                 val snackbar = remember { SnackbarHostState() }
+                val clearedDraftLabel = stringResource(R.string.studio_home_draft_cleared)
+                val undoDraftLabel = stringResource(R.string.studio_home_draft_undo)
                 fun clearDraft() {
                     val previous = drafts[inputKey]
                     if (previous.empty) return
                     drafts[inputKey] = StudioDraft()
                     scope.launch {
                         snackbar.currentSnackbarData?.dismiss()
-                        val result = snackbar.showSnackbar("已清空草稿", actionLabel = "撤销",
+                        val result = snackbar.showSnackbar(clearedDraftLabel, actionLabel = undoDraftLabel,
                             duration = SnackbarDuration.Long)
                         if (result == SnackbarResult.ActionPerformed) drafts.restoreIfEmpty(inputKey, previous)
                     }
                 }
+                val removedAttachmentsLabel = stringResource(R.string.studio_home_attachments_removed)
+                val restoreAttachmentsLabel = stringResource(R.string.studio_home_attachments_restore)
+                val changedAttachmentsLabel = stringResource(R.string.studio_home_attachments_changed)
                 fun leaveDraft() {
                     val previousPrimary = primaryOnlyFor
                     primaryOnlyFor = null
@@ -517,12 +530,12 @@ open class CodingActivity : ComponentActivity() {
                     scope.launch {
                         try {
                             snackbar.currentSnackbarData?.dismiss()
-                            val result = snackbar.showSnackbar("已移除附件", actionLabel = "恢复附件",
+                            val result = snackbar.showSnackbar(removedAttachmentsLabel, actionLabel = restoreAttachmentsLabel,
                                 duration = SnackbarDuration.Long)
                             if (result == SnackbarResult.ActionPerformed && document == null &&
                                 database == null && shizukuDocument == null && !draftFile.visible && draftFile.pending == null) {
                                 if (undo != null && !draftFile.restore(undo, attachmentTarget()?.toString())) {
-                                    notice = "工程或附件已更改，请重新选择附件"
+                                    notice = changedAttachmentsLabel
                                     return@launch
                                 }
                                 primaryOnlyFor = previousPrimary?.takeIf { it == attachmentTarget()?.toString() }
@@ -584,53 +597,54 @@ open class CodingActivity : ComponentActivity() {
                     } else prepareAcceptanceDraft()
                 }
 
+                val homeResources = LocalResources.current
                 val resourceActions = buildList {
                     if (attachmentTarget() != null) add(StudioProjectAction(StudioSymbol.Files,
-                        if (draftFile.visible) "更换文本或 ZIP" else "添加文本或 ZIP", run = chooseSaf))
+                        if (draftFile.visible) homeResources.getString(R.string.studio_home_replace_text_zip) else homeResources.getString(R.string.studio_home_add_text_zip), run = chooseSaf))
                     add(StudioProjectAction(StudioSymbol.File,
-                        if (attachments.hasDocument || draftFile.visible) "更换文件" else "添加文件", run = ::chooseDocument))
+                        if (attachments.hasDocument || draftFile.visible) homeResources.getString(R.string.studio_home_replace_file) else homeResources.getString(R.string.studio_home_add_file), run = ::chooseDocument))
                     add(StudioProjectAction(StudioSymbol.Database,
-                        if (database == null) "添加 SQLite 数据库" else "更换 SQLite 数据库", run = ::chooseDatabase))
-                    add(StudioProjectAction(StudioSymbol.FolderOpen, "Shizuku 文件") { showShizukuFiles = true })
-                    if (!draft.empty) add(StudioProjectAction(StudioSymbol.Close, "清空草稿",
+                        if (database == null) homeResources.getString(R.string.studio_home_add_database) else homeResources.getString(R.string.studio_home_replace_database), run = ::chooseDatabase))
+                    add(StudioProjectAction(StudioSymbol.FolderOpen, homeResources.getString(R.string.studio_home_shizuku_files)) { showShizukuFiles = true })
+                    if (!draft.empty) add(StudioProjectAction(StudioSymbol.Close, homeResources.getString(R.string.studio_home_clear_draft),
                         startsGroup = true, run = ::clearDraft))
                 }
                 val target = when (mode) {
-                    TaskMode.NEW_PROJECT -> "新建工程"
-                    TaskMode.PROJECT -> project.name.ifBlank { "当前工程" }
-                    else -> "私有工作区"
+                    TaskMode.NEW_PROJECT -> homeResources.getString(R.string.studio_home_new_project)
+                    TaskMode.PROJECT -> project.name.ifBlank { homeResources.getString(R.string.studio_home_current_project) }
+                    else -> homeResources.getString(R.string.studio_home_private_workspace)
                 }
                 val targets = buildList {
                     if (project.uri != null) {
-                        add(StudioProjectAction(StudioSymbol.Folder, project.name.ifBlank { "当前工程" },
+                        add(StudioProjectAction(StudioSymbol.Folder, project.name.ifBlank { homeResources.getString(R.string.studio_home_current_project) },
                             selected = mode == TaskMode.PROJECT) { showMode(TaskMode.PROJECT) })
                     }
-                    add(StudioProjectAction(StudioSymbol.Brackets, "私有工作区", selected = mode == TaskMode.CODE) {
+                    add(StudioProjectAction(StudioSymbol.Brackets, homeResources.getString(R.string.studio_home_private_workspace), selected = mode == TaskMode.CODE) {
                         showMode(TaskMode.CODE)
                     })
-                    add(StudioProjectAction(StudioSymbol.Plus, "新建工程", startsGroup = true,
+                    add(StudioProjectAction(StudioSymbol.Plus, homeResources.getString(R.string.studio_home_new_project), startsGroup = true,
                         selected = mode == TaskMode.NEW_PROJECT, run = ::beginProject))
-                    add(StudioProjectAction(StudioSymbol.FolderOpen, "打开工程") { chooseTree.launch(project.uri) })
+                    add(StudioProjectAction(StudioSymbol.FolderOpen, homeResources.getString(R.string.studio_home_open_project)) { chooseTree.launch(project.uri) })
                     if (mode == TaskMode.NEW_PROJECT || wide) {
                         add(StudioProjectAction(StudioSymbol.Workspace,
-                            if (project.workspaceUri == null) "选择工作区" else "更换工作区", startsGroup = true) {
+                            if (project.workspaceUri == null) homeResources.getString(R.string.studio_home_choose_workspace) else homeResources.getString(R.string.studio_home_replace_workspace), startsGroup = true) {
                             chooseWorkspace.launch(project.workspaceUri)
                         })
                         if (project.workspaceUri != null) add(StudioProjectAction(StudioSymbol.Unlink,
-                            "移除工作区授权") { confirmForget(true) })
+                            homeResources.getString(R.string.studio_home_remove_workspace)) { confirmForget(true) })
                     }
                 }
                 val attachmentChips: @Composable () -> Unit = {
                     if (hasAttachments || primaryOnlyDraft) StudioToolRow {
-                        if (primaryOnlyDraft) StudioAttachmentChip("本轮仅主工程", StudioSymbol.Folder, controlsEnabled,
+                        if (primaryOnlyDraft) StudioAttachmentChip(homeResources.getString(R.string.studio_home_primary_only), StudioSymbol.Folder, controlsEnabled,
                             remove = { primaryOnlyFor = null })
                         if (draftFile.visible) StudioSafChip(draftFile.selected, project.name, controlsEnabled,
                             choose = chooseSaf, remove = draftFile::clear)
-                        if (attachments.hasDocument) StudioAttachmentChip(documentName, StudioSymbol.File, controlsEnabled, remove = {
+                        if (attachments.hasDocument) StudioAttachmentChip(documentLabel, StudioSymbol.File, controlsEnabled, remove = {
                             document = null
                             shizukuDocument = null
                         })
-                        if (database != null) StudioAttachmentChip(databaseName, StudioSymbol.Database, controlsEnabled,
+                        if (database != null) StudioAttachmentChip(databaseLabel, StudioSymbol.Database, controlsEnabled,
                             open = { previewDatabase = true }, remove = { database = null })
                     }
                 }
@@ -686,7 +700,7 @@ open class CodingActivity : ComponentActivity() {
                     }
                 }
                 val deliveryTitle = if (visibleRecord != null && visibleRecord.deliveryChangeId == visibleRecord.changeId &&
-                    latestTitle == displayText(visibleRecord.task)) "任务交付" else "对话最近交付"
+                    latestTitle == displayText(visibleRecord.task)) homeResources.getString(R.string.studio_home_delivery) else homeResources.getString(R.string.studio_home_last_delivery)
                 val projectScope = settings?.let { projectTaskScope(TaskMode.PROJECT, it) }
                 val gradleJobs: (() -> Unit)? = if (projectScope != null && gradleWorker.supportsJobs()) {
                     { showGradleJobs = true }
@@ -701,33 +715,33 @@ open class CodingActivity : ComponentActivity() {
                 val openLocalZip = rememberStudioLocalArchivePicker(report = { notice = it })
                 val openLocalMedia = rememberStudioLocalMediaPicker(report = { notice = it })
                 val tools = buildList {
-                    add(StudioProjectAction(StudioSymbol.Package, "本地预览 ZIP（不发送）", run = openLocalZip))
-                    add(StudioProjectAction(StudioSymbol.Play, "本地播放音视频（不发送）", run = openLocalMedia))
+                    add(StudioProjectAction(StudioSymbol.Package, homeResources.getString(R.string.studio_home_preview_zip), run = openLocalZip))
+                    add(StudioProjectAction(StudioSymbol.Play, homeResources.getString(R.string.studio_home_preview_media), run = openLocalMedia))
                     if (mode == TaskMode.PROJECT && project.uri != null) {
-                        add(StudioProjectAction(StudioSymbol.Layers, STUDIO_PROJECT_ROSTER, run = ::openProjectRoster))
+                        add(StudioProjectAction(StudioSymbol.Layers, homeResources.getString(R.string.studio_home_task_projects), run = ::openProjectRoster))
                         if (!wide) {
-                            add(StudioProjectAction(StudioSymbol.Files, "工程文件") { openProjectFile(null) })
-                            add(StudioProjectAction(StudioSymbol.Build, "构建 APK", run = ::localBuild))
+                            add(StudioProjectAction(StudioSymbol.Files, homeResources.getString(R.string.studio_home_project_files)) { openProjectFile(null) })
+                            add(StudioProjectAction(StudioSymbol.Build, homeResources.getString(R.string.studio_home_build_apk), run = ::localBuild))
                         }
-                        add(StudioProjectAction(StudioSymbol.Key, "构建签名 APK", run = ::buildManuallySigned))
-                        add(StudioProjectAction(StudioSymbol.Check, "构建预检", run = preflight))
-                        add(StudioProjectAction(StudioSymbol.Git, "变更审阅", run = review))
-                        add(StudioProjectAction(StudioSymbol.Download, "导入技能", !projectBusy, run = importSkill))
+                        add(StudioProjectAction(StudioSymbol.Key, homeResources.getString(R.string.studio_home_build_signed), run = ::buildManuallySigned))
+                        add(StudioProjectAction(StudioSymbol.Check, homeResources.getString(R.string.studio_home_preflight), run = preflight))
+                        add(StudioProjectAction(StudioSymbol.Git, homeResources.getString(R.string.studio_home_changes), run = review))
+                        add(StudioProjectAction(StudioSymbol.Download, homeResources.getString(R.string.studio_home_import_skill), !projectBusy, run = importSkill))
                         if (visibleRecord?.delivery != null) {
                             add(StudioProjectAction(StudioSymbol.Package, deliveryTitle) { showDelivery = true })
                         }
-                        if (gradleJobs != null) add(StudioProjectAction(StudioSymbol.Build, "Gradle 作业", run = gradleJobs))
+                        if (gradleJobs != null) add(StudioProjectAction(StudioSymbol.Build, homeResources.getString(R.string.studio_home_gradle_jobs), run = gradleJobs))
                     }
                     if (mode == TaskMode.CODE) {
-                        add(StudioProjectAction(StudioSymbol.Files, "工作区文件") { editFiles = true })
-                        add(StudioProjectAction(StudioSymbol.Play, "编译测试") {
+                        add(StudioProjectAction(StudioSymbol.Files, homeResources.getString(R.string.studio_home_workspace_files)) { editFiles = true })
+                        add(StudioProjectAction(StudioSymbol.Play, homeResources.getString(R.string.studio_home_compile_test)) {
                             drafting = false
                             enqueue("本机编译测试", TaskMode.CODE, RunKind.TEST)
                         })
                     }
                     if (approvalMode == ApprovalMode.FULL && (mode == TaskMode.CODE ||
                         (mode == TaskMode.PROJECT && project.uri != null))) {
-                        add(StudioProjectAction(StudioSymbol.Terminal, "运行工程脚本", !reserved) { editScript = true })
+                        add(StudioProjectAction(StudioSymbol.Terminal, homeResources.getString(R.string.studio_home_run_script), !reserved) { editScript = true })
                     }
                 }
                 var historyRevision by remember { mutableIntStateOf(0) }
@@ -791,7 +805,7 @@ open class CodingActivity : ComponentActivity() {
                         mode, project, if (showRecord) title else "",
                         if (showRecord) output else "", if (showRecord) reply else "",
                         running, task, ::changeTask, controlsEnabled,
-                        settings?.let { if (it.chatGpt == null) it.model else "ChatGPT 方案 · ${it.model}" },
+                        settings?.let { if (it.chatGpt == null) it.model else "${stringResource(R.string.studio_settings_plan)} · ${it.model}" },
                         displayedRecord?.run?.takeIf { running && it.kind == RunKind.MODEL }?.engine ?: defaultEngine,
                         resources = resourceActions, tools = tools, attachments = attachmentChips,
                         quote = quote, changeQuote = { drafts[inputKey] = drafts[inputKey].copy(quote = it) },
@@ -1414,11 +1428,10 @@ open class CodingActivity : ComponentActivity() {
         calendarPermissions.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
     @Composable
-    private fun selectedName(uri: Uri?, fallback: String): String = key(uri) {
-        val name by produceState(fallback) {
+    private fun selectedName(uri: Uri?, fallback: String): StudioAttachmentName = key(uri) {
+        val name by produceState(StudioAttachmentName.pending(fallback)) {
             if (uri != null) value = withContext(Dispatchers.IO) {
-                try { SelectedDocument.displayName(contentResolver, uri) }
-                catch (_: RuntimeException) { fallback }
+                StudioAttachmentName.read(fallback) { SelectedDocument.displayNameOrNull(contentResolver, uri) }
             }
         }
         name

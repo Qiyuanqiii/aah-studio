@@ -32,18 +32,21 @@ class StudioCalendarConfirmationDeviceTest : StudioUiFixture() {
         val before = permissions.map(app::checkSelfPermission)
         val locales = app.getSystemService(LocaleManager::class.java)
         val formerLocales = locales.applicationLocales
-        // P0 language host, if present, consumes this same real app choice; old baseline ignores it.
+        val formerSystem = locales.systemLocales.toLanguageTags()
+        // Keep the OS-provided Activity language opposite AAH’s private presentation language.
         val prefs = app.getSharedPreferences("studio-ui-language", Context.MODE_PRIVATE)
         val formerChoice = prefs.getString("choice", null)
         try {
             for ((tag, shot) in listOf("en" to "en", "zh-Hans" to "zh")) {
                 assertTrue(prefs.edit().putString("choice", tag).commit())
-                locales.applicationLocales = LocaleList.forLanguageTags(tag)
+                val hostTag = if (tag == "en") "zh-CN" else "en-US"
+                val hostLocales = LocaleList.forLanguageTags(hostTag)
+                locales.applicationLocales = hostLocales
                 val expected = app.createConfigurationContext(Configuration(app.resources.configuration).apply {
                     setLocale(Locale.forLanguageTag(tag))
                 })
                 val other = app.createConfigurationContext(Configuration(app.resources.configuration).apply {
-                    setLocale(if (tag == "en") Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH)
+                    setLocale(Locale.forLanguageTag(hostTag))
                 })
                 instrumentation.setInTouchMode(true)
                 val activity = instrumentation.startActivitySync(
@@ -51,22 +54,32 @@ class StudioCalendarConfirmationDeviceTest : StudioUiFixture() {
                 )
                 try {
                     instrumentation.waitForIdleSync()
+                    val labels = listOf(R.string.studio_calendar_create_title, R.string.studio_calendar_create_scope,
+                        R.string.studio_calendar_allow_once, R.string.studio_calendar_decline)
+                    fun assertHostUnchanged() {
+                        assertEquals(hostLocales.toLanguageTags(), locales.applicationLocales.toLanguageTags())
+                        assertEquals(formerSystem, locales.systemLocales.toLanguageTags())
+                        for (label in labels) {
+                            assertNotEquals(expected.getString(label), other.getString(label))
+                            assertEquals(other.getString(label), activity.getString(label))
+                        }
+                    }
+                    assertHostUnchanged()
                     runBlocking {
                         val answer = async(Dispatchers.Main) {
                             runCatching { suspendCoroutineUninterceptedOrReturn<String?> { StudioCalendarConfirmationFixture.request(app, fields, it) } }
                         }
-                        val title = R.string.studio_calendar_create_title
-                        find(expected.getString(title))
-                        assertFalse(current().any { it.matches(other.getString(title)) })
+                        for (label in labels) find(expected.getString(label))
+                        val nodes = current()
+                        for (label in labels) assertFalse(nodes.any { it.matches(other.getString(label)) })
                         find("Task-42")
                         find("desk-review")
                         find("2026-12-31 09:00 +08:00 → 2026-12-31 09:30 +08:00 · Asia/Shanghai")
-                        find(expected.getString(R.string.studio_calendar_create_scope))
-                        find(expected.getString(R.string.studio_calendar_allow_once))
                         capture("calendar-confirmation-$shot")
                         click(expected.getString(R.string.studio_calendar_decline))
                         assertTrue(answer.await().exceptionOrNull() is ToolApprovalDenied)
                     }
+                    assertHostUnchanged()
                 } finally {
                     instrumentation.runOnMainSync { activity.finish() }
                     instrumentation.waitForIdleSync()

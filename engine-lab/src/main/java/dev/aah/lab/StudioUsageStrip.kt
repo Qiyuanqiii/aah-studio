@@ -18,6 +18,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -40,16 +43,22 @@ internal fun StudioUsageStrip(record: StudioTaskRecord?) {
         val textWidth = maxWidth / LocalDensity.current.fontScale
         val compact = textWidth < 400.dp
         val stacked = textWidth < 300.dp && maxHeight >= 300.dp
-        val status = remember(record, compact) { studioUsageStatus(record, compact) }
+        val resources = LocalResources.current
+        val status = remember(record, compact, resources, LocalConfiguration.current) {
+            studioUsageStatus(record, compact, resources.usageText())
+        }
+        val latest = stringResource(if (compact) R.string.studio_home_usage_last else R.string.studio_home_usage_rate)
+        val cache = stringResource(if (compact) R.string.studio_home_usage_cache else R.string.studio_home_usage_hit)
+        val context = stringResource(R.string.studio_home_usage_context)
         val value = SpanStyle(color = colors.onSurface)
         val label = buildAnnotatedString {
-            append(if (compact) "最近 " else "最近输出 ")
+            append("$latest ")
             withStyle(value) { append(status.speed) }
-            append(if (compact) " · 缓存 " else " · 缓存命中 ")
+            append(" · $cache ")
             withStyle(value) { append(status.cache) }
             append(if (stacked) "\n" else " · ")
-            if (!compact) append("上下文 ")
-            appendInlineContent(CONTEXT_RING, "上下文")
+            if (!compact) append("$context ")
+            appendInlineContent(CONTEXT_RING, context)
             append(' ')
             withStyle(value) { append(status.context) }
         }

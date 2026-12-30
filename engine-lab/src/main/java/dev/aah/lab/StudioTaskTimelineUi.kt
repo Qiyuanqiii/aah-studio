@@ -95,10 +95,16 @@ internal fun StudioPublicWorkRecordCard(
     onExpanded: (Boolean) -> Unit,
     readPage: StudioWorkPageReader? = null,
     knownSavedWork: Boolean = false,
+    actualAttempt: Int? = null,
 ) {
-    val latest = attempts.lastOrNull()
-    if (latest == null && !knownSavedWork) return
-    val recent = latest?.steps?.lastOrNull()
+    val latest = attempts.currentWorkAttempt(actualAttempt)
+    if (latest == null && !knownSavedWork && attempts.isEmpty()) return
+    // Archived turns stay lazy when folded. Current cards share a read with expanded history.
+    val head = if (readPage != null && (actualAttempt != null || expanded))
+        StudioReadWorkHead(changeId, actualAttempt, latest, readPage) else StudioArchiveLoad<StudioPublicWorkPage>()
+    val device = currentDeviceReceipt(attempts, actualAttempt, head.page, expectsDurablePage = readPage != null)
+    val recent = latest?.steps?.lastOrNull()?.takeUnless { it.kind.isDeviceAction }
+    val summaryAttempt = latest ?: head.page?.attempts?.currentWorkAttempt(actualAttempt)
     var reviewing by remember(changeId) { mutableStateOf(false) }
     val toggleLabel = stringResource(if (expanded) R.string.studio_public_work_collapse else R.string.studio_public_work_expand)
     val visual = LocalStudioVisuals.current
@@ -115,7 +121,7 @@ internal fun StudioPublicWorkRecordCard(
                 StudioMark(StudioSymbol.Layers, Modifier.size(17.dp), MaterialTheme.colorScheme.primary)
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.studio_public_work_title), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-                    val summary = if (recent == null) latest?.attemptOutcomeTitle() else
+                    val summary = if (recent == null) summaryAttempt?.attemptOutcomeTitle()?.takeIf { device == null } else
                         stringResource(R.string.studio_public_work_status_pair, recent.displayTitle(), recent.state.displayTitle())
                     if (summary != null) Text(summary, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -123,18 +129,22 @@ internal fun StudioPublicWorkRecordCard(
                 StudioMark(StudioSymbol.Down, Modifier.size(14.dp).graphicsLayer { rotationZ = if (expanded) 180f else 0f },
                     MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            if (!expanded && device != null) {
+                StudioDeviceOutcomeSummary(device, Modifier.padding(start = 35.dp, end = 12.dp, bottom = 10.dp))
+            }
             if (expanded) {
                 // Use the enclosing conversation's scroll; this bounded inline list never takes focus.
                 Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
                     .testTag("studio-task-inline-work"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (readPage != null) {
-                        StudioInlineWorkHistory(changeId, attempts, readPage)
-                    } else if (latest != null) {
-                        StudioWorkAttemptHeading(latest)
-                        for (step in latest.steps.takeLast(INLINE_WORK_STEPS)) key(latest.number, step.id) {
-                            StudioPublicWorkRow(step, latest.number)
+                        StudioInlineWorkHistory(changeId, attempts, readPage, actualAttempt, head)
+                    } else if (attempts.isNotEmpty()) {
+                        val visible = latest ?: attempts.last()
+                        StudioWorkAttemptHeading(visible)
+                        for (step in visible.steps.takeLast(INLINE_WORK_STEPS)) key(visible.number, step.id) {
+                            StudioPublicWorkRow(step, visible.number)
                         }
-                        if (attempts.size > 1 || latest.steps.size > INLINE_WORK_STEPS) {
+                        if (attempts.size > 1 || visible.steps.size > INLINE_WORK_STEPS) {
                             TextButton(onClick = { reviewing = true }) { Text(stringResource(R.string.studio_public_work_view_all)) }
                         }
                     }
@@ -180,9 +190,14 @@ internal fun StudioWorkAttemptHeading(attempt: StudioPublicWorkAttempt) {
 
 @Composable
 internal fun StudioPublicWorkRow(entry: StudioPublicWorkStep, attempt: Int) {
+    if (entry.kind.isDeviceAction) {
+        StudioDeviceOutcomeSummary(entry, Modifier.fillMaxWidth().testTag("studio-progress-entry-$attempt-" + entry.id))
+        return
+    }
     val colors = MaterialTheme.colorScheme
     val symbol = when (entry.state) {
-        StudioPublicWorkState.WAITING, StudioPublicWorkState.UNCONFIRMED, StudioPublicWorkState.OBSERVED -> StudioSymbol.History
+        StudioPublicWorkState.WAITING, StudioPublicWorkState.UNCONFIRMED, StudioPublicWorkState.OBSERVED,
+        StudioPublicWorkState.SUBMITTED -> StudioSymbol.History
         StudioPublicWorkState.RUNNING -> StudioSymbol.Play
         StudioPublicWorkState.PASSED -> StudioSymbol.Check
         StudioPublicWorkState.FAILED, StudioPublicWorkState.BLOCKED -> StudioSymbol.Warning
@@ -213,7 +228,7 @@ private fun StudioPublicWorkStep.displayTitle(): String {
 }
 
 @Composable
-private fun StudioPublicWorkKind.displayTitle() = stringResource(when (this) {
+internal fun StudioPublicWorkKind.displayTitle() = stringResource(when (this) {
     StudioPublicWorkKind.READ_FILE -> R.string.studio_public_work_kind_read_file
     StudioPublicWorkKind.LIST_FILES -> R.string.studio_public_work_kind_list_files
     StudioPublicWorkKind.SEARCH -> R.string.studio_public_work_kind_search
@@ -247,6 +262,12 @@ private fun StudioPublicWorkKind.displayTitle() = stringResource(when (this) {
     StudioPublicWorkKind.MODEL_REQUEST -> R.string.studio_public_work_kind_model_request
     StudioPublicWorkKind.DIRECT_JUNIT -> R.string.studio_public_work_kind_direct_junit
     StudioPublicWorkKind.GENERIC_TOOL -> R.string.studio_public_work_kind_generic_tool
+    StudioPublicWorkKind.DEVICE_OPEN -> R.string.studio_device_work_open
+    StudioPublicWorkKind.DEVICE_CLICK -> R.string.studio_device_work_click
+    StudioPublicWorkKind.DEVICE_SET_ALARM -> R.string.studio_device_work_set_alarm
+    StudioPublicWorkKind.DEVICE_CANCEL_ALARM -> R.string.studio_device_work_cancel_alarm
+    StudioPublicWorkKind.DEVICE_ADD_EVENT -> R.string.studio_device_work_add_event
+    StudioPublicWorkKind.DEVICE_CANCEL_EVENT -> R.string.studio_device_work_cancel_event
 })
 
 @Composable
@@ -259,6 +280,7 @@ private fun StudioPublicWorkState.displayTitle() = stringResource(when (this) {
     StudioPublicWorkState.BLOCKED -> R.string.studio_public_work_state_blocked
     StudioPublicWorkState.UNCONFIRMED -> R.string.studio_public_work_state_unconfirmed
     StudioPublicWorkState.OBSERVED -> R.string.studio_public_work_state_observed
+    StudioPublicWorkState.SUBMITTED -> R.string.studio_device_work_submitted
 })
 
 @Composable

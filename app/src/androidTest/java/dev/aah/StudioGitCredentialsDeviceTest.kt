@@ -69,7 +69,7 @@ class StudioGitCredentialsDeviceTest : StudioUiFixture() {
     }
 
     private fun openForm() {
-        click("设置")
+        click(app.getString(R.string.studio_settings_title))
         val page = app.getString(R.string.studio_settings_git)
         scrollTo(page)
         click(page)

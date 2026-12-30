@@ -140,7 +140,24 @@ jobs:
           # Seed history only in this separate, newly created disposable AVD.
           avd-name: aah-message-save-ci
           force-avd-creation: true
-          script: bash tools/ci_emulator.sh --message-save
+          script: bash tools/ci_emulator.sh --message-save && python tools/ci_home_chrome.py
+      # Keep the ordinary and isolated saved-message suites on the default build. Compile
+      # a plan-enabled debug variant only for the separate offline label regression.
+      - name: Assemble plan-enabled debug APKs for label regression
+        run: ./gradlew --max-workers=3 --stacktrace -PlabAbi=x86_64 -PaahLocalChatGpt=true :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Verify configured plan label on an isolated credential-free phone and tablet
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          profile: pixel_5
+          ram-size: 4096M
+          disk-size: 4096M
+          disable-animations: true
+          avd-name: aah-home-plan-ci
+          force-avd-creation: true
+          script: python tools/ci_home_plan.py
       - name: Save interaction screenshots and instrumentation logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

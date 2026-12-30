@@ -2,6 +2,7 @@ package dev.aah
 
 import android.content.Context
 import android.view.accessibility.AccessibilityNodeInfo
+import android.os.Bundle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.aah.StudioPublicWorkRecordFixture.ISOLATED
 import dev.aah.StudioPublicWorkRecordFixture.ISOLATED_REPLY
@@ -24,7 +25,7 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
         val marks = app.getSharedPreferences("studio-message-bookmarks", Context.MODE_PRIVATE)
         val promptFile = File(app.noBackupFilesDir, "studio-prompts.json")
         check(marks.all.isEmpty() && !promptFile.exists()) { "Refusing to change existing bookmarks or prompts" }
-        StudioPublicWorkRecordFixture.createChronicle(app)
+        StudioPublicWorkRecordFixture.createMessageSelectionFixture(app)
         val old = """[{"id":"fixture-old","title":"Existing","category":"demo","body":"Keep this","starred":false}]"""
         check(promptFile.createNewFile())
         promptFile.writeText(old)
@@ -34,8 +35,13 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
         val template = app.getString(R.string.studio_message_as_template)
         fun bookmarkRefs() = marks.all.values.flatMap { (it as Set<*>).filterIsInstance<String>() }
         withStudio(phone = true) {
-            click("历史对话")
+            click(app.getString(R.string.studio_chat_history))
             click(ISOLATED)
+            find(ISOLATED_REPLY)
+            click(app.getString(R.string.studio_home_add_attachment))
+            find(app.getString(R.string.studio_home_bookmarks))
+            find(app.getString(R.string.studio_home_prompts))
+            back()
             find(ISOLATED_REPLY)
             openMessage(ISOLATED_REPLY)
             assertFalse(current().any { it.matches(mark) || it.matches(template) || it.matches("收藏回复") || it.matches("添加书签") })
@@ -45,12 +51,12 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             find(template)
             capture("message-save-choices")
             back()
-            find("复制全文")
+            find(app.getString(R.string.studio_message_copy))
             assertTrue(bookmarkRefs().isEmpty())
             assertEquals(old, promptFile.readText())
             click(save)
             click(mark)
-            find("任务指令")
+            find(app.getString(R.string.studio_home_task_input))
             val marked = bookmarkRefs().single()
             assertTrue(marked.startsWith("a:"))
             assertEquals(old, promptFile.readText())
@@ -61,7 +67,7 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             find(mark)
             assertFalse(current().any { it.matches(unmark) })
             back()
-            click("关闭消息操作")
+            back()
             openMessage(ISOLATED_REPLY)
             click(save)
             find(unmark)
@@ -74,36 +80,190 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             find(app.getString(R.string.studio_message_template_editor))
             scrollTo(save)
             click(save)
-            find("任务指令")
+            find(app.getString(R.string.studio_home_task_input))
             val saved = promptFile.readText()
             val prompts = JSONArray(saved)
             assertEquals(2, prompts.length())
             assertEquals(ISOLATED_REPLY, prompts.getJSONObject(0).getString("body"))
-            assertEquals("AAH 回复", prompts.getJSONObject(0).getString("category"))
+            assertEquals(app.getString(R.string.studio_template_reply_category), prompts.getJSONObject(0).getString("category"))
             assertEquals("fixture-old", prompts.getJSONObject(1).getString("id"))
             assertEquals("Keep this", prompts.getJSONObject(1).getString("body"))
             assertEquals(listOf(marked), bookmarkRefs())
         }
         withStudio(phone = true) {
-            click("历史对话")
+            click(app.getString(R.string.studio_chat_history))
             click(ISOLATED)
             openMessage(ISOLATED_REPLY)
             click(save)
             val saved = promptFile.readText()
             click(unmark)
-            find("任务指令")
+            find(app.getString(R.string.studio_home_task_input))
             assertTrue(bookmarkRefs().isEmpty())
             assertEquals(saved, promptFile.readText())
             find(ISOLATED_REPLY)
         }
     }
 
+    /** Runs after the guarded offline seeder, in a separate instrumentation invocation for each language. */
+    @Test fun localizedSurfacesKeepOriginalMessageText() {
+        assumeTrue(args.getString("studioSaveFixture") == "true")
+        val tag = requireNotNull(args.getString("studioSurfaceLocale"))
+        check(tag == "zh-CN" || tag == "en-US")
+        assertEquals(tag, app.resources.configuration.locales[0].toLanguageTag())
+        val zh = tag == "zh-CN"
+        fun label(chinese: String, english: String) = if (zh) chinese else english
+        fun shot(feature: String) = capture("locale-${if (zh) "zh" else "en"}-$feature")
+        val copy = label("复制全文", "Copy full text")
+        val save = label("保存", "Save")
+
+        val composerLabel = label("任务指令", "Task instructions")
+        val emptyHint = label("输入开发需求", "What would you like to build?")
+        val removeLabel = label("移除引用", "Remove quote")
+        val selectedReplyTitle = label("引用片段 · AAH", "Quoted selection · AAH")
+        val wholeSelfTitle = label("引用 · 我", "Quote · Me")
+        val selectedSelfTitle = label("引用片段 · 我", "Quoted selection · Me")
+        withStudio(phone = true, composerDescription = composerLabel) {
+            if (current().any { it.matches(label("打开导航", "Open navigation")) }) click(label("打开导航", "Open navigation"))
+            click(label("设置", "Settings"))
+            val appearance = label("主题", "Appearance")
+            scrollTo(appearance)
+            click(appearance)
+            for (theme in listOf(label("原生", "Native"), label("浅色", "Light"), label("深色", "Dark"),
+                    label("雾透", "Frosted glass"), label("速写本", "Sketchbook"))) {
+                find(theme) { it.radioControl() != null }
+            }
+            find(label("使用系统壁纸", "Use system wallpaper"))
+            assertFalse(current().any { it.matches(label("Native", "原生")) })
+            shot("appearance")
+            scrollTo(label("工作区壁纸", "Workspace wallpaper"))
+            click(app.getString(R.string.studio_settings_close))
+
+            click(label("历史对话", "Conversation history"))
+            click(ISOLATED)
+            find(ISOLATED_REPLY) // A locale switch must not translate chat content.
+            openMessage(ISOLATED_REPLY)
+            for (action in listOf(copy, label("引用整条消息", "Quote whole message"), save, label("分享", "Share"))) find(action)
+            assertFalse(current().any { it.matches(label("Copy full text", "复制全文")) ||
+                it.matches(label("选择文本", "Select text")) || it.matches(label("重新编辑", "Edit again")) })
+            shot("message-actions")
+            back()
+
+            val gesture = StudioSelectionGesture(instrumentation)
+            val originalTasks = StudioPublicWorkRecordFixture.taskIdentitySnapshot(app)
+            assertTrue("Missing the isolated seeded queue", originalTasks.isNotEmpty())
+            val draft = "Existing offline draft, no send"
+            fun editDraft(text: String) {
+                val field = requireNotNull(find(composerLabel) { it.control()?.isEditable == true }.control())
+                assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                }))
+            }
+            editDraft(draft)
+            find(draft)
+            if (gesture.keyboardVisible(ISOLATED_REPLY)) back()
+            // Do not compare against a guessed Android word boundary: actual drag handles decide it.
+            val part = gesture.selectAndDrag(ISOLATED_REPLY)
+            shot("native-selection")
+            gesture.quoteThroughVisibleToolbar(label("引用所选文字", "Quote selection")) { shot("native-quote-toolbar") }
+            find(selectedReplyTitle)
+            find(part)
+            shot("selection-draft")
+            assertFalse(current().any { it.matches(copy) })
+            find(draft)
+            assertEquals(originalTasks, StudioPublicWorkRecordFixture.taskIdentitySnapshot(app))
+            // Preserve the exact original English accessibility path. A successful
+            // ACTION_CLICK must actually remove the quote; never retry via touch.
+            // The Chinese case and remaining removals still exercise physical taps.
+            removeQuote(composerLabel, removeLabel, selectedReplyTitle, viaAccessibility = !zh)
+            find(draft)
+            assertEquals(originalTasks, StudioPublicWorkRecordFixture.taskIdentitySnapshot(app))
+            find(ISOLATED_REPLY) // The source was neither edited nor sent.
+            shot("selection-removed")
+
+            openMessage(ISOLATED_REPLY)
+            click(save)
+            find(label("标记原文", "Bookmark original"))
+            val asTemplate = label("存为模板", "Save as template")
+            find(asTemplate)
+            shot("save-destinations")
+            click(asTemplate)
+            find(label("存为提示词模板", "Save as prompt template"))
+            find(label("分类（选填）", "Category (optional)"))
+            find(label("添加变量", "Add variable"))
+            find(label("提示词内容", "Prompt text"))
+            click(label("关闭", "Close"))
+
+            openMessage(ISOLATED)
+            find(label("重新编辑", "Edit again"))
+            click(label("引用整条消息", "Quote whole message"))
+            find(wholeSelfTitle)
+            removeQuote(composerLabel, removeLabel, wholeSelfTitle)
+            find(draft)
+            if (gesture.keyboardVisible(ISOLATED)) back()
+            scrollTo(ISOLATED)
+            val userPart = gesture.selectAndDrag(ISOLATED)
+            gesture.quoteThroughAccessibility(ISOLATED)
+            find(selectedSelfTitle)
+            find(userPart)
+            find(draft)
+            removeQuote(composerLabel, removeLabel, selectedSelfTitle)
+            find(draft)
+            assertEquals(originalTasks, StudioPublicWorkRecordFixture.taskIdentitySnapshot(app))
+            // The locale runner exercises both languages sequentially on the same guarded fixture.
+            editDraft("")
+            find(emptyHint)
+
+            // A genuinely short (<100 characters), six-line question is rendered with a five-line
+            // bubble limit. Native Select all can still address the invisible backing characters.
+            val clippedPrompt = StudioPublicWorkRecordFixture.CLIPPED_PROMPT
+            check(clippedPrompt.length < 100 && clippedPrompt.lines().size > 5)
+            if (gesture.keyboardVisible(ISOLATED)) back()
+            click(label("历史对话", "Conversation history"))
+            click(StudioPublicWorkRecordFixture.CLIPPED_TITLE)
+            val full = label("查看完整指令", "View full prompt")
+            find(full)
+            editDraft(draft)
+            find(draft)
+            if (gesture.keyboardVisible(clippedPrompt)) back()
+            val selectAll = app.getString(android.R.string.selectAll) // system's actual native menu label
+            val clippedTitle = label("选区包含折叠内容", "Selection includes hidden text")
+            val clippedHint = label("请先查看完整指令，再选择需要引用的文字。当前草稿和引用保持不变。",
+                "Open the full prompt and select the text again. Your draft and quote are unchanged.")
+            gesture.assertFixedClippedPreview(clippedPrompt)
+            gesture.selectAllByTouch(clippedPrompt, selectAll)
+            gesture.assertFixedClippedPreview(clippedPrompt)
+            gesture.quoteThroughVisibleToolbar(label("引用所选文字", "Quote selection")) {}
+            find(clippedTitle)
+            find(clippedHint)
+            shot("clipped-selection-feedback")
+            click(label("取消", "Cancel"))
+            find(draft)
+            awaitQuoteRemoved(composerLabel, removeLabel)
+            assertEquals(originalTasks, StudioPublicWorkRecordFixture.taskIdentitySnapshot(app))
+
+            // Accessibility follows the same rejection path. Opening the full reader is explicit;
+            // neither rejecting the selection nor opening the full reader implicitly stages a quote.
+            gesture.assertFixedClippedPreview(clippedPrompt)
+            gesture.selectAllByTouch(clippedPrompt, selectAll)
+            gesture.assertFixedClippedPreview(clippedPrompt)
+            gesture.quoteThroughAccessibility(clippedPrompt)
+            find(clippedTitle)
+            click(full)
+            find(label("任务指令", "Task prompt"))
+            find(clippedPrompt)
+            click(label("关闭", "Close"))
+            find(draft)
+            awaitQuoteRemoved(composerLabel, removeLabel)
+            assertEquals(originalTasks, StudioPublicWorkRecordFixture.taskIdentitySnapshot(app))
+            editDraft("")
+            find(emptyHint)
+        }
+    }
+
     private fun openMessage(text: String) {
-        fun target(node: AccessibilityNodeInfo) = generateSequence(node) { it.parent }
-            .firstOrNull { it.isEnabled && it.isLongClickable && !it.isEditable }
-        scrollTo(text)
-        val node = find(text) { target(it) != null }
-        assertTrue("Long-press failed: $text", target(node)?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) == true)
-        find("复制全文")
+        val label = app.getString(if (text == ISOLATED) R.string.studio_message_more_self else R.string.studio_message_more_reply)
+        scrollTo(label)
+        tap(label) // 48dp pointer target; not a long press on the bubble or a synthetic menu callback.
+        find(app.getString(R.string.studio_message_copy))
     }
 }

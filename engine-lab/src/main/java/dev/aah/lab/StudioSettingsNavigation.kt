@@ -31,6 +31,8 @@ internal enum class SettingsPage(
     ROOT(R.string.studio_settings_title, StudioSymbol.Settings),
     THEME(R.string.studio_settings_theme, StudioSymbol.Palette, SettingsGroup.APPLICATION,
         R.string.studio_settings_theme_description),
+    LANGUAGE(R.string.studio_language_title, StudioSymbol.Device, SettingsGroup.APPLICATION,
+        R.string.studio_language_summary),
     ACCESSIBILITY(R.string.studio_settings_accessibility, StudioSymbol.Device, SettingsGroup.APPLICATION,
         R.string.studio_settings_accessibility_description),
     MODEL(R.string.studio_settings_model, StudioSymbol.Layers, SettingsGroup.MODEL_TOOLS,
@@ -59,14 +61,6 @@ internal enum class SettingsPage(
                 group.title to entries.filter { it.group == group && (it != PLAN || allowPlan) }
             }.filter { it.second.isNotEmpty() }
     }
-}
-
-private val StudioThemeMode.settingsThemeLabel: Int get() = when (this) {
-    StudioThemeMode.NATIVE -> R.string.studio_settings_theme_native
-    StudioThemeMode.LIGHT -> R.string.studio_settings_theme_light
-    StudioThemeMode.DARK -> R.string.studio_settings_theme_dark
-    StudioThemeMode.MIST -> R.string.studio_settings_theme_mist
-    StudioThemeMode.SKETCHBOOK -> R.string.studio_settings_theme_sketchbook
 }
 
 @Composable
@@ -98,7 +92,7 @@ internal fun StudioSettingsNavigation(
                         supporting = when {
                             item == SettingsPage.THEME -> stringResource(
                                 R.string.studio_settings_theme_summary,
-                                stringResource(LocalStudioVisuals.current.mode.settingsThemeLabel),
+                                stringResource(LocalStudioVisuals.current.mode.labelRes),
                                 stringResource(R.string.studio_settings_theme_description),
                             )
                             wide -> null

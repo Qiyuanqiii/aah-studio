@@ -81,7 +81,7 @@ internal fun StudioSavedConversationReply(
 @Composable
 internal fun StudioHistoricalConversation(
     source: StudioConversationSource, reader: StudioConversationReader,
-    onMessage: (String?, StudioMessage) -> Unit, onReadingArchive: () -> Unit,
+    actionsFor: (String?, StudioMessage) -> StudioMessageUiActions?, onReadingArchive: () -> Unit,
 ) {
     val cursors = reader.cursors
     val cursor = cursors.lastOrNull()
@@ -135,9 +135,7 @@ internal fun StudioHistoricalConversation(
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val question = remember(turn.task) { redactTaskText(turn.task) }
                 StudioArchivedMessageText(question) { pageText ->
-                    StudioPrompt(pageText, StudioMessage(question, fromUser = true), reader, turn.changeId) {
-                        onMessage(turn.changeId, it)
-                    }
+                    StudioPrompt(pageText, actionsFor(turn.changeId, StudioMessage(question, fromUser = true)), reader, turn.changeId)
                 }
                 if (turn.hasWork) {
                     var open by remember { mutableStateOf(false) }
@@ -154,11 +152,10 @@ internal fun StudioHistoricalConversation(
                         DeskBrandMark(24.dp)
                         Column(Modifier.weight(1f).bookmarkTarget(reader, turn.changeId, false).studioPhotoBacking(12.dp, 10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            StudioReplyAuthor(reader, turn.changeId)
                             val answer = remember(reply) { redactTaskText(reply) }
-                            StudioArchivedReply(answer, reader, turn.changeId) {
-                                onMessage(turn.changeId, StudioMessage(answer, fromUser = false))
-                            }
+                            val actions = actionsFor(turn.changeId, StudioMessage(answer, fromUser = false))
+                            StudioReplyAuthor(reader, turn.changeId, actions)
+                            StudioArchivedReply(answer, reader, turn.changeId, actions)
                         }
                     }
                 }
@@ -178,13 +175,13 @@ internal fun StudioArchivedMessageText(text: String, content: @Composable (Strin
 
 @Composable
 internal fun StudioArchivedReply(
-    text: String, reader: StudioConversationReader?, turn: String?, onActions: (() -> Unit)? = null,
+    text: String, reader: StudioConversationReader?, turn: String?, actions: StudioMessageUiActions? = null,
 ) {
     val pages = remember(text) { studioArchivedReplyPages(text) }
     val initial = if (reader != null && turn != null) reader.section(turn) else 0
     StudioMessageSections(text, pages.size, initialPage = initial) { section ->
         if (reader != null && turn != null && pages.size > 1) SideEffect { reader.sections[turn] = section }
-        StudioReply(pages[section], onActions, allowCodeCopy = onActions != null)
+        StudioReply(pages[section], actions, allowCodeCopy = actions != null)
     }
 }
 
@@ -227,18 +224,45 @@ internal fun StudioSavedWorkExists(id: String, readPage: StudioWorkPageReader?, 
     return exists
 }
 
+/** One bounded read shared by the folded receipt and expanded latest page. */
+@Composable
+internal fun StudioReadWorkHead(
+    changeId: String,
+    actualAttempt: Int?,
+    preview: StudioPublicWorkAttempt?,
+    readPage: StudioWorkPageReader,
+): StudioArchiveLoad<StudioPublicWorkPage> {
+    val newestPreview by rememberUpdatedState(preview)
+    val request by key(changeId, actualAttempt, readPage) {
+        produceState(StudioArchiveLoad<StudioPublicWorkPage>()) {
+            snapshotFlow { newestPreview }.conflate().collect {
+                value = try {
+                    StudioArchiveLoad(page = readPage(null))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    StudioArchiveLoad(unavailable = true)
+                }
+                delay(120)
+            }
+        }
+    }
+    return request
+}
+
 @Composable
 internal fun StudioInlineWorkHistory(
     changeId: String,
     preview: List<StudioPublicWorkAttempt>,
     readPage: StudioWorkPageReader,
+    actualAttempt: Int?,
+    head: StudioArchiveLoad<StudioPublicWorkPage>,
 ) {
-    var cursors by remember(changeId, readPage) { mutableStateOf(listOf<StudioPublicWorkCursor?>(null)) }
+    var cursors by remember(changeId, readPage, actualAttempt) { mutableStateOf(listOf<StudioPublicWorkCursor?>(null)) }
     val cursor = cursors.last()
-    val newestPreview by rememberUpdatedState(preview.lastOrNull())
-    val request by key(changeId, readPage, cursor) {
-        produceState(StudioArchiveLoad<StudioPublicWorkPage>()) {
-            suspend fun reload() {
+    val request = if (cursor == null) head else {
+        val older by key(changeId, readPage, actualAttempt, cursor) {
+            produceState(StudioArchiveLoad<StudioPublicWorkPage>()) {
                 value = try {
                     StudioArchiveLoad(page = readPage(cursor))
                 } catch (cancelled: CancellationException) {
@@ -247,28 +271,12 @@ internal fun StudioInlineWorkHistory(
                     StudioArchiveLoad(unavailable = true)
                 }
             }
-            if (cursor == null) {
-                // Only the head moves while new steps land. Read the real index after changes,
-                // not just the last four ephemeral rows; older pages keep their original cursor.
-                snapshotFlow { newestPreview }.conflate().collect {
-                    reload()
-                    delay(120)
-                }
-            } else reload()
         }
+        older
     }
     val page = request.page
-    val archived = page?.attempts.orEmpty()
-    // The durable projection renders in-flight steps as unconfirmed after process death.
-    // Merge the newest bounded live preview only in the newest page of this matching turn.
-    val latestPreview = preview.lastOrNull()?.takeIf { cursor == null }
-    val work = if (latestPreview == null) archived else {
-        val same = archived.firstOrNull { it.number == latestPreview.number }
-        val steps = (same?.steps.orEmpty() + latestPreview.steps.takeLast(4))
-            .associateBy(StudioPublicWorkStep::id).values.sortedBy(StudioPublicWorkStep::id)
-        (archived.filterNot { it.number == latestPreview.number } +
-            latestPreview.copy(steps = steps, outcome = latestPreview.outcome ?: same?.outcome)).sortedBy { it.number }
-    }
+    val work = if (cursor == null) reconcileWorkHead(page, preview.currentWorkAttempt(actualAttempt))
+        else page?.attempts.orEmpty()
     if (request.unavailable) {
         Text(stringResource(R.string.studio_public_work_work_unavailable), style = MaterialTheme.typography.bodySmall)
     } else if (page == null && work.isEmpty()) {

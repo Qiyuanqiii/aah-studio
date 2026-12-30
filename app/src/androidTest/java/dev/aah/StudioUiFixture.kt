@@ -1,5 +1,7 @@
 package dev.aah
 
+import dev.aah.lab.R
+
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.graphics.Bitmap
@@ -22,7 +24,8 @@ abstract class StudioUiFixture {
     protected val app = instrumentation.targetContext
     protected val ui by lazy { instrumentation.uiAutomation }
 
-    protected fun withStudio(phone: Boolean = false, block: () -> Unit) {
+    protected fun withStudio(phone: Boolean = false, composerDescription: String = app.getString(R.string.studio_home_task_input),
+        block: () -> Unit) {
         assumeTrue(args.getString("studioUi") == "true")
         if (phone) assumeTrue(app.resources.configuration.screenWidthDp < 600)
         // A previous ACTION_FOCUS can leave the display in keyboard mode across test runs.
@@ -32,7 +35,7 @@ abstract class StudioUiFixture {
             Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
         try {
-            find("任务指令")
+            find(composerDescription)
             block()
         } catch (failure: Throwable) {
             // Keep the failing screen before finishing the activity. Preserve the original assertion.
@@ -147,12 +150,50 @@ abstract class StudioUiFixture {
         ui.waitForIdle(180, 5000)
     }
 
+    /**
+     * Accessibility ACTION_CLICK reports dispatch, not completion of Compose's next frame.
+     * Keep negative UI assertions strict: wait for the live composer and both quote
+     * indicators to remain absent together, rather than querying a stale tree once.
+     */
+    protected fun awaitQuoteRemoved(composer: String, remove: String, title: String? = null) {
+        var absentSince: Long? = null
+        val deadline = SystemClock.uptimeMillis() + 12_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            val nodes = current()
+            val ready = nodes.any { it.matches(composer) && it.control()?.isEditable == true } &&
+                nodes.none { it.matches(remove) || (title != null && it.matches(title)) }
+            val now = SystemClock.uptimeMillis()
+            absentSince = if (ready) absentSince ?: now else null
+            if (absentSince?.let { now - it >= 350 } == true) return
+            SystemClock.sleep(80)
+        }
+        error("Quote removal did not settle in the visible composer: $remove / $title")
+    }
+
+    /**
+     * Exercise exactly one removal through the chosen input mode on the same visible button.
+     * The accessibility path must never fall back to touch if dispatch or removal fails.
+     */
+    protected fun removeQuote(composer: String, remove: String, title: String, viaAccessibility: Boolean = false) {
+        find(title)
+        if (viaAccessibility) {
+            // Require the same reachable 48dp close control as the touch test before
+            // dispatching ACTION_CLICK. Then verify the actual outcome independently.
+            assertEquals("Quote close button moved before accessibility action",
+                settledBounds(remove) { it.isEnabled }, target(remove))
+            click(remove)
+        } else {
+            tap(remove)
+        }
+        awaitQuoteRemoved(composer, remove, title)
+    }
+
     // Drafts survive Activity.finish() and the CI phone/tablet profiles share one install.
     // Only remove the draft created by the current scenario, through the composer.
     protected fun clearComposerDraft() {
-        click("添加附件")
-        click("清空草稿")
-        find("已清空草稿")
+        click(app.getString(R.string.studio_home_add_attachment))
+        click(app.getString(R.string.studio_home_clear_draft))
+        find(app.getString(R.string.studio_home_draft_cleared))
     }
 
     protected fun back() {

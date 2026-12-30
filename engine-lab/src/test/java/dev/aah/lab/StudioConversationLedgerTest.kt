@@ -255,6 +255,27 @@ class StudioConversationLedgerTest {
         assertEquals((1L..32L).toList(), allSteps(StudioTaskStore(file), record).map { it.id })
     }
 
+    @Test fun coldStoreReconcilesDurableDeviceOutcomeWhenCheckpointWasInterrupted() {
+        val file = File(folders.newFolder(), "studio-task.json")
+        val store = StudioTaskStore(file)
+        val execution = StudioTaskExecution(store, StudioTaskRecord(scope, "cold receipt", run = active))
+        execution.start()
+        val timeline = StudioTaskTimeline { store.recordDisplayWork(execution.record, 1, it) }
+        val id = timeline.begin(StudioDeviceAction.OPEN.kind.title, StudioTimelineState.RUNNING)
+        execution.recordPublicWork(StudioPublicWorkAttempt.capture(1, timeline.state.value.rows))
+        // Do not save another preview checkpoint, exactly as on a process death between writes.
+        assertTrue(timeline.finish(id, StudioTimelineState.SUBMITTED))
+        val cold = StudioTaskStore(file)
+        val saved = requireNotNull(cold.load(scope, execution.record.sessionId))
+        val preview = saved.publicWorkForConversation(null)
+        val before = file.readText()
+        assertEquals(StudioPublicWorkState.UNCONFIRMED, preview.single().steps.single().state)
+        val page = cold.publicWorkPage(scope, saved.sessionId, saved.changeId)
+        assertEquals(StudioPublicWorkState.SUBMITTED, currentDeviceReceipt(preview, 1, page, true)?.state)
+        assertEquals(StudioPublicWorkState.SUBMITTED, reconcileWorkHead(page, preview.single()).single().steps.single().state)
+        assertEquals(before, file.readText())
+    }
+
     private fun allSteps(store: StudioTaskStore, record: StudioTaskRecord): List<StudioPublicWorkStep> {
         val pages = mutableListOf<StudioPublicWorkPage>()
         var before: StudioPublicWorkCursor? = null

@@ -1,5 +1,6 @@
 package dev.aah.lab
 
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
@@ -7,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -19,13 +21,11 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun StudioPrompt(
-    text: String, message: StudioMessage?, reader: StudioConversationReader?, turn: String?,
-    onMessage: (StudioMessage) -> Unit,
+    text: String, actions: StudioMessageUiActions?, reader: StudioConversationReader?, turn: String?,
 ) {
     val visual = LocalStudioVisuals.current
     val shape = when (visual.mode) {
@@ -33,33 +33,45 @@ internal fun StudioPrompt(
         StudioThemeMode.SKETCHBOOK -> RoundedCornerShape(12.dp, 9.dp, 2.dp, 10.dp)
         else -> RoundedCornerShape(18.dp)
     }
+    val visible = remember(text) { AnnotatedString(redactTaskText(text)) }
     var reading by rememberSaveable(text) { mutableStateOf(false) }
     var clipped by remember(text) { mutableStateOf(false) }
+    var hiddenQuote by remember(text, actions?.message?.sourceTurn) { mutableStateOf(false) }
     val marked = reader != null && turn != null && StudioBookmark(turn, true) in reader.bookmarks.items
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
         if (marked) {
-            StudioMark(StudioSymbol.StarFilled, Modifier.size(16.dp), MaterialTheme.colorScheme.primary, "已加书签")
+            StudioMark(StudioSymbol.StarFilled, Modifier.size(16.dp), MaterialTheme.colorScheme.primary, stringResource(R.string.studio_message_marked))
         }
+        if (actions != null) StudioMessageMore(actions)
         Surface(
-            modifier = Modifier.padding(start = if (marked) 10.dp else 26.dp).widthIn(max = 520.dp)
+            modifier = Modifier.weight(1f, fill = false).padding(start = if (actions != null || marked) 0.dp else 26.dp).widthIn(max = 520.dp)
                 .bookmarkTarget(reader, turn, true).studioInkFrame(shape),
             shape = shape,
             color = visual.bubble,
             contentColor = if (visual.mode == StudioThemeMode.NATIVE) visual.onSelection else visual.colors.onSurface,
             border = if (visual.bubbleBorder.alpha > 0f) BorderStroke(1.dp, visual.bubbleBorder) else null,
         ) {
-            val menu = if (message == null) Modifier else Modifier.messageMenu { onMessage(message) }
-            Column(menu.padding(horizontal = 16.dp, vertical = 11.dp)) {
-                Text(text, style = MaterialTheme.typography.bodyLarge,
-                    maxLines = 5, overflow = TextOverflow.Ellipsis,
-                    onTextLayout = { clipped = it.hasVisualOverflow })
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 11.dp)) {
+                StudioSelectableMessageText(visible, MaterialTheme.typography.bodyLarge, maxLines = 5,
+                    onClipped = { clipped = it },
+                    onClippedSelection = { hiddenQuote = true }, onSelection = actions?.selectionHandler())
                 if (clipped) TextButton(
                     onClick = { reading = true }, modifier = Modifier.align(Alignment.End),
-                ) { Text(if (message == null) "查看指令预览" else "查看完整指令") }
+                ) { Text(if (actions == null) stringResource(R.string.studio_message_prompt_preview) else stringResource(R.string.studio_message_prompt_full)) }
             }
         }
     }
-    if (reading) StudioTextDialog("任务指令", StudioSymbol.Chat, message?.text ?: text) { reading = false }
+    if (hiddenQuote) AlertDialog(
+        onDismissRequest = { hiddenQuote = false },
+        title = { Text(stringResource(R.string.studio_message_selection_clipped_title)) },
+        text = { Text(stringResource(R.string.studio_message_selection_clipped_hint)) },
+        dismissButton = { TextButton(onClick = { hiddenQuote = false }) { Text(stringResource(R.string.studio_cancel)) } },
+        confirmButton = { TextButton(onClick = { hiddenQuote = false; reading = true }) {
+            Text(stringResource(R.string.studio_message_prompt_full))
+        } },
+    )
+    if (reading) StudioTextDialog(stringResource(R.string.studio_message_prompt_title), StudioSymbol.Chat,
+        actions?.message?.text ?: visible.text, onSelection = actions?.selectionHandler { reading = false }) { reading = false }
 }
 
 @Composable
@@ -68,6 +80,7 @@ internal fun StudioTextDialog(
     symbol: StudioSymbol,
     text: String,
     follow: Boolean = false,
+    onSelection: ((String) -> Unit)? = null,
     onClose: () -> Unit,
 ) {
     val scroll = rememberScrollState()
@@ -78,7 +91,7 @@ internal fun StudioTextDialog(
         if (follow && scroll.value >= lastEnd && !scroll.isScrollInProgress) scroll.scrollTo(end)
         lastEnd = end
     }
-    ToolDialogFrame(title, symbol, onClose) {
+    ToolDialogFrame(title, symbol, onClose, dismissLabel = stringResource(R.string.studio_close)) {
         val visual = LocalStudioVisuals.current
         val terminal = symbol == StudioSymbol.Terminal
         if (terminal) Column(Modifier.fillMaxSize().background(visual.terminal)
@@ -89,9 +102,9 @@ internal fun StudioTextDialog(
             }
         } else Column(Modifier.fillMaxSize().padding(vertical = 16.dp)) {
             StudioArchivedMessageText(text) { part ->
-                SelectionContainer(Modifier.fillMaxWidth().weight(1f)) {
-                    Text(part, Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                        style = MaterialTheme.typography.bodyLarge)
+                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+                    StudioSelectableMessageText(remember(part) { AnnotatedString(part) }, MaterialTheme.typography.bodyLarge,
+                        Modifier.fillMaxWidth(), onSelection = onSelection)
                 }
             }
         }
@@ -185,24 +198,26 @@ internal fun StudioReply(text: String) {
 
 @Composable
 internal fun StudioReply(
-    blocks: List<ReplyBlock>, onActions: (() -> Unit)? = null, allowCodeCopy: Boolean = true,
+    blocks: List<ReplyBlock>, actions: StudioMessageUiActions? = null, allowCodeCopy: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
     val literal = SpanStyle(fontFamily = FontFamily.Monospace, color = colors.onPrimaryContainer,
         background = colors.primaryContainer.copy(alpha = .62f))
     val content: @Composable () -> Unit = {
-        val modifier = if (onActions == null) Modifier else Modifier.messageMenu(onActions)
-        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             for (block in blocks) {
                 if (block.code) {
-                    // Live replies can be copied, but only offer files for a complete display copy.
-                    StudioReplyCode(block, allowCodeCopy, allowSave = onActions != null)
+                    if (actions == null) StudioReplyCode(block, allowCodeCopy, allowSave = false)
+                    else SelectionContainer { StudioReplyCode(block, allowCodeCopy, allowSave = true) }
                 } else {
                     val body = remember(block.content, literal) { replyStyles(block.content, literal) }
-                    Text(body, style = MaterialTheme.typography.bodyMedium)
+                    if (actions == null) Text(body, style = MaterialTheme.typography.bodyMedium)
+                    else StudioSelectableMessageText(body, MaterialTheme.typography.bodyMedium, Modifier.fillMaxWidth(),
+                        onSelection = actions.selectionHandler())
                 }
             }
         }
     }
-    if (onActions == null) SelectionContainer { content() } else content()
+    // Keep selection across prose/code on live, read-only responses; they cannot stage a draft quote.
+    if (actions == null) SelectionContainer { content() } else content()
 }

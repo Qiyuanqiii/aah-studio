@@ -3,6 +3,7 @@ package dev.aah;
 import android.content.Context;
 import dev.aah.lab.ModelReasoningEffort;
 import dev.aah.lab.ModelVault;
+import dev.aah.lab.StudioDeviceAction;
 import dev.aah.lab.StudioLiveProgress;
 import dev.aah.lab.StudioQueue;
 import dev.aah.lab.ProviderSettings;
@@ -47,10 +48,22 @@ final class StudioPublicWorkRecordFixture {
     static final String LIVE = "实时长工作记录夹具";
     static final String FOURTH_REPLY = "第四轮合成答复";
     static final String ISOLATED_REPLY = "独立会话合成答复";
+    static final String CLIPPED_TITLE = "Clipped quote fixture";
+    static final String CLIPPED_PROMPT = CLIPPED_TITLE + "\nline two\nline three\nline four\nline five\nsix hidden";
     private static final String ENDPOINT = "https://fixture.invalid";
     private static final String MODEL = "work-record-fixture";
 
     private StudioPublicWorkRecordFixture() {}
+
+    // Snapshot the actual persisted queue (including archived turns) without running any provider.
+    static java.util.List<String> taskIdentitySnapshot(Context context) {
+        java.util.List<String> rows = new java.util.ArrayList<>();
+        for (StudioTaskRecord task : new StudioTaskStore(new File(context.getFilesDir(), "studio-task.json")).tasks()) {
+            rows.add(task.getChangeId() + "|" + task.getStatus().name() + "|" + task.getTask());
+        }
+        java.util.Collections.sort(rows);
+        return rows;
+    }
 
     static File create(Context context) throws Exception {
         File file = new File(context.getFilesDir(), "studio-task.json");
@@ -113,6 +126,14 @@ final class StudioPublicWorkRecordFixture {
     }
 
     static File createChronicle(Context context, String isolatedReply) throws Exception {
+        return createChronicle(context, isolatedReply, false);
+    }
+
+    static File createMessageSelectionFixture(Context context) throws Exception {
+        return createChronicle(context, ISOLATED_REPLY, true);
+    }
+
+    private static File createChronicle(Context context, String isolatedReply, boolean withClippedPrompt) throws Exception {
         File file = new File(context.getFilesDir(), "studio-task.json");
         ModelVault vault = new ModelVault(context);
         if (file.exists() || new File(context.getFilesDir(), "task-history").exists()
@@ -156,12 +177,54 @@ final class StudioPublicWorkRecordFixture {
             finish(execution, work, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED, answers[round]);
             previous = execution.getRecord();
         }
+        if (withClippedPrompt) {
+            StudioTaskExecution clipped = start(context, store, CLIPPED_PROMPT);
+            StudioTaskTimeline clippedSteps = new StudioTaskTimeline();
+            observed(clippedSteps, "read_skill", true, SECRET);
+            finish(clipped, clippedSteps, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED, "Offline fixture reply");
+        }
         StudioTaskExecution isolated = start(context, store, ISOLATED);
         StudioTaskTimeline isolatedSteps = new StudioTaskTimeline();
         observed(isolatedSteps, "read_skill", true, SECRET);
         finish(isolated, isolatedSteps, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED, isolatedReply);
         vault.save(new ProviderSettings(ENDPOINT, MODEL, "synthetic-no-real-key", ModelReasoningEffort.DEFAULT, null));
         return file;
+    }
+
+    static final String DEVICE_RECEIPT_TITLE = "设备回执离线示例";
+
+    /** Add only to the exact disposable profile already seeded by the dedicated message fixture. */
+    static void addDeviceReceiptExample(Context context, boolean seed) throws Exception {
+        var profile = new ModelVault(context).load();
+        var file = new File(context.getFilesDir(), "studio-task.json");
+        if (profile == null || !ENDPOINT.equals(profile.getBase()) || !MODEL.equals(profile.getModel())
+                || !"synthetic-no-real-key".equals(profile.getKey()) || !file.isFile()) {
+            throw new IllegalStateException("Existing isolated offline fixture required");
+        }
+        String before = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+        if (!before.contains(ISOLATED) || before.contains(DEVICE_RECEIPT_TITLE) == seed) {
+            throw new IllegalStateException("Not the isolated device-receipt fixture for this pass");
+        }
+        if (!seed) return; // read the existing isolated record, never dispatch or create it again
+        var store = new StudioTaskStore(file);
+        var execution = start(context, store, DEVICE_RECEIPT_TITLE);
+        var timeline = new StudioTaskTimeline(entry -> {
+            store.recordDisplayWork(execution.getRecord(), 1, entry);
+            return Unit.INSTANCE;
+        });
+        String pkg = "org.example.syntheticprivate";
+        for (String status : new String[] {"OPENED", "OPEN_NOT_VERIFIED", "HANDED_OFF"}) {
+            var action = StudioDeviceAction.OPEN;
+            long row = timeline.begin(action.getKind().getTitle(), StudioTimelineState.RUNNING);
+            String payload = new JSONObject().put("status", status).put("app", pkg)
+                    .put("returned_to_aah", false).toString();
+            String wire = new JSONObject().put("success", true).put("contentItems", new org.json.JSONArray()
+                    .put(new JSONObject().put("type", "inputText").put("text", payload))).toString();
+            var state = action.hostOutcome((JsonObject) Json.Default.parseToJsonElement(wire));
+            if (!timeline.finish(row, state)) throw new IllegalStateException("Missing device receipt");
+        }
+        finish(execution, timeline, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED, "离线示例已保存。");
+        if (new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).contains(pkg)) throw new IllegalStateException("Private target leaked");
     }
 
     static LiveChronicle workWhileOpen(Context context) throws Exception {
@@ -235,12 +298,12 @@ final class StudioPublicWorkRecordFixture {
     private static StudioTaskExecution start(Context context, StudioTaskStore store, String title) throws IOException {
         Path seed = Files.createTempFile(context.getCacheDir().toPath(), "public-work-", ".json");
         String checkpoint = String.format(Locale.ROOT, """
-            {"mode":"CODE","endpoint":"%s/responses","model":"%s","task":"%s","status":"RUNNING","restarted":false,
+            {"mode":"CODE","endpoint":"%s/responses","model":"%s","task":%s,"status":"RUNNING","restarted":false,
             "history":[],"receipts":[],"run":{"kind":"MODEL","project":"fixture","approval":"REQUEST",
             "engine":"KOTLIN","limit":48,"minutes":30,"rounds":3,"queued":0,"phase":"ACTIVE","attempt":1,
             "elapsed":0,"requests":0,"tokens":0,"repairs":0,"reason":"","step":"","log":"",
             "pending":{},"executed":{},"child":"","evidence":{}}}
-            """, ENDPOINT, MODEL, title);
+            """, ENDPOINT, MODEL, JSONObject.quote(title));
         Files.write(seed, checkpoint.getBytes(StandardCharsets.UTF_8));
         StudioTaskRecord record = Objects.requireNonNull(new StudioTaskStore(seed.toFile()).load());
         StudioTaskExecution execution = new StudioTaskExecution(store, record, saved -> Unit.INSTANCE);

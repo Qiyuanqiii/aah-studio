@@ -58,7 +58,7 @@ class StudioProviderSummarySettingsDeviceTest : StudioUiFixture() {
         scrollTo(label)
         assertFalse(selected())
         click(app.getString(R.string.studio_settings_close))
-        find("任务指令")
+        find(app.getString(R.string.studio_home_task_input))
     }
 
     @Test fun syntheticSummaryUsesProductionConversationCard() {
@@ -114,18 +114,18 @@ class StudioProviderSummarySettingsDeviceTest : StudioUiFixture() {
     }
 
     private fun chooseEngine(name: String) {
-        click("设置")
+        click(app.getString(R.string.studio_settings_title))
         val enginePage = app.getString(R.string.studio_settings_engine)
         scrollTo(enginePage)
         click(enginePage)
         if (!radio(name).chosen()) selectRadio(name)
         click(app.getString(R.string.studio_settings_close))
-        find("任务指令")
+        find(app.getString(R.string.studio_home_task_input))
     }
 
     private fun openModel() {
-        if (current().any { it.matches("打开导航") }) click("打开导航")
-        click("设置")
+        if (current().any { it.matches(app.getString(R.string.studio_open_navigation)) }) click(app.getString(R.string.studio_open_navigation))
+        click(app.getString(R.string.studio_settings_title))
         val modelPage = app.getString(R.string.studio_settings_model)
         scrollTo(modelPage)
         click(modelPage)
@@ -136,7 +136,7 @@ class StudioProviderSummarySettingsDeviceTest : StudioUiFixture() {
         val saveModel = app.getString(R.string.studio_settings_save_model)
         scrollTo(saveModel)
         click(saveModel)
-        find("任务指令")
+        find(app.getString(R.string.studio_home_task_input))
     }
 
     private fun edit(label: String, value: String) {

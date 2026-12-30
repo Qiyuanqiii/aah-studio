@@ -1,5 +1,7 @@
 package dev.aah
 
+import dev.aah.lab.R
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -60,8 +62,8 @@ class StudioRelatedAssetsDeviceTest : StudioUiFixture() {
                 suspendCoroutineUninterceptedOrReturn<Unit> { StudioOfflinePreviewFixture.open(app, project, name, it) }
             }
             withStudio(phone = true) {
-                click("工程")
-                click("工程文件")
+                click(app.getString(R.string.studio_home_projects))
+                click(app.getString(R.string.studio_home_project_files))
                 click("scene")
                 click("index.html")
                 find("HTML 预览")
@@ -101,7 +103,7 @@ class StudioRelatedAssetsDeviceTest : StudioUiFixture() {
         StudioOfflinePreviewFixture.versionsWithFiles(app, uri, name, files("#bf642b", "#54a52c"),
             files("#136dae", "#c82c77")).use {
             withStudio(phone = true) {
-                click("作品")
+                click(app.getString(R.string.studio_home_library))
                 click(name)
                 val allVersions = listOf(Color.rgb(19, 109, 174) to Color.rgb(200, 44, 119),
                     Color.rgb(191, 100, 43) to Color.rgb(84, 165, 44))

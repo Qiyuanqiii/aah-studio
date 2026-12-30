@@ -80,6 +80,29 @@ class StudioMessageActionTest {
         assertEquals("继续\n\n引用 AAH 的回复（仅作上下文）：\n> 答复", studioInstruction("  继续  ", message))
     }
 
+    @Test fun selectedRangeKeepsRoleAndWhitespaceButNeverSendsUnselectedTextOrTurnId() {
+        val source = StudioMessage("before  first\n second 🟣  after", fromUser = true, sourceTurn = "test-turn-id")
+        val selected = "  first\n second 🟣  "
+        val quote = requireNotNull(source.selectedQuote(selected))
+        assertEquals(selected, quote.text)
+        assertEquals(source.sourceTurn, quote.sourceTurn)
+        assertTrue(quote.fromUser && quote.isSelection)
+        assertEquals("", studioInstruction("", quote))
+        assertEquals("Why?\n\n引用我之前的消息（仅作上下文）：\n>   first\n>  second 🟣  ", studioInstruction("Why?", quote))
+        assertEquals("before  first\n second 🟣  after", source.text)
+        assertFalse(source.asQuote().isSelection)
+    }
+
+    @Test fun credentialFilteringAndHardSelectionLimitDoNotReplaceSelectionWithAnImplicitWholeQuote() {
+        val source = StudioMessage("x".repeat(30_000), fromUser = false)
+        assertNull(source.selectedQuote(""))
+        assertNull(source.selectedQuote("  \n "))
+        assertNull(source.selectedQuote("x".repeat(QUOTE_LIMIT - 1) + "🟣"))
+        assertEquals("x".repeat(QUOTE_LIMIT - 2) + "🟣",
+            source.selectedQuote("x".repeat(QUOTE_LIMIT - 2) + "🟣")?.text)
+        assertEquals("[credential]", source.selectedQuote("Bearer invisible")?.text)
+    }
+
     @Test fun everyQuotedLineStaysInsideTheBlock() {
         val quote = StudioMessage("第一行\r\n\r最后一行", true).asQuote()
         val result = studioInstruction("新问题", quote)

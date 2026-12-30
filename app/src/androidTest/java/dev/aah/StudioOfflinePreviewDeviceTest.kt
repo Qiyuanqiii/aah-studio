@@ -1,5 +1,7 @@
 package dev.aah
 
+import dev.aah.lab.R
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -42,8 +44,8 @@ class StudioOfflinePreviewDeviceTest : StudioUiFixture() {
                 suspendCoroutineUninterceptedOrReturn<Unit> { StudioOfflinePreviewFixture.open(app, project, name, it) }
             }
             withStudio(phone = true) {
-                click("工程")
-                click("工程文件")
+                click(app.getString(R.string.studio_home_projects))
+                click(app.getString(R.string.studio_home_project_files))
                 for (directory in listOf("app", "src", "main", "assets")) click(directory)
                 click(FILE)
                 find("HTML 预览")
@@ -73,7 +75,7 @@ class StudioOfflinePreviewDeviceTest : StudioUiFixture() {
         val uri = DocumentsContract.buildTreeDocumentUri("com.android.externalstorage.documents", "primary:AAH-$id")
         StudioOfflinePreviewFixture.versions(app, uri, name, FILE, html(ARCHIVED, "#e23a27"), html(LIVE, "#157df0")).use {
             withStudio(phone = true) {
-                click("作品")
+                click(app.getString(R.string.studio_home_library))
                 click(name)
                 click("预览")
                 find("文件预览")

@@ -1,5 +1,7 @@
 package dev.aah
 
+import dev.aah.lab.R
+
 import android.graphics.Rect
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
@@ -26,7 +28,7 @@ class StudioTaskListDeviceTest : StudioUiFixture() {
         assumeTrue(config.screenHeightDp >= 520)
         withStudio {
             StudioTaskListFixture.show(app, first, second).use {
-                click("任务")
+                click(app.getString(R.string.studio_home_tasks))
                 target("已结束", selected = true)
                 val firstRow = row(first, selected = !phone)
                 val before = row(second, selected = false)
@@ -36,7 +38,7 @@ class StudioTaskListDeviceTest : StudioUiFixture() {
                 click(second)
                 find("fixture-2")
                 if (phone) {
-                    find("任务详情")
+                    find(app.getString(R.string.studio_home_task_detail))
                     click("返回")
                     target("已结束", selected = true)
                     assertEquals(before, row(second, selected = false))
