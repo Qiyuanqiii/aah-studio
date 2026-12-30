@@ -34,3 +34,17 @@ class StudioSurfaceStringsTest(unittest.TestCase):
         for key, source in zh.items():
             with self.subTest(key=key):
                 self.assertEqual(Counter(slots.findall(source)), Counter(slots.findall(en[key])))
+
+    def test_callback_text_uses_composition_resources_not_the_device_context(self):
+        source = RES.parent / "java/dev/aah/lab"
+        actions = (source / "StudioMessageActionsUi.kt").read_text()
+        editor = (source / "StudioPromptLibraryDialog.kt").read_text()
+        for data in (actions, editor):
+            self.assertNotRegex(data, r"context\.getString\(R\.string\.")
+            self.assertNotRegex(data, r"Toast\.makeText\(context,\s*R\.string\.")
+        for key in ("copied", "copy_error", "share_error", "share_title"):
+            self.assertIn(f"stringResource(R.string.studio_message_{key})", actions)
+        self.assertIn("rememberUpdatedState(LocalResources.current)", editor)
+        self.assertIn("resources.getString(R.string.studio_message_template_saved)", editor)
+        self.assertIn("errorRes = R.string.studio_template_read_error", editor)
+        self.assertIn("errorRes = R.string.studio_template_save_error", editor)

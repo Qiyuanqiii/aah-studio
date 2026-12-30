@@ -112,11 +112,14 @@ def screenshots(token, profile, size):
 SHARED_SHOTS = {"draft", "tools", "approval-draft", "reasoning", "task-list", "settings-current-theme"}
 
 
-def exercise(profile, cases, size, density, width, extra_shots, *, save_fixture=False, surface_locale=None):
+def exercise(profile, cases, size, density, width, extra_shots, *, save_fixture=False, surface_locale=None, callback_fixture=False):
     if surface_locale is not None and (not save_fixture or surface_locale not in {"en-US", "zh-CN"}):
         raise ValueError("Locale evidence requires the isolated message fixture")
+    if callback_fixture and not surface_locale:
+        raise ValueError("Callback evidence requires a host locale")
     token = f"{profile}-{secrets.token_hex(4)}"
-    log = OUTPUT / (f"surface-{surface_locale}.log" if surface_locale else
+    log = OUTPUT / (f"callback-{surface_locale}.log" if callback_fixture else
+                    f"surface-{surface_locale}.log" if surface_locale else
                     "message-save.log" if save_fixture else f"{profile}.log")
     configure(size, density, width, log)
     await_launcher()
@@ -135,6 +138,11 @@ def exercise(profile, cases, size, density, width, extra_shots, *, save_fixture=
     if missing := (required | extra_shots) - seen:
         raise ValueError(f"Missing {profile} screenshots: {sorted(missing)}")
     print(f"- {profile} · {size} · {len(cases)} interaction tests passed · {len(seen)} screenshots")
+
+
+def has_private_language_host():
+    source = Path(__file__).resolve().parents[1] / "engine-lab/src/main/java/dev/aah/lab/StudioUiLanguageHost.kt"
+    return source.is_file()
 
 
 def main(*, save_fixture=False):
@@ -156,6 +164,13 @@ def main(*, save_fixture=False):
                 shots = {f"locale-{lang}-{part}" for part in ("appearance", "message-actions", "save-destinations")}
                 exercise("phone", ["StudioMessageSaveDeviceTest#localizedSurfacesKeepOriginalMessageText"],
                          "1080x2340", "440", 393, shots, save_fixture=True, surface_locale=tag)
+                if has_private_language_host():
+                    # Opposite UI-locale/real-host tests are required once the locale host is in this tree.
+                    # A missing, skipped or failed instrumentation case still fails the normal exact gate.
+                    opposite = "zh" if lang == "en" else "en"
+                    exercise("phone", ["StudioLocalizedCallbacksDeviceTest#templateLoadErrorFollowsPresentationLanguageNotActivityResources"],
+                             "1080x2340", "440", 393, {f"callback-locale-{opposite}"},
+                             save_fixture=True, surface_locale=tag, callback_fixture=True)
         finally:
             shell("cmd", "locale", "set-app-locales", "dev.aah")
         return

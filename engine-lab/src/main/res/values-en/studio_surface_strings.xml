@@ -63,4 +63,6 @@
     <string name="studio_template_name_hint">Use up to 40 characters. Start with a letter, digit, or underscore; spaces, periods, and hyphens are also allowed.</string>
     <string name="studio_template_default_hint">Use up to 128 characters. Default values cannot contain vertical bars or braces.</string>
     <string name="studio_template_insert_variable">Insert variable</string>
+    <string name="studio_template_size_error">Inserting this prompt would exceed %1$d characters. Shorten the draft or prompt first.</string>
+    <string name="studio_template_imported">Imported %1$d prompts</string>
 </resources>

@@ -56,7 +56,13 @@ internal fun StudioMessageActions(
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val author = message.displayAuthor()
-    fun toast(@androidx.annotation.StringRes text: Int) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+    // UI resources can differ from the real Activity used for clipboard and sharesheet operations.
+    // Resolve labels in the active composition, not via the device-context resources.
+    val copied = stringResource(R.string.studio_message_copied)
+    val copyError = stringResource(R.string.studio_message_copy_error)
+    val shareError = stringResource(R.string.studio_message_share_error)
+    val shareTitle = stringResource(R.string.studio_message_share_title)
+    fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
     when (panel) {
         MessagePanel.SELECT -> StudioTextDialog(stringResource(R.string.studio_message_select), StudioSymbol.File, message.text, onClose = dismiss)
         MessagePanel.SAVE_TO -> MessageSaveDestinations(bookmarked, onBookmark,
@@ -92,9 +98,9 @@ internal fun StudioMessageActions(
                                 val text = checkNotNull(message.transferText)
                                 context.getSystemService(ClipboardManager::class.java)
                                     .setPrimaryClip(ClipData.newPlainText(author, text))
-                                if (Build.VERSION.SDK_INT < 33) toast(R.string.studio_message_copied)
+                                if (Build.VERSION.SDK_INT < 33) toast(copied)
                                 dismiss()
-                            } catch (_: RuntimeException) { toast(R.string.studio_message_copy_error) }
+                            } catch (_: RuntimeException) { toast(copyError) }
                         }
                         MessageButton(StudioSymbol.Quote, stringResource(R.string.studio_message_quote), enabled) { onQuote(message.asQuote()) }
                         MessageButton(StudioSymbol.File, stringResource(R.string.studio_message_select)) { panel = MessagePanel.SELECT }
@@ -113,9 +119,9 @@ internal fun StudioMessageActions(
                                 val text = checkNotNull(message.transferText)
                                 val intent = Intent(Intent.ACTION_SEND).setType("text/plain")
                                     .putExtra(Intent.EXTRA_TEXT, text)
-                                context.startActivity(Intent.createChooser(intent, context.getString(R.string.studio_message_share_title)))
+                                context.startActivity(Intent.createChooser(intent, shareTitle))
                                 dismiss()
-                            } catch (_: RuntimeException) { toast(R.string.studio_message_share_error) }
+                            } catch (_: RuntimeException) { toast(shareError) }
                         }
                         if (!message.fromUser) Spacer(Modifier.weight(.5f))
                     }

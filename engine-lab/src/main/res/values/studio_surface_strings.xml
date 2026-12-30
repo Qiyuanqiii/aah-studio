@@ -63,4 +63,6 @@
     <string name="studio_template_name_hint">变量名最多 40 字，以文字、数字或下划线开头，可包含空格、点和短横线。</string>
     <string name="studio_template_default_hint">默认值最多 128 字，不能包含竖线和花括号。</string>
     <string name="studio_template_insert_variable">插入变量</string>
+    <string name="studio_template_size_error">插入后超过 %1$d 字，请先缩短草稿或提示词。</string>
+    <string name="studio_template_imported">已导入 %1$d 条提示词</string>
 </resources>
