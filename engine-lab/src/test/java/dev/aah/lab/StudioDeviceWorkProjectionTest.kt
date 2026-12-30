@@ -1,6 +1,10 @@
 package dev.aah.lab
 
 import java.io.File
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -107,5 +111,53 @@ class StudioDeviceWorkProjectionTest {
         assertNull(old.snapshotFor("same-turn", null))
         val next = StudioLiveProgress("same-turn", 2, StudioLiveSnapshot())
         assertEquals(next.snapshot, next.snapshotFor("same-turn", 2))
+    }
+
+    @Test fun corruptOptionalIndexedOffPageReceiptCannotEraseHealthyPageOrCursor() {
+        val root = folders.newFolder()
+        val record = StudioTaskRecord(scope, "corrupt off-page receipt", run = active)
+        val writer = StudioConversationLedger(root)
+        val earlier = row(1, StudioPublicWorkState.PASSED)
+        writer.work(record, 1, earlier)
+        for (id in 2L..42L) writer.work(record, 1,
+            StudioPublicWorkStep(id, StudioPublicWorkKind.READ_FILE, StudioPublicWorkState.PASSED))
+        val expected = writer.publicWorkPage(scope, record.sessionId, record.changeId, null, 4)
+        assertEquals((39L..42L).toList(), expected.attempts.single().steps.map { it.id })
+        assertEquals(StudioPublicWorkCursor(1, 38), expected.before)
+        assertEquals(earlier, expected.deviceHead?.step)
+
+        // Damage only the optional, off-page row in this isolated temporary fixture.
+        root.walkTopDown().single { it.name == "1.json" }.writeText("{")
+        val before = root.contents()
+        val cold = StudioConversationLedger(root)
+        val healthy = cold.publicWorkPage(scope, record.sessionId, record.changeId, null, 4)
+        assertEquals(expected.attempts, healthy.attempts)
+        assertEquals(expected.before, healthy.before)
+        assertEquals(StudioDeviceWorkHead(1, null), healthy.deviceHead)
+        val preview = listOf(StudioPublicWorkAttempt(1, listOf(earlier)))
+        assertEquals(StudioPublicWorkState.UNCONFIRMED, currentDeviceReceipt(preview, 1, healthy, true)?.state)
+        assertEquals(before, root.contents())
+        // The exact same corrupt row is not silently ignored when it is a required page row.
+        assertThrows(SerializationException::class.java) {
+            cold.publicWorkPage(scope, record.sessionId, record.changeId, StudioPublicWorkCursor(1, 1), 4)
+        }
+        assertEquals(before, root.contents())
+    }
+
+    @Test fun taskCenterDistinctRowsRetainsIdentityAndDiscardsOnlyDraftChanges() = runBlocking {
+        val rows = listOf(StudioTimelineEntry(1, StudioDeviceAction.OPEN.kind.title, StudioTimelineState.PASSED))
+        val old = StudioLiveProgress("same-turn", 1, StudioLiveSnapshot("chunk one", rows, 1))
+        val streamed = old.copy(snapshot = old.snapshot.copy(text = "chunk two", requestId = 2))
+        val retry = streamed.copy(attempt = 2)
+        val other = retry.copy(changeId = "other-turn")
+        val changed = other.copy(snapshot = other.snapshot.copy(rows = rows.map { it.copy(state = StudioTimelineState.SUBMITTED) }))
+        val observed = flowOf(old, streamed, retry, other, changed, null).distinctWorkRows().toList()
+        assertEquals(5, observed.size)
+        assertEquals(listOf(1, 2, 2, 2, null), observed.map { it?.attempt })
+        assertEquals(listOf("same-turn", "same-turn", "other-turn", "other-turn", null), observed.map { it?.changeId })
+        assertTrue(observed.filterNotNull().all { it.snapshot.text == null && it.snapshot.requestId == null })
+        assertNull(observed.first()!!.snapshotFor("same-turn", 2))
+        assertNull(observed[1]!!.snapshotFor("other-turn", 2))
+        assertEquals(StudioTimelineState.SUBMITTED, observed[3]!!.snapshotFor("other-turn", 2)!!.rows.single().state)
     }
 }

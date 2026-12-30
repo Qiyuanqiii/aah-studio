@@ -2,9 +2,11 @@ package dev.aah.lab
 
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -274,8 +276,17 @@ internal class StudioConversationLedger(private val root: File) {
             val visible = attempts.asReversed()
             val device = if (before == null && latest != null) {
                 // At most one extra row read, using only a row ID committed with the row.
-                val indexed = deviceRow?.let { workRow(directory, latest, it).readLedger()?.step() }
-                    ?.takeIf { it.id == deviceRow && it.kind.isDeviceAction }
+                // This optional read is not part of the requested page's linked rows. A bad
+                // off-page receipt cannot make an otherwise readable page/cursor unavailable.
+                val indexed = deviceRow?.let { id ->
+                    try {
+                        workRow(directory, latest, id).readLedger()?.step()
+                    } catch (_: SerializationException) {
+                        null
+                    } catch (_: IOException) {
+                        null
+                    }
+                }?.takeIf { it.id == deviceRow && it.kind.isDeviceAction }
                 val onPage = visible.firstOrNull { it.number == latest }?.steps?.lastOrNull { it.kind.isDeviceAction }
                 StudioDeviceWorkHead(latest, listOfNotNull(indexed, onPage).maxByOrNull { it.id })
             } else null

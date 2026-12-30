@@ -1,5 +1,14 @@
 package dev.aah.lab
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+/** Keep the turn/attempt tags, but don't invalidate Task Center for streamed reply text. */
+internal fun Flow<StudioLiveProgress?>.distinctWorkRows(): Flow<StudioLiveProgress?> =
+    map { progress -> progress?.copy(snapshot = StudioLiveSnapshot(rows = progress.snapshot.rows)) }
+        .distinctUntilChanged()
+
 /** A durable terminal receipt is authoritative for its exact attempt and row ID. */
 private fun preferDurableWorkStep(saved: StudioPublicWorkStep, preview: StudioPublicWorkStep): StudioPublicWorkStep =
     if (saved.kind == preview.kind && saved.state == StudioPublicWorkState.UNCONFIRMED && preview.state.pending)

@@ -210,7 +210,9 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
     val id = item.changeId
     val active by queue.active.collectAsState()
     val attempt = run?.attempt
-    val progress by queue.liveProgress.collectAsState()
+    // Collect only work-row changes; still check tags in this frame before rendering.
+    val workProgress = remember(queue) { queue.liveProgress.distinctWorkRows() }
+    val progress by workProgress.collectAsState(initial = null)
     val live = progress?.snapshotFor(id, attempt)?.takeIf { LocalStudioActive.current }
     val publicWork = item.publicWorkForConversation(live)
     var workExpanded by remember(id) { mutableStateOf(false) }
