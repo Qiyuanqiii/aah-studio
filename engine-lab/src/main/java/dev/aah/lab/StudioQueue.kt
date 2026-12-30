@@ -412,17 +412,16 @@ internal class StudioQueue(
             }
             current = job
             val ticker = launch(Dispatchers.IO) {
-                while (isActive) {
-                    val remaining = run.minutes * 60000L - elapsed()
-                    if (remaining <= 0L) {
-                        job.cancel(TaskHold(RunPhase.BUDGET, TIME_BUDGET_EXHAUSTED))
-                        break
-                    }
-                    delay(minOf(5000L, remaining))
-                    task.checkpoint { it.copy(elapsed = elapsed()) }
-                    if (app.getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE)
-                        withContext(Dispatchers.Main) { pause(record.changeId) }
-                }
+                watchStudioRunBudget(
+                    timing.awaitingDecision, { run.minutes * 60000L - elapsed() }, SystemClock::elapsedRealtime,
+                    onTick = {
+                        task.checkpoint { it.copy(elapsed = elapsed()) }
+                        ensureActive() // The ticker may have been cancelled during the synchronous write.
+                        if (app.getSystemService(PowerManager::class.java).currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE)
+                            withContext(Dispatchers.Main) { pause(record.changeId) }
+                    },
+                    onExpired = { job.cancel(TaskHold(RunPhase.BUDGET, TIME_BUDGET_EXHAUSTED)) },
+                )
             }
             try { job.join() } finally {
                 ticker.cancel()

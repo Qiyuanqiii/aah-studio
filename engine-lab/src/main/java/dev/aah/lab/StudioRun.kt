@@ -2,6 +2,8 @@ package dev.aah.lab
 
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.*
 
 internal enum class RunPhase(val title: String) {
@@ -33,14 +35,15 @@ internal fun ByteArray.studioDigest() = MessageDigest.getInstance("SHA-256").dig
 internal class RunClock(private val base: Long, start: Long) {
     private var since = start
     private var charged = 0L
-    private var waiting = false
+    private val waiting = MutableStateFlow(false)
+    val awaitingDecision = waiting.asStateFlow()
 
     @Synchronized fun transition(now: Long, phase: RunPhase) {
-        if (!waiting) charged += (now - since).coerceAtLeast(0L)
+        if (!waiting.value) charged += (now - since).coerceAtLeast(0L)
         since = now
-        waiting = phase == RunPhase.WAITING
+        waiting.value = phase == RunPhase.WAITING
     }
-    @Synchronized fun elapsed(now: Long) = base + charged + if (waiting) 0L else (now - since).coerceAtLeast(0L)
+    @Synchronized fun elapsed(now: Long) = base + charged + if (waiting.value) 0L else (now - since).coerceAtLeast(0L)
 }
 
 internal data class StudioRun(
