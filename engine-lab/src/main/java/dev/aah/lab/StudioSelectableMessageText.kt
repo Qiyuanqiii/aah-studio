@@ -99,7 +99,8 @@ private class MessageSelectionView(context: Context) : TextView(context) {
         includeFontPadding = false
         isSaveEnabled = false
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-        textClassifier = TextClassifier.NO_OP
+        // The platform getter and setter have different Kotlin nullability contracts.
+        setTextClassifier(TextClassifier.NO_OP)
         customSelectionActionModeCallback = object : ActionMode.Callback {
             private fun update(menu: Menu) {
                 val id = R.id.studio_quote_selected_text
