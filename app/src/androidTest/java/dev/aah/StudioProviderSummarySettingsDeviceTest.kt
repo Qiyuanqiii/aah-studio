@@ -58,7 +58,7 @@ class StudioProviderSummarySettingsDeviceTest : StudioUiFixture() {
         scrollTo(label)
         assertFalse(selected())
         click(app.getString(R.string.studio_settings_close))
-        find("任务指令")
+        find(app.getString(R.string.studio_home_task_input))
     }
 
     @Test fun syntheticSummaryUsesProductionConversationCard() {
@@ -120,7 +120,7 @@ class StudioProviderSummarySettingsDeviceTest : StudioUiFixture() {
         click(enginePage)
         if (!radio(name).chosen()) selectRadio(name)
         click(app.getString(R.string.studio_settings_close))
-        find("任务指令")
+        find(app.getString(R.string.studio_home_task_input))
     }
 
     private fun openModel() {
@@ -136,7 +136,7 @@ class StudioProviderSummarySettingsDeviceTest : StudioUiFixture() {
         val saveModel = app.getString(R.string.studio_settings_save_model)
         scrollTo(saveModel)
         click(saveModel)
-        find("任务指令")
+        find(app.getString(R.string.studio_home_task_input))
     }
 
     private fun edit(label: String, value: String) {

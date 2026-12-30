@@ -35,6 +35,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
@@ -86,8 +87,10 @@ internal data class StudioProjectAction(
     val run: () -> Unit,
 )
 
-internal fun Modifier.studioMenuState(expanded: Boolean) = semantics {
-    stateDescription = if (expanded) "已展开" else "已收起"
+@Composable
+internal fun Modifier.studioMenuState(expanded: Boolean): Modifier {
+    val description = stringResource(if (expanded) R.string.studio_home_expanded else R.string.studio_home_collapsed)
+    return semantics { stateDescription = description }
 }
 
 // A sheet can take several frames to close. Never dispatch a removed, disabled, or ambiguous choice.
@@ -186,10 +189,11 @@ internal fun StudioTarget(
 ) {
     val colors = MaterialTheme.colorScheme
     val inactive = colors.onSurface.copy(alpha = .38f)
+    val description = stringResource(R.string.studio_home_target_description, name)
     StudioActionMenu(actions, enabled, modifier) { state, open ->
         Row(state.heightIn(min = 48.dp)
             .studioControl(MaterialTheme.shapes.medium, enabled = enabled, onClick = open)
-            .semantics { contentDescription = "切换工作区，当前为$name" }
+            .semantics { contentDescription = description }
             .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -222,7 +226,7 @@ internal fun StudioAttachmentChip(
                 }
             }
             IconButton(onClick = remove, enabled = enabled) {
-                StudioMark(StudioSymbol.Close, Modifier.size(15.dp), description = "移除 $name")
+                StudioMark(StudioSymbol.Close, Modifier.size(15.dp), description = stringResource(R.string.studio_home_remove_item, name))
             }
         }
     }

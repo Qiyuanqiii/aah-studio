@@ -51,7 +51,8 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
     }
 
     @Test fun phoneTabHighlightMovesWithBothIconAndLabel() = withStudio(phone = true) {
-        val tabs = listOf("对话", "工程", "任务", "作品")
+        val tabs = listOf(R.string.studio_home_chat, R.string.studio_home_projects,
+            R.string.studio_home_tasks, R.string.studio_home_library).map { app.getString(it) }
         ui.waitForIdle(500, 5_000)
         val bounds = tabs.associateWith { target(it) }
         fun sample(active: String): Map<String, List<Int>> {
@@ -93,9 +94,9 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, draft)
         }))
         find(draft)
-        click("工程")
-        find("私有工作区")
-        click("任务")
+        click(app.getString(R.string.studio_home_projects))
+        find(app.getString(R.string.studio_home_private_workspace))
+        click(app.getString(R.string.studio_home_tasks))
         find("预算")
         val firstUse = args.getString("studioUiEmpty") == "true"
         if (firstUse) {
@@ -103,29 +104,29 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
             // On CI the soft keyboard is forced on. Focus alone can precede its first frame.
             val expectKeyboard = args.containsKey("studioCiProfile")
             settledBounds(draft) { field ->
-                field.isFocused && (!expectKeyboard || current().none { it.matches("作品") })
+                field.isFocused && (!expectKeyboard || current().none { it.matches(app.getString(R.string.studio_home_library)) })
             }
-            if (current().none { it.matches("作品") && it.refresh() && it.isVisibleToUser }) back()
+            if (current().none { it.matches(app.getString(R.string.studio_home_library)) && it.refresh() && it.isVisibleToUser }) back()
         }
-        tap("作品")
+        tap(app.getString(R.string.studio_home_library))
         if (firstUse) {
-            find("暂无作品")
-            find("新建工程")
+            find(app.getString(R.string.studio_home_no_works))
+            find(app.getString(R.string.studio_home_new_project))
         }
-        find("作品") { generateSequence(it) { node -> node.parent }.any { node -> node.isSelected } }
-        click("对话")
+        find(app.getString(R.string.studio_home_library)) { generateSequence(it) { node -> node.parent }.any { node -> node.isSelected } }
+        click(app.getString(R.string.studio_home_chat))
         find(draft)
         assertEquals(1, current().count { it.isEditable })
-        click("添加附件")
-        find("添加文件")
-        find("添加 SQLite 数据库")
-        find("Shizuku 文件")
-        assertFalse(current().any { it.matches("构建 APK") || it.matches("无障碍设置") })
+        click(app.getString(R.string.studio_home_add_attachment))
+        find(app.getString(R.string.studio_home_add_file))
+        find(app.getString(R.string.studio_home_add_database))
+        find(app.getString(R.string.studio_home_shizuku_files))
+        assertFalse(current().any { it.matches(app.getString(R.string.studio_home_build_apk)) || it.matches("无障碍设置") })
         back()
         find(draft)
         if (firstUse) {
             // The empty workspace is already composing in the new-conversation slot.
-            click("新对话")
+            click(app.getString(R.string.studio_home_new_chat))
             find(draft)
         }
         clearComposerDraft()
@@ -165,7 +166,7 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
         back()
         find(app.getString(R.string.studio_settings_title))
         click(app.getString(R.string.studio_settings_close))
-        find("任务指令")
+        find(app.getString(R.string.studio_home_task_input))
     }
 
     @Test fun wideSettingsKeepTheSelectedSectionInTheRail() = withStudio {
@@ -197,14 +198,14 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
                 selectSettingsPage(R.string.studio_settings_model)
                 find(app.getString(R.string.studio_settings_model_locked))
                 click(app.getString(R.string.studio_settings_close))
-                find("任务指令")
-                assertFalse(current().any { it.matches(goal) || it.matches("取消任务") })
+                find(app.getString(R.string.studio_home_task_input))
+                assertFalse(current().any { it.matches(goal) || it.matches(app.getString(R.string.studio_home_cancel_task)) })
             }
             click("设置")
             selectSettingsPage(R.string.studio_settings_model)
             scrollTo(app.getString(R.string.studio_settings_save_model))
             click(app.getString(R.string.studio_settings_close))
-            find("任务指令")
+            find(app.getString(R.string.studio_home_task_input))
         } finally {
             directory.deleteRecursively()
         }
@@ -246,7 +247,7 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
             }
             find("API Key")
             click(app.getString(R.string.studio_settings_close))
-            find("任务指令")
+            find(app.getString(R.string.studio_home_task_input))
         } finally {
             directory.deleteRecursively()
         }

@@ -23,6 +23,7 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -43,10 +44,10 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
-internal enum class DeskTab(val title: String, val symbol: StudioSymbol) {
-    SESSION("对话", StudioSymbol.Chat),
-    FILES("文件", StudioSymbol.Files),
-    BUILD("构建", StudioSymbol.Build),
+internal enum class DeskTab(@androidx.annotation.StringRes val label: Int, val symbol: StudioSymbol) {
+    SESSION(R.string.studio_home_chat, StudioSymbol.Chat),
+    FILES(R.string.studio_home_files, StudioSymbol.Files),
+    BUILD(R.string.studio_home_build, StudioSymbol.Build),
 }
 
 @Composable
@@ -190,24 +191,24 @@ private fun DeskSidebar(
                 Text("AAH Studio", Modifier.weight(1f).wrapContentWidth(Alignment.Start).studioInkTitle(),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (dismiss != null) StudioIconButton(StudioSymbol.Close, "关闭导航", onClick = dismiss)
+                if (dismiss != null) StudioIconButton(StudioSymbol.Close, stringResource(R.string.studio_home_close_nav), onClick = dismiss)
             }
             Spacer(Modifier.height(if (compact) 4.dp else 12.dp))
             DeskNewTask(canChangeProject, hasDraft(null), onNew)
             Spacer(Modifier.height(8.dp))
-            DeskSidebarAction(StudioSymbol.FolderOpen, "打开工程", onOpen, enabled = canChangeProject)
+            DeskSidebarAction(StudioSymbol.FolderOpen, stringResource(R.string.studio_home_open_project), onOpen, enabled = canChangeProject)
             Column(Modifier.selectableGroup()) {
-                DeskSidebarAction(StudioSymbol.History, "任务", onTasks, active = panel == StudioPage.TASKS)
-                DeskSidebarAction(StudioSymbol.Layers, "作品", onLibrary, active = panel == StudioPage.LIBRARY)
+                DeskSidebarAction(StudioSymbol.History, stringResource(R.string.studio_home_tasks), onTasks, active = panel == StudioPage.TASKS)
+                DeskSidebarAction(StudioSymbol.Layers, stringResource(R.string.studio_home_library), onLibrary, active = panel == StudioPage.LIBRARY)
             }
             DeskSidebarAction(StudioSymbol.Settings, "设置", onSettings)
             if (onHistory != null || taskTitle.isNotBlank() || sessions.isNotEmpty()) {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = colors.outlineVariant)
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text("最近对话", Modifier.weight(1f).semantics { heading() },
+                    Text(stringResource(R.string.studio_home_recent_chats), Modifier.weight(1f).semantics { heading() },
                         style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                    if (onFind != null) StudioIconButton(StudioSymbol.Search, "搜索当前对话", onClick = onFind)
+                    if (onFind != null) StudioIconButton(StudioSymbol.Search, stringResource(R.string.studio_home_search_chat), onClick = onFind)
                     if (onHistory != null) {
                         StudioIconButton(StudioSymbol.History, "历史对话", enabled = canChangeProject, onClick = onHistory)
                     }
@@ -218,7 +219,7 @@ private fun DeskSidebar(
                             draft = selectedId != null && hasDraft(selectedId))
                     }
                     rememberConversationGroups(sessions).forEach { (group, rows) ->
-                        Text(group, Modifier.padding(start = 10.dp, top = 10.dp, bottom = 4.dp),
+                        Text(stringResource(group.label), Modifier.padding(start = 10.dp, top = 10.dp, bottom = 4.dp),
                             style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                         rows.forEach { session ->
                             key(session.sessionId) {
@@ -303,7 +304,7 @@ private fun DeskNewTask(enabled: Boolean, draft: Boolean, onClick: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             StudioMark(StudioSymbol.Edit, Modifier.size(19.dp))
-            Text(if (draft) "新对话 · 继续草稿" else "新对话", style = MaterialTheme.typography.labelLarge,
+            Text(if (draft) stringResource(R.string.studio_home_resume_new_draft) else stringResource(R.string.studio_home_new_chat), style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold)
         }
     }
@@ -456,7 +457,7 @@ private fun DeskTabs(active: DeskTab, onTab: (DeskTab) -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             StudioMark(tab.symbol, Modifier.size(18.dp), tint)
-            Text(tab.title, style = MaterialTheme.typography.labelLarge, color = tint,
+            Text(stringResource(tab.label), style = MaterialTheme.typography.labelLarge, color = tint,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
         }
     }

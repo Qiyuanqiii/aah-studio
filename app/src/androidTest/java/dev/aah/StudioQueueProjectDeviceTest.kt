@@ -1,5 +1,7 @@
 package dev.aah
 
+import dev.aah.lab.R
+
 import android.content.Context
 import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
@@ -62,7 +64,7 @@ class StudioQueueProjectDeviceTest : StudioUiFixture() {
             seed(fixture)
             fixture.interruptAfterWrite(title, RECOVERY_COUNTER_PATH, changed(1))
             ActivityScenario.launch(MainActivity::class.java).use { activity ->
-                click("任务")
+                click(app.getString(R.string.studio_home_tasks))
                 click(title)
                 find("核对更改")
                 assertFalse(current().any { it.matches("核对并继续") })
@@ -157,7 +159,7 @@ class StudioQueueProjectDeviceTest : StudioUiFixture() {
             assertEquals(3, held.getInt("requests"))
             assertEquals(3, transport.count)
 
-            click("任务")
+            click(app.getString(R.string.studio_home_tasks))
             click(title)
             scrollTo("核对并继续")
             transport.call("read_task_progress")

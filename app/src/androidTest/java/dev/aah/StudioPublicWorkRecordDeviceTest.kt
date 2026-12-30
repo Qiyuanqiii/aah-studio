@@ -1,5 +1,7 @@
 package dev.aah
 
+import dev.aah.lab.R
+
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.aah.StudioPublicWorkRecordFixture.ARCHIVED
 import dev.aah.StudioPublicWorkRecordFixture.FIRST
@@ -49,7 +51,7 @@ class StudioPublicWorkRecordDeviceTest : StudioUiFixture() {
             click("展开工作记录")
             scrollTo("搜索工程")
             scrollTo("第 1 次执行 · 已保存最终答复")
-            find("任务指令") // The conversation remains in the active window, not behind a dialog.
+            find(app.getString(R.string.studio_home_task_input)) // The conversation remains in the active window, not behind a dialog.
             assertFalse(current().any { it.matches("运行工程 JUnit") || it.matches("未确认结果") })
             assertNoPayload()
             scrollTo(REPLY)
@@ -63,10 +65,10 @@ class StudioPublicWorkRecordDeviceTest : StudioUiFixture() {
         withStudio(phone = true) {
             openSaved(FIRST)
             assertFirstExpanded()
-            click("任务")
+            click(app.getString(R.string.studio_home_tasks))
             scrollTo(ARCHIVED)
             click(ARCHIVED)
-            find("任务详情")
+            find(app.getString(R.string.studio_home_task_detail))
             scrollTo("展开工作记录")
             assertFalse(current().any { it.matches("调用工具") })
             click("展开工作记录")
@@ -88,7 +90,7 @@ class StudioPublicWorkRecordDeviceTest : StudioUiFixture() {
         click("历史对话")
         scrollTo(title)
         click(title)
-        find("任务指令")
+        find(app.getString(R.string.studio_home_task_input))
         scrollTo("展开工作记录")
     }
 
@@ -102,7 +104,7 @@ class StudioPublicWorkRecordDeviceTest : StudioUiFixture() {
         scrollTo("失败")
         scrollTo("构建 APK")
         scrollTo("未确认结果")
-        find("任务指令")
+        find(app.getString(R.string.studio_home_task_input))
         assertFalse(current().any { it.matches("搜索工程") })
         assertNoPayload()
     }
@@ -119,7 +121,7 @@ class StudioPublicWorkRecordDeviceTest : StudioUiFixture() {
         click("查看较新的步骤")
         scrollTo("构建 APK")
         scrollTo("未确认结果")
-        find("任务指令")
+        find(app.getString(R.string.studio_home_task_input))
         assertNoPayload()
     }
 

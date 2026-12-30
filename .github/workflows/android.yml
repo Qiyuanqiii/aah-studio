@@ -140,7 +140,7 @@ jobs:
           # Seed history only in this separate, newly created disposable AVD.
           avd-name: aah-message-save-ci
           force-avd-creation: true
-          script: bash tools/ci_emulator.sh --message-save
+          script: bash tools/ci_emulator.sh --message-save && python tools/ci_home_chrome.py
       - name: Save interaction screenshots and instrumentation logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

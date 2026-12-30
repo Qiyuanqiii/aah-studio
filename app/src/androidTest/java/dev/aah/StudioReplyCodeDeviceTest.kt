@@ -1,5 +1,7 @@
 package dev.aah
 
+import dev.aah.lab.R
+
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.aah.StudioPublicWorkRecordFixture.ISOLATED
@@ -20,7 +22,7 @@ class StudioReplyCodeDeviceTest : StudioUiFixture() {
         withStudio(phone = true) {
             click("历史对话")
             click(ISOLATED)
-            find("任务指令")
+            find(app.getString(R.string.studio_home_task_input))
             scrollTo("全屏查看代码")
             find("复制代码")
             click("全屏查看代码")

@@ -7,6 +7,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
@@ -34,52 +35,52 @@ internal fun StudioProjects(
         ) {
             if (hasProject) {
                 PhoneProjectCard(
-                    title = project.name.ifBlank { "Android 工程" },
-                    detail = "进入对话", onClick = openProject, enabled = enabled,
+                    title = project.name.ifBlank { stringResource(R.string.studio_home_android_project) },
+                    detail = stringResource(R.string.studio_home_enter_chat), onClick = openProject, enabled = enabled,
                 )
                 Column {
                     ProjectActionPair { button ->
                         FilledTonalButton(onClick = editor, modifier = button, enabled = enabled, shape = MaterialTheme.shapes.medium) {
-                            ToolButtonLabel(StudioSymbol.Files, "工程文件")
+                            ToolButtonLabel(StudioSymbol.Files, stringResource(R.string.studio_home_project_files))
                         }
                         StudioButton(onClick = build, modifier = button, enabled = enabled, shape = MaterialTheme.shapes.medium) {
-                            ToolButtonLabel(StudioSymbol.Build, "构建 APK")
+                            ToolButtonLabel(StudioSymbol.Build, stringResource(R.string.studio_home_build_apk))
                         }
                     }
                     StudioToolRow {
-                        buildSigned?.let { StudioToolAction(StudioSymbol.Key, "构建签名 APK", enabled, action = it) }
-                        StudioToolAction(StudioSymbol.Git, "变更审阅", enabled, action = onReview)
-                        onGradle?.let { StudioToolAction(StudioSymbol.History, "Gradle 作业", enabled, action = it) }
+                        buildSigned?.let { StudioToolAction(StudioSymbol.Key, stringResource(R.string.studio_home_build_signed), enabled, action = it) }
+                        StudioToolAction(StudioSymbol.Git, stringResource(R.string.studio_home_changes), enabled, action = onReview)
+                        onGradle?.let { StudioToolAction(StudioSymbol.History, stringResource(R.string.studio_home_gradle_jobs), enabled, action = it) }
                     }
                 }
                 if (project.apk != null) StudioArtifactCard(project, onArtifact, enabled = enabled)
                 HorizontalDivider(color = colors.outlineVariant)
                 Column {
-                    ToolRow("导入技能", StudioSymbol.Download, importSkill,
-                        if (reserved) "任务占用工程，暂时只读" else "SKILL.md 或 ZIP 压缩包", enabled && !reserved)
-                    if (onTaskProjects != null) ToolRow(STUDIO_PROJECT_ROSTER, StudioSymbol.Layers, onTaskProjects,
-                        "管理主工程和可写的次工程", enabled)
-                    ToolRow("更换工程", StudioSymbol.FolderOpen, chooseProject, enabled = enabled)
-                    ToolRow("新建工程", StudioSymbol.Plus, createProject, enabled = enabled)
+                    ToolRow(stringResource(R.string.studio_home_import_skill), StudioSymbol.Download, importSkill,
+                        if (reserved) stringResource(R.string.studio_home_busy_readonly) else stringResource(R.string.studio_home_skill_files), enabled && !reserved)
+                    if (onTaskProjects != null) ToolRow(stringResource(R.string.studio_home_task_projects), StudioSymbol.Layers, onTaskProjects,
+                        stringResource(R.string.studio_home_manage_projects), enabled)
+                    ToolRow(stringResource(R.string.studio_home_change_project), StudioSymbol.FolderOpen, chooseProject, enabled = enabled)
+                    ToolRow(stringResource(R.string.studio_home_new_project), StudioSymbol.Plus, createProject, enabled = enabled)
                 }
             } else {
                 ProjectEntryActions(enabled, chooseProject, createProject)
             }
             HorizontalDivider(color = colors.outlineVariant)
             Column {
-                ToolRow("私有工作区", StudioSymbol.Brackets, privateWorkspace, "Kotlin / Java", enabled)
-                ToolRow(if (hasWorkspace) "更换工作区" else "选择工作区", StudioSymbol.Workspace, chooseWorkspace,
-                    supporting = project.workspaceName.takeIf { hasWorkspace && it.isNotBlank() } ?: "新工程的存放目录",
+                ToolRow(stringResource(R.string.studio_home_private_workspace), StudioSymbol.Brackets, privateWorkspace, "Kotlin / Java", enabled)
+                ToolRow(if (hasWorkspace) stringResource(R.string.studio_home_replace_workspace) else stringResource(R.string.studio_home_choose_workspace), StudioSymbol.Workspace, chooseWorkspace,
+                    supporting = project.workspaceName.takeIf { hasWorkspace && it.isNotBlank() } ?: stringResource(R.string.studio_home_workspace_folder),
                     enabled = enabled)
             }
             if (hasProject || hasWorkspace) {
                 HorizontalDivider(color = colors.outlineVariant)
                 Column {
-                    Text("授权管理", Modifier.padding(start = 10.dp).semantics { heading() },
+                    Text(stringResource(R.string.studio_home_manage_access), Modifier.padding(start = 10.dp).semantics { heading() },
                         style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                     StudioToolRow {
-                        if (hasProject) RemoveGrantAction("移除工程授权", enabled) { forget(false) }
-                        if (hasWorkspace) RemoveGrantAction("移除工作区授权", enabled) { forget(true) }
+                        if (hasProject) RemoveGrantAction(stringResource(R.string.studio_home_remove_project), enabled) { forget(false) }
+                        if (hasWorkspace) RemoveGrantAction(stringResource(R.string.studio_home_remove_workspace), enabled) { forget(true) }
                     }
                 }
             }
@@ -127,7 +128,7 @@ internal fun ProjectEntryActions(enabled: Boolean, select: () -> Unit, create: (
     val visual = LocalStudioVisuals.current
     val native = visual.mode == StudioThemeMode.NATIVE
     Column(Modifier.widthIn(max = 476.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        PhoneProjectCard("打开工程", detail = null, onClick = select, enabled = enabled)
+        PhoneProjectCard(stringResource(R.string.studio_home_open_project), detail = null, onClick = select, enabled = enabled)
         FilledTonalButton(onClick = create, enabled = enabled, shape = MaterialTheme.shapes.medium,
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = if (native) colors.primaryContainer else visual.action,
@@ -136,7 +137,7 @@ internal fun ProjectEntryActions(enabled: Boolean, select: () -> Unit, create: (
             border = if (native || !enabled) null else BorderStroke(1.dp, visual.actionBorder),
             modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
                 .then(if (enabled) Modifier.studioInkFrame(MaterialTheme.shapes.medium) else Modifier)) {
-            ToolButtonLabel(StudioSymbol.Plus, "新建工程")
+            ToolButtonLabel(StudioSymbol.Plus, stringResource(R.string.studio_home_new_project))
         }
     }
 }

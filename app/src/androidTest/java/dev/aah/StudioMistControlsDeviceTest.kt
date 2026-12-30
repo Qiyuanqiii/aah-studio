@@ -1,5 +1,7 @@
 package dev.aah
 
+import dev.aah.lab.R
+
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
@@ -84,7 +86,7 @@ class StudioMistControlsDeviceTest : StudioWallpaperUiFixture() {
 
     private fun closeThemes() {
         clickSettingsControl(*dismissLabels)
-        find("任务指令")
+        find(app.getString(R.string.studio_home_task_input))
     }
 
     private fun AccessibilityNodeInfo.isAdjustableSlider() =
@@ -224,13 +226,13 @@ class StudioMistControlsDeviceTest : StudioWallpaperUiFixture() {
             assertTrue("Window should display the local gradient at 0% opacity",
                 clear.any { difference(it, clear.first()) > 3 })
             capture("mist-workspace-clear")
-            for (page in listOf("任务", "作品")) {
+            for (page in listOf(app.getString(R.string.studio_home_tasks), app.getString(R.string.studio_home_library))) {
                 navigate(page)
                 val changes = clear.zip(windowBackgroundPixels(), ::difference)
                 assertTrue("$page must share window pixels with the conversation: $changes", changes.all { it <= 2 })
-                capture(if (page == "任务") "mist-tasks-continuity" else "mist-library-continuity")
+                capture(if (page == app.getString(R.string.studio_home_tasks)) "mist-tasks-continuity" else "mist-library-continuity")
                 back()
-                find("任务指令")
+                find(app.getString(R.string.studio_home_task_input))
             }
             openThemes()
             adjust(opacity, 100)

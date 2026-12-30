@@ -1,5 +1,7 @@
 package dev.aah
 
+import dev.aah.lab.R
+
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
@@ -18,11 +20,11 @@ import java.nio.file.Files
 class StudioSafDeviceTest : StudioUiFixture() {
     @Test fun privateWorkspaceKeepsItsOriginalDocumentPicker() = withStudio {
         assumeTrue(args.getString("studioUiEmpty") == "true")
-        tap("添加附件")
-        find("添加文件")
-        assertFalse(current().any { it.matches("添加文本或 ZIP") })
+        tap(app.getString(R.string.studio_home_add_attachment))
+        find(app.getString(R.string.studio_home_add_file))
+        assertFalse(current().any { it.matches(app.getString(R.string.studio_home_add_text_zip)) })
         back()
-        find("任务指令")
+        find(app.getString(R.string.studio_home_task_input))
     }
 
     /** Also run at 320 dp / 1.6x on a disposable open project with its existing tree grant. */
@@ -43,8 +45,8 @@ class StudioSafDeviceTest : StudioUiFixture() {
         }
         instrumentation.addMonitor(monitor)
         try {
-            tap("添加附件")
-            tap("添加文本或 ZIP")
+            tap(app.getString(R.string.studio_home_add_attachment))
+            tap(app.getString(R.string.studio_home_add_text_zip))
             find("确认附件")
             find(file.name)
             val intent = launches.single()
@@ -74,7 +76,7 @@ class StudioSafDeviceTest : StudioUiFixture() {
             find("notes.txt")
             scrollTo("移除")
             tap("移除")
-            find("任务指令")
+            find(app.getString(R.string.studio_home_task_input))
             assertFalse(current().any { it.matches(label) || it.matches("移除文本或 ZIP") })
         } finally {
             instrumentation.removeMonitor(monitor)
