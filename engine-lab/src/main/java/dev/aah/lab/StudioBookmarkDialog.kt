@@ -40,7 +40,7 @@ internal fun StudioReplyAuthor(reader: StudioConversationReader?, turn: String?)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("AAH", style = MaterialTheme.typography.titleSmall)
         if (reader != null && turn != null && StudioBookmark(turn, false) in reader.bookmarks.items) {
-            StudioMark(StudioSymbol.StarFilled, Modifier.size(16.dp), MaterialTheme.colorScheme.primary, "已加书签")
+            StudioMark(StudioSymbol.StarFilled, Modifier.size(16.dp), MaterialTheme.colorScheme.primary, stringResource(R.string.studio_message_marked))
         }
     }
 }
@@ -63,30 +63,30 @@ internal fun StudioBookmarkDialog(
     }
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text("消息书签") },
+        title = { Text(stringResource(R.string.studio_bookmarks)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 when {
                     bookmarks.items.isEmpty() -> Text(stringResource(R.string.studio_message_bookmarks_empty))
-                    failed -> TextButton(onClick = { retry++ }) { Text("读取失败，点击重试") }
+                    failed -> TextButton(onClick = { retry++ }) { Text(stringResource(R.string.studio_bookmarks_retry)) }
                     rows == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     else -> {
-                        Text("当前对话 · " + bookmarks.items.size + " 条　点击定位原文",
+                        Text(stringResource(R.string.studio_bookmarks_summary, bookmarks.items.size),
                             style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                         LazyColumn(Modifier.heightIn(max = 440.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(rows.orEmpty().filter { it.mark in bookmarks.items }, key = { it.mark.encode() }) { row ->
-                                val author = if (row.mark.fromUser) "我" else "AAH"
+                                val author = if (row.mark.fromUser) stringResource(R.string.studio_message_author_self) else "AAH"
                                 Surface(shape = MaterialTheme.shapes.medium, color = colors.surface,
                                     border = BorderStroke(1.dp, colors.outlineVariant)) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                         Column(Modifier.weight(1f).clickable(enabled = row.excerpt != null,
-                                            onClickLabel = "定位原文") { locate(row) }.padding(14.dp),
+                                            onClickLabel = stringResource(R.string.studio_bookmarks_goto)) { locate(row) }.padding(14.dp),
                                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Text(author, style = MaterialTheme.typography.labelLarge, color = colors.primary)
-                                            Text(row.excerpt ?: "原消息已不可用", style = MaterialTheme.typography.bodyMedium,
+                                            Text(row.excerpt ?: stringResource(R.string.studio_bookmarks_missing), style = MaterialTheme.typography.bodyMedium,
                                                 maxLines = 3, overflow = TextOverflow.Ellipsis)
                                         }
-                                        StudioIconButton(StudioSymbol.StarFilled, "移除书签 · " + author,
+                                        StudioIconButton(StudioSymbol.StarFilled, stringResource(R.string.studio_bookmarks_remove, author),
                                             tint = colors.primary, onClick = { bookmarks.set(row.mark, false) })
                                     }
                                 }
@@ -96,6 +96,6 @@ internal fun StudioBookmarkDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = dismiss) { Text("关闭") } },
+        confirmButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.studio_close)) } },
     )
 }

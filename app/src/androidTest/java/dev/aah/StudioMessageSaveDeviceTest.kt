@@ -34,7 +34,7 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
         val template = app.getString(R.string.studio_message_as_template)
         fun bookmarkRefs() = marks.all.values.flatMap { (it as Set<*>).filterIsInstance<String>() }
         withStudio(phone = true) {
-            click("历史对话")
+            click(app.getString(R.string.studio_chat_history))
             click(ISOLATED)
             find(ISOLATED_REPLY)
             openMessage(ISOLATED_REPLY)
@@ -45,7 +45,7 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             find(template)
             capture("message-save-choices")
             back()
-            find("复制全文")
+            find(app.getString(R.string.studio_message_copy))
             assertTrue(bookmarkRefs().isEmpty())
             assertEquals(old, promptFile.readText())
             click(save)
@@ -61,7 +61,7 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             find(mark)
             assertFalse(current().any { it.matches(unmark) })
             back()
-            click("关闭消息操作")
+            click(app.getString(R.string.studio_message_actions_close))
             openMessage(ISOLATED_REPLY)
             click(save)
             find(unmark)
@@ -79,13 +79,13 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             val prompts = JSONArray(saved)
             assertEquals(2, prompts.length())
             assertEquals(ISOLATED_REPLY, prompts.getJSONObject(0).getString("body"))
-            assertEquals("AAH 回复", prompts.getJSONObject(0).getString("category"))
+            assertEquals(app.getString(R.string.studio_template_reply_category), prompts.getJSONObject(0).getString("category"))
             assertEquals("fixture-old", prompts.getJSONObject(1).getString("id"))
             assertEquals("Keep this", prompts.getJSONObject(1).getString("body"))
             assertEquals(listOf(marked), bookmarkRefs())
         }
         withStudio(phone = true) {
-            click("历史对话")
+            click(app.getString(R.string.studio_chat_history))
             click(ISOLATED)
             openMessage(ISOLATED_REPLY)
             click(save)
@@ -98,12 +98,76 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
         }
     }
 
+    /** Runs after the guarded offline seeder, in a separate instrumentation invocation for each language. */
+    @Test fun localizedSurfacesKeepOriginalMessageText() {
+        assumeTrue(args.getString("studioSaveFixture") == "true")
+        val tag = requireNotNull(args.getString("studioSurfaceLocale"))
+        check(tag == "zh-CN" || tag == "en-US")
+        assertEquals(tag, app.resources.configuration.locales[0].toLanguageTag())
+        val zh = tag == "zh-CN"
+        fun label(chinese: String, english: String) = if (zh) chinese else english
+        fun shot(feature: String) = capture("locale-${if (zh) "zh" else "en"}-$feature")
+        val close = label("关闭消息操作", "Close message actions")
+        val copy = label("复制全文", "Copy full text")
+        val select = label("选择文本", "Select text")
+        val save = label("保存", "Save")
+
+        withStudio(phone = true) {
+            if (current().any { it.matches(label("打开导航", "Open navigation")) }) click(label("打开导航", "Open navigation"))
+            click(label("设置", "Settings"))
+            val appearance = label("主题", "Appearance")
+            scrollTo(appearance)
+            click(appearance)
+            for (theme in listOf(label("原生", "Native"), label("浅色", "Light"), label("深色", "Dark"),
+                    label("雾透", "Frosted glass"), label("速写本", "Sketchbook"))) {
+                find(theme) { it.radioControl() != null }
+            }
+            find(label("使用系统壁纸", "Use system wallpaper"))
+            assertFalse(current().any { it.matches(label("Native", "原生")) })
+            shot("appearance")
+            scrollTo(label("工作区壁纸", "Workspace wallpaper"))
+            click(app.getString(R.string.studio_settings_close))
+
+            click(label("历史对话", "Conversation history"))
+            click(ISOLATED)
+            openMessage(ISOLATED_REPLY)
+            find("AAH")
+            find(ISOLATED_REPLY) // The Chinese source body is intentionally unchanged under English.
+            for (action in listOf(copy, select, label("引用回复", "Quote reply"), save, label("分享", "Share"), close)) find(action)
+            assertFalse(current().any { it.matches(label("Copy full text", "复制全文")) })
+            shot("message-actions")
+            click(select)
+            find(select)
+            find(ISOLATED_REPLY)
+            click(label("关闭", "Close"))
+
+            openMessage(ISOLATED_REPLY)
+            click(save)
+            find(label("标记原文", "Bookmark original"))
+            val asTemplate = label("存为模板", "Save as template")
+            find(asTemplate)
+            shot("save-destinations")
+            click(asTemplate)
+            find(label("存为提示词模板", "Save as prompt template"))
+            find(label("分类（选填）", "Category (optional)"))
+            find(label("添加变量", "Add variable"))
+            find(label("提示词内容", "Prompt text"))
+            click(label("关闭", "Close"))
+
+            openMessage(ISOLATED)
+            find(label("我", "Me"))
+            find(label("重新编辑", "Edit again"))
+            find(ISOLATED)
+            click(close)
+        }
+    }
+
     private fun openMessage(text: String) {
         fun target(node: AccessibilityNodeInfo) = generateSequence(node) { it.parent }
             .firstOrNull { it.isEnabled && it.isLongClickable && !it.isEditable }
         scrollTo(text)
         val node = find(text) { target(it) != null }
         assertTrue("Long-press failed: $text", target(node)?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) == true)
-        find("复制全文")
+        find(app.getString(R.string.studio_message_copy))
     }
 }

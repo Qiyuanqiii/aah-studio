@@ -61,14 +61,6 @@ internal enum class SettingsPage(
     }
 }
 
-private val StudioThemeMode.settingsThemeLabel: Int get() = when (this) {
-    StudioThemeMode.NATIVE -> R.string.studio_settings_theme_native
-    StudioThemeMode.LIGHT -> R.string.studio_settings_theme_light
-    StudioThemeMode.DARK -> R.string.studio_settings_theme_dark
-    StudioThemeMode.MIST -> R.string.studio_settings_theme_mist
-    StudioThemeMode.SKETCHBOOK -> R.string.studio_settings_theme_sketchbook
-}
-
 @Composable
 internal fun StudioSettingsNavigation(
     page: SettingsPage,
@@ -98,7 +90,7 @@ internal fun StudioSettingsNavigation(
                         supporting = when {
                             item == SettingsPage.THEME -> stringResource(
                                 R.string.studio_settings_theme_summary,
-                                stringResource(LocalStudioVisuals.current.mode.settingsThemeLabel),
+                                stringResource(LocalStudioVisuals.current.mode.labelRes),
                                 stringResource(R.string.studio_settings_theme_description),
                             )
                             wide -> null

@@ -34,7 +34,9 @@ class StudioThemeTest {
     }
 
     @Test fun eachChoiceRoundTripsItsOwnStablePreference() {
-        assertEquals(listOf("原生", "浅色", "深色", "雾透", "速写本"), StudioThemeMode.entries.map { it.label })
+        assertEquals(listOf(R.string.studio_settings_theme_native, R.string.studio_settings_theme_light,
+            R.string.studio_settings_theme_dark, R.string.studio_settings_theme_mist, R.string.studio_settings_theme_sketchbook),
+            StudioThemeMode.entries.map { it.labelRes })
         assertEquals(listOf("native", "light", "dark", "glass", "sketchbook"), StudioThemeMode.entries.map { it.wire })
         for (mode in StudioThemeMode.entries) assertEquals(mode, StudioThemeMode.fromPreference(mode.wire))
     }

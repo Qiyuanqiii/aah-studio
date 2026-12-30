@@ -1,5 +1,6 @@
 package dev.aah
 
+import dev.aah.lab.R
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.aah.StudioPublicWorkRecordFixture.ARCHIVED
 import dev.aah.StudioPublicWorkRecordFixture.FIRST
@@ -85,7 +86,7 @@ class StudioPublicWorkRecordDeviceTest : StudioUiFixture() {
     }
 
     private fun openSaved(title: String) {
-        click("历史对话")
+        click(app.getString(R.string.studio_chat_history))
         scrollTo(title)
         click(title)
         find("任务指令")

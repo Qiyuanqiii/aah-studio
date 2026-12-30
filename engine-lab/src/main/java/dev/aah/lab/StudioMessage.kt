@@ -1,5 +1,6 @@
 package dev.aah.lab
 
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
@@ -38,7 +39,7 @@ internal fun StudioPrompt(
     val marked = reader != null && turn != null && StudioBookmark(turn, true) in reader.bookmarks.items
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
         if (marked) {
-            StudioMark(StudioSymbol.StarFilled, Modifier.size(16.dp), MaterialTheme.colorScheme.primary, "已加书签")
+            StudioMark(StudioSymbol.StarFilled, Modifier.size(16.dp), MaterialTheme.colorScheme.primary, stringResource(R.string.studio_message_marked))
         }
         Surface(
             modifier = Modifier.padding(start = if (marked) 10.dp else 26.dp).widthIn(max = 520.dp)
@@ -55,11 +56,11 @@ internal fun StudioPrompt(
                     onTextLayout = { clipped = it.hasVisualOverflow })
                 if (clipped) TextButton(
                     onClick = { reading = true }, modifier = Modifier.align(Alignment.End),
-                ) { Text(if (message == null) "查看指令预览" else "查看完整指令") }
+                ) { Text(if (message == null) stringResource(R.string.studio_message_prompt_preview) else stringResource(R.string.studio_message_prompt_full)) }
             }
         }
     }
-    if (reading) StudioTextDialog("任务指令", StudioSymbol.Chat, message?.text ?: text) { reading = false }
+    if (reading) StudioTextDialog(stringResource(R.string.studio_message_prompt_title), StudioSymbol.Chat, message?.text ?: text) { reading = false }
 }
 
 @Composable
@@ -78,7 +79,7 @@ internal fun StudioTextDialog(
         if (follow && scroll.value >= lastEnd && !scroll.isScrollInProgress) scroll.scrollTo(end)
         lastEnd = end
     }
-    ToolDialogFrame(title, symbol, onClose) {
+    ToolDialogFrame(title, symbol, onClose, dismissLabel = stringResource(R.string.studio_close)) {
         val visual = LocalStudioVisuals.current
         val terminal = symbol == StudioSymbol.Terminal
         if (terminal) Column(Modifier.fillMaxSize().background(visual.terminal)

@@ -32,7 +32,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalDensity
@@ -73,7 +72,7 @@ internal fun StudioThemePicker() {
     val colors = MaterialTheme.colorScheme
     val label = MaterialTheme.typography.labelLarge
     val shape = RoundedCornerShape(12.dp)
-    Text("选择后自动保存。原生保留紫色，明暗跟随系统。", style = MaterialTheme.typography.bodyMedium,
+    Text(stringResource(R.string.studio_theme_hint), style = MaterialTheme.typography.bodyMedium,
         color = colors.onSurfaceVariant)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // Reserve room for the longest label, radio mark and padding. Never shrink the hit area.
@@ -103,7 +102,7 @@ internal fun StudioThemePicker() {
                             Row(verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 RadioButton(selected, onClick = null)
-                                Text(mode.label, style = label,
+                                Text(stringResource(mode.labelRes), style = label,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                     color = if (selected) current.onSelection else colors.onSurface)
                             }
@@ -120,27 +119,24 @@ internal fun StudioThemePicker() {
 @Composable
 internal fun StudioMistControls(appearance: StudioMistAppearance, highContrast: Boolean) {
     val save = LocalStudioMistSave.current
-    val chinese = LocalConfiguration.current.locales[0]?.language == "zh"
     var draft by remember(appearance, highContrast) { mutableStateOf(appearance) }
     val preview = remember(draft, highContrast) {
         studioVisuals(StudioThemeMode.MIST, systemDark = true, highContrast = highContrast, mist = draft)
     }
-    val opacityLabel = if (chinese) "玻璃不透明度" else "Glass opacity"
-    val depthLabel = if (chinese) "玻璃深度" else "Glass depth"
+    val opacityLabel = stringResource(R.string.studio_glass_opacity)
+    val depthLabel = stringResource(R.string.studio_glass_depth)
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(if (chinese) "雾透调节" else "Frosted glass",
+        Text(stringResource(R.string.studio_glass_section),
             Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
         val controls: @Composable (Modifier) -> Unit = { modifier ->
             Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 StudioPercentSlider(opacityLabel, draft.opacity, !highContrast,
-                    if (chinese) "值越高，应用底图上的灰色覆盖越强。"
-                    else "Higher opacity adds more gray tint over the app backdrop.",
+                    stringResource(R.string.studio_glass_opacity_hint),
                     onChange = { draft = draft.copy(opacity = it) },
                     onCommit = { if (draft != appearance) save(draft) })
                 StudioPercentSlider(depthLabel, draft.depth, !highContrast,
-                    if (chinese) "只改变边框和控件的层次，不改变底图。"
-                    else "Changes the contrast of borders and controls, not the backdrop.",
+                    stringResource(R.string.studio_glass_depth_hint),
                     onChange = { draft = draft.copy(depth = it) },
                     onCommit = { if (draft != appearance) save(draft) })
                 TextButton(
@@ -151,7 +147,7 @@ internal fun StudioMistControls(appearance: StudioMistAppearance, highContrast: 
                     },
                     enabled = !highContrast && (draft.opacity != StudioMistAppearance.DEFAULT_OPACITY ||
                         draft.depth != StudioMistAppearance.DEFAULT_DEPTH),
-                ) { Text(if (chinese) "恢复雾透默认值" else "Reset glass settings") }
+                ) { Text(stringResource(R.string.studio_glass_reset)) }
             }
         }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -175,13 +171,12 @@ private fun StudioWallpaperControls(mode: StudioThemeMode, highContrast: Boolean
     val context = LocalContext.current.applicationContext
     val wallpaper = LocalStudioSystemWallpaper.current
     val checked = wallpaper.enabled
-    val chinese = LocalConfiguration.current.locales[0]?.language == "zh"
     val supported = Build.VERSION.SDK_INT >= 34
     val enabled = supported && !highContrast
-    val label = if (chinese) "使用系统壁纸" else "Use system wallpaper"
+    val label = stringResource(R.string.studio_system_wallpaper)
     val hint = when {
-        !supported -> if (chinese) "需要 Android 14 或更新版本。" else "Requires Android 14 or later."
-        highContrast -> if (chinese) "系统高对比度开启时不会使用壁纸。" else "Unavailable while system high contrast is on."
+        !supported -> stringResource(R.string.studio_system_wallpaper_api)
+        highContrast -> stringResource(R.string.studio_system_wallpaper_high_contrast)
         checked && mode == StudioThemeMode.MIST && mistOpacity == 100 ->
             stringResource(R.string.wallpaper_opaque_hint)
         else -> stringResource(R.string.wallpaper_theme_hint)

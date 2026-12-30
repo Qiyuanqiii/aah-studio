@@ -12,7 +12,6 @@ internal fun studioActionMessage(
 }
 
 internal data class StudioMessage(val text: String, val fromUser: Boolean) {
-    val author get() = if (fromUser) "我" else "AAH"
     val isExcerpt get() = text.length > QUOTE_LIMIT
     // Android clipboard and chooser transactions must never silently receive just the preview.
     val transferText get() = text.takeIf { it.length <= 100_000 }

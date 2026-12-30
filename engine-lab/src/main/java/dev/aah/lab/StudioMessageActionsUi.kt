@@ -30,8 +30,9 @@ import androidx.compose.ui.window.DialogProperties
 internal fun Modifier.messageMenu(open: () -> Unit): Modifier {
     val current by rememberUpdatedState(open)
     val haptics = LocalHapticFeedback.current
+    val actionLabel = stringResource(R.string.studio_message_actions)
     return semantics(mergeDescendants = true) {
-        onLongClick("消息操作") { current(); true }
+        onLongClick(actionLabel) { current(); true }
     }.pointerInput(Unit) {
         detectTapGestures(onLongPress = {
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -39,6 +40,9 @@ internal fun Modifier.messageMenu(open: () -> Unit): Modifier {
         })
     }
 }
+
+@Composable
+internal fun StudioMessage.displayAuthor(): String = if (fromUser) stringResource(R.string.studio_message_author_self) else "AAH"
 
 private enum class MessagePanel { MENU, SELECT, SAVE_TO, TEMPLATE, REPLACE }
 
@@ -51,19 +55,20 @@ internal fun StudioMessageActions(
     var panel by remember(message) { mutableStateOf(MessagePanel.MENU) }
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
-    fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+    val author = message.displayAuthor()
+    fun toast(@androidx.annotation.StringRes text: Int) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
     when (panel) {
-        MessagePanel.SELECT -> StudioTextDialog("选择文本", StudioSymbol.File, message.text, onClose = dismiss)
+        MessagePanel.SELECT -> StudioTextDialog(stringResource(R.string.studio_message_select), StudioSymbol.File, message.text, onClose = dismiss)
         MessagePanel.SAVE_TO -> MessageSaveDestinations(bookmarked, onBookmark,
             onTemplate = { panel = MessagePanel.TEMPLATE }, onBack = { panel = MessagePanel.MENU })
         MessagePanel.TEMPLATE -> StudioPromptLibraryDialog("", onDismiss = dismiss, sourceMessage = message,
             onSourceBack = { panel = if (onBookmark == null) MessagePanel.MENU else MessagePanel.SAVE_TO },
             onInsert = {})
         MessagePanel.REPLACE -> AlertDialog(
-            onDismissRequest = dismiss, title = { Text("替换当前草稿？") },
-            text = { Text("将用这条消息替换输入框里的文字和引用。已选附件会保留，原消息不变。") },
-            dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
-            confirmButton = { TextButton(onClick = { onEdit(message.text) }, enabled = enabled) { Text("替换并编辑") } },
+            onDismissRequest = dismiss, title = { Text(stringResource(R.string.studio_message_replace_title)) },
+            text = { Text(stringResource(R.string.studio_message_replace_hint)) },
+            dismissButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.studio_cancel)) } },
+            confirmButton = { TextButton(onClick = { onEdit(message.text) }, enabled = enabled) { Text(stringResource(R.string.studio_message_replace_edit)) } },
         )
         MessagePanel.MENU -> Dialog(onDismissRequest = dismiss,
             properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -72,9 +77,9 @@ internal fun StudioMessageActions(
                 shape = shape, color = colors.surface, tonalElevation = 2.dp) {
                 Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(message.author, color = colors.primary, style = MaterialTheme.typography.titleMedium,
+                        Text(author, color = colors.primary, style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f).padding(start = 8.dp))
-                        StudioIconButton(StudioSymbol.Close, "关闭消息操作", onClick = dismiss)
+                        StudioIconButton(StudioSymbol.Close, stringResource(R.string.studio_message_actions_close), onClick = dismiss)
                     }
                     Text(message.text.take(256), Modifier.padding(start = 8.dp, end = 8.dp, bottom = 16.dp),
                         maxLines = 2, overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant,
@@ -82,35 +87,35 @@ internal fun StudioMessageActions(
                     HorizontalDivider(color = colors.outlineVariant)
                     Spacer(Modifier.height(10.dp))
                     Row(Modifier.fillMaxWidth()) {
-                        MessageButton(StudioSymbol.Copy, "复制全文") {
+                        MessageButton(StudioSymbol.Copy, stringResource(R.string.studio_message_copy)) {
                             try {
                                 val text = checkNotNull(message.transferText)
                                 context.getSystemService(ClipboardManager::class.java)
-                                    .setPrimaryClip(ClipData.newPlainText(message.author, text))
-                                if (Build.VERSION.SDK_INT < 33) toast("已复制")
+                                    .setPrimaryClip(ClipData.newPlainText(author, text))
+                                if (Build.VERSION.SDK_INT < 33) toast(R.string.studio_message_copied)
                                 dismiss()
-                            } catch (_: RuntimeException) { toast("无法复制全文，请用「选择文本」分段复制") }
+                            } catch (_: RuntimeException) { toast(R.string.studio_message_copy_error) }
                         }
-                        MessageButton(StudioSymbol.Quote, "引用回复", enabled) { onQuote(message.asQuote()) }
-                        MessageButton(StudioSymbol.File, "选择文本") { panel = MessagePanel.SELECT }
+                        MessageButton(StudioSymbol.Quote, stringResource(R.string.studio_message_quote), enabled) { onQuote(message.asQuote()) }
+                        MessageButton(StudioSymbol.File, stringResource(R.string.studio_message_select)) { panel = MessagePanel.SELECT }
                     }
                     Row(Modifier.fillMaxWidth()) {
                         if (!message.fromUser) Spacer(Modifier.weight(.5f))
-                        if (message.fromUser) MessageButton(StudioSymbol.Edit, "重新编辑", enabled) {
+                        if (message.fromUser) MessageButton(StudioSymbol.Edit, stringResource(R.string.studio_message_edit), enabled) {
                             if (hasDraft) panel = MessagePanel.REPLACE else onEdit(message.text)
                         }
                         MessageButton(StudioSymbol.Bookmark, stringResource(R.string.studio_message_save)) {
                             // Some messages have no addressable turn. Keep template saving available.
                             panel = if (onBookmark == null) MessagePanel.TEMPLATE else MessagePanel.SAVE_TO
                         }
-                        MessageButton(StudioSymbol.Share, "分享") {
+                        MessageButton(StudioSymbol.Share, stringResource(R.string.studio_message_share)) {
                             try {
                                 val text = checkNotNull(message.transferText)
                                 val intent = Intent(Intent.ACTION_SEND).setType("text/plain")
                                     .putExtra(Intent.EXTRA_TEXT, text)
-                                context.startActivity(Intent.createChooser(intent, "分享消息"))
+                                context.startActivity(Intent.createChooser(intent, context.getString(R.string.studio_message_share_title)))
                                 dismiss()
-                            } catch (_: RuntimeException) { toast("无法分享全文，请用「选择文本」分段分享") }
+                            } catch (_: RuntimeException) { toast(R.string.studio_message_share_error) }
                         }
                         if (!message.fromUser) Spacer(Modifier.weight(.5f))
                     }
@@ -166,18 +171,19 @@ internal fun QuotePreview(quote: StudioMessage, onClear: () -> Unit) {
     val shape = MaterialTheme.shapes.medium
     Row(Modifier.fillMaxWidth().padding(4.dp).background(colors.surfaceContainerHigh, shape),
         verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).studioControl(shape, onClickLabel = "查看引用") { reading = true }
+        Row(Modifier.weight(1f).studioControl(shape, onClickLabel = stringResource(R.string.studio_quote_read)) { reading = true }
             .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Spacer(Modifier.width(3.dp).height(34.dp).background(colors.primary, shape))
             Column {
-                Text("引用 · " + quote.author + if (quote.isExcerpt) "（节选）" else "",
+                Text(stringResource(if (quote.isExcerpt) R.string.studio_quote_header_excerpt
+                    else R.string.studio_quote_header, quote.displayAuthor()),
                     style = MaterialTheme.typography.labelMedium, color = colors.primary)
                 Text(quote.text, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        StudioIconButton(StudioSymbol.Close, "移除引用", onClick = onClear)
+        StudioIconButton(StudioSymbol.Close, stringResource(R.string.studio_quote_remove), onClick = onClear)
     }
-    if (reading) StudioTextDialog("将随消息发送的引用", StudioSymbol.Quote, quote.text) { reading = false }
+    if (reading) StudioTextDialog(stringResource(R.string.studio_quote_details), StudioSymbol.Quote, quote.text) { reading = false }
 }

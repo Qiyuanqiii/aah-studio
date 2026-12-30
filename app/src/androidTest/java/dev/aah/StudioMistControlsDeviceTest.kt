@@ -1,5 +1,6 @@
 package dev.aah
 
+import dev.aah.lab.R
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
@@ -19,17 +20,16 @@ import kotlin.math.roundToInt
 /** Uses the real settings and slider semantics; confined to an opt-in isolated emulator. */
 @RunWith(AndroidJUnit4::class)
 class StudioMistControlsDeviceTest : StudioWallpaperUiFixture() {
-    private val chinese get() = app.resources.configuration.locales[0]?.language == "zh"
-    private val opacity get() = if (chinese) "玻璃不透明度" else "Glass opacity"
-    private val depth get() = if (chinese) "玻璃深度" else "Glass depth"
-    private val reset get() = if (chinese) "恢复雾透默认值" else "Reset glass settings"
+    private val opacity get() = app.getString(R.string.studio_glass_opacity)
+    private val depth get() = app.getString(R.string.studio_glass_depth)
+    private val reset get() = app.getString(R.string.studio_glass_reset)
     private val setProgress = AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS
     private val themeLabels = arrayOf("主题", "Appearance")
     private val dismissLabels = arrayOf("关闭", "关闭设置", "Close settings", "Close")
 
     private fun openThemes() {
-        if (current().any { it.matches("打开导航") }) click("打开导航")
-        click("设置")
+        if (current().any { it.matches(app.getString(R.string.studio_open_navigation)) }) click(app.getString(R.string.studio_open_navigation))
+        click(app.getString(R.string.studio_settings_title))
         // waitForIdle() can return while accessibility still exposes the outgoing
         // destination window. Wait for evidence of the settings dialog itself.
         val deadline = SystemClock.uptimeMillis() + 12_000
@@ -37,12 +37,12 @@ class StudioMistControlsDeviceTest : StudioWallpaperUiFixture() {
             val nodes = current()
             val onThemePage = nodes.any { node ->
                 (node.isHeading && themeLabels.any { node.matches(it) }) ||
-                    (node.matches("原生") && node.radioControl() != null)
+                    (node.matches(app.getString(R.string.studio_settings_theme_native)) && node.radioControl() != null)
             }
             if (onThemePage || nodes.any { node -> dismissLabels.any { node.matches(it) } }) {
                 if (!onThemePage) clickSettingsControl(*themeLabels, allowScroll = true)
-                scrollTo("原生")
-                find("原生") { it.radioControl() != null }
+                scrollTo(app.getString(R.string.studio_settings_theme_native))
+                find(app.getString(R.string.studio_settings_theme_native)) { it.radioControl() != null }
                 return
             }
             SystemClock.sleep(80)
@@ -151,7 +151,7 @@ class StudioMistControlsDeviceTest : StudioWallpaperUiFixture() {
         withStudio {
             openThemes()
             assertTrue(current().none { it.matches(opacity) || it.matches(depth) })
-            selectRadio("雾透")
+            selectRadio(app.getString(R.string.studio_settings_theme_mist))
             value(opacity, 20)
             value(depth, 11)
             adjust(opacity, 0)
@@ -161,9 +161,9 @@ class StudioMistControlsDeviceTest : StudioWallpaperUiFixture() {
             value(opacity, 0)
             assertEquals(80, preferences.getInt("mist-depth", -1))
             capture("mist-controls-clear")
-            selectRadio("深色")
+            selectRadio(app.getString(R.string.studio_settings_theme_dark))
             assertTrue(current().none { it.matches(opacity) || it.matches(depth) })
-            selectRadio("雾透")
+            selectRadio(app.getString(R.string.studio_settings_theme_mist))
             value(opacity, 0)
             value(depth, 80)
             adjust(opacity, 100)
@@ -172,7 +172,7 @@ class StudioMistControlsDeviceTest : StudioWallpaperUiFixture() {
         }
         withStudio {
             openThemes()
-            assertTrue(radio("雾透").chosen())
+            assertTrue(radio(app.getString(R.string.studio_settings_theme_mist)).chosen())
             value(opacity, 100)
             value(depth, 80)
             scrollTo(reset)
@@ -213,7 +213,7 @@ class StudioMistControlsDeviceTest : StudioWallpaperUiFixture() {
         assertTrue(preferences.edit().putString("mode", "glass").putInt("mist-glass-opacity", 20).commit())
         withStudio {
             fun navigate(label: String) {
-                if (current().any { it.matches("打开导航") }) click("打开导航")
+                if (current().any { it.matches(app.getString(R.string.studio_open_navigation)) }) click(app.getString(R.string.studio_open_navigation))
                 click(label)
                 find(label) { it.isHeading }
             }

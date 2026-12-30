@@ -137,9 +137,25 @@ class SelectionGateTest(unittest.TestCase):
         self.assertTrue(all(not call.kwargs.get("save_fixture") for call in exercise.call_args_list))
         exercise.reset_mock()
         ci_ui.main(save_fixture=True)
-        exercise.assert_called_once_with(
-            "phone", ["StudioMessageSaveDeviceTest#bookmarkAndTemplateAreSeparateDestinationsForTheSameMessage"],
-            "1080x2340", "440", 393, {"message-actions-save", "message-save-choices"}, save_fixture=True)
+        self.assertEqual(len(exercise.call_args_list), 3)
+        seed, english, chinese = exercise.call_args_list
+        self.assertEqual(seed, call("phone", ["StudioMessageSaveDeviceTest#bookmarkAndTemplateAreSeparateDestinationsForTheSameMessage"],
+                                   "1080x2340", "440", 393, {"message-actions-save", "message-save-choices"}, save_fixture=True))
+        for actual, tag in [(english, "en-US"), (chinese, "zh-CN")]:
+            lang = tag.split("-")[0]
+            required = {f"locale-{lang}-{s}" for s in ("appearance", "message-actions", "save-destinations")}
+            self.assertEqual(actual, call("phone", ["StudioMessageSaveDeviceTest#localizedSurfacesKeepOriginalMessageText"],
+                                          "1080x2340", "440", 393, required, save_fixture=True, surface_locale=tag))
+
+    def test_isolated_locale_is_cleared_on_failed_journey(self):
+        def shell(*args):
+            return {("getprop", "ro.kernel.qemu"): "1", ("getprop", "ro.product.cpu.abi"): "x86_64"}.get(args, "")
+        commands = self.enterContext(patch.object(ci_ui, "shell", side_effect=shell))
+        self.enterContext(patch.object(ci_ui, "OUTPUT", Path(self.enterContext(TemporaryDirectory()))))
+        self.enterContext(patch.object(ci_ui, "exercise", side_effect=[None, ValueError("screen mismatch")]))
+        with self.assertRaisesRegex(ValueError, "screen mismatch"):
+            ci_ui.main(save_fixture=True)
+        self.assertEqual(commands.call_args_list[-1], call("cmd", "locale", "set-app-locales", "dev.aah"))
 
 class IsolatedSaveRunnerTest(unittest.TestCase):
     """Exercise the shell guard without an attached device or installing anything."""

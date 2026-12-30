@@ -112,9 +112,12 @@ def screenshots(token, profile, size):
 SHARED_SHOTS = {"draft", "tools", "approval-draft", "reasoning", "task-list", "settings-current-theme"}
 
 
-def exercise(profile, cases, size, density, width, extra_shots, *, save_fixture=False):
+def exercise(profile, cases, size, density, width, extra_shots, *, save_fixture=False, surface_locale=None):
+    if surface_locale is not None and (not save_fixture or surface_locale not in {"en-US", "zh-CN"}):
+        raise ValueError("Locale evidence requires the isolated message fixture")
     token = f"{profile}-{secrets.token_hex(4)}"
-    log = OUTPUT / ("message-save.log" if save_fixture else f"{profile}.log")
+    log = OUTPUT / (f"surface-{surface_locale}.log" if surface_locale else
+                    "message-save.log" if save_fixture else f"{profile}.log")
     configure(size, density, width, log)
     await_launcher()
     selection = ",".join("dev.aah." + case for case in cases)
@@ -122,7 +125,8 @@ def exercise(profile, cases, size, density, width, extra_shots, *, save_fixture=
         result = subprocess.run([
             "adb", "-e", "shell", "am", "instrument", "-w", "-r", "-e", "class", selection,
             "-e", "studioUi", "true", "-e", "studioUiEmpty", "true", "-e", "studioUiShots", "true",
-            "-e", "studioCiProfile", token, *(["-e", "studioSaveFixture", "true"] if save_fixture else []), RUNNER,
+            "-e", "studioCiProfile", token, *(["-e", "studioSaveFixture", "true"] if save_fixture else []),
+            *(["-e", "studioSurfaceLocale", surface_locale] if surface_locale else []), RUNNER,
         ], stdout=out, stderr=subprocess.STDOUT, timeout=480)
     seen = screenshots(token, profile, size)
     result.check_returncode()
@@ -143,6 +147,17 @@ def main(*, save_fixture=False):
         # never seeds history. The fixture itself still refuses existing data.
         exercise("phone", ["StudioMessageSaveDeviceTest#bookmarkAndTemplateAreSeparateDestinationsForTheSameMessage"],
                  "1080x2340", "440", 393, {"message-actions-save", "message-save-choices"}, save_fixture=True)
+        # Android's per-app configuration only, on the fresh CI install; no system-wide switch,
+        # pm clear, real data, model call, or second history seed. Keep each run's own log and PNGs.
+        try:
+            for tag in ("en-US", "zh-CN"):
+                shell("cmd", "locale", "set-app-locales", "dev.aah", "--locales", tag)
+                lang = tag.split("-")[0]
+                shots = {f"locale-{lang}-{part}" for part in ("appearance", "message-actions", "save-destinations")}
+                exercise("phone", ["StudioMessageSaveDeviceTest#localizedSurfacesKeepOriginalMessageText"],
+                         "1080x2340", "440", 393, shots, save_fixture=True, surface_locale=tag)
+        finally:
+            shell("cmd", "locale", "set-app-locales", "dev.aah")
         return
 
     failures = []

@@ -1,5 +1,6 @@
 package dev.aah
 
+import dev.aah.lab.R
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.aah.StudioPublicWorkRecordFixture.ISOLATED
@@ -18,7 +19,7 @@ class StudioReplyCodeDeviceTest : StudioUiFixture() {
         val code = (1..1000).joinToString("\n") { "val example$it = $it" }
         StudioPublicWorkRecordFixture.createChronicle(app, "```kotlin\n$code\n```")
         withStudio(phone = true) {
-            click("历史对话")
+            click(app.getString(R.string.studio_chat_history))
             click(ISOLATED)
             find("任务指令")
             scrollTo("全屏查看代码")
@@ -43,11 +44,11 @@ class StudioReplyCodeDeviceTest : StudioUiFixture() {
             val prompt = generateSequence(scrollTo(ISOLATED)) { it.parent }
                 .first { it.isLongClickable && it.isEnabled && !it.isEditable }
             assertTrue(prompt.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
-            find("复制全文")
-            click("引用回复")
-            find("移除引用")
-            click("移除引用")
-            assertFalse(current().any { it.matches("移除引用") })
+            find(app.getString(R.string.studio_message_copy))
+            click(app.getString(R.string.studio_message_quote))
+            find(app.getString(R.string.studio_quote_remove))
+            click(app.getString(R.string.studio_quote_remove))
+            assertFalse(current().any { it.matches(app.getString(R.string.studio_quote_remove)) })
         }
     }
 }

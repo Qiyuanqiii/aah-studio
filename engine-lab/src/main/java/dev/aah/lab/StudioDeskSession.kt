@@ -1,5 +1,6 @@
 package dev.aah.lab
 
+import androidx.compose.ui.res.stringResource
 import android.text.format.Formatter
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -574,7 +575,7 @@ private fun StudioComposer(
                         if (short) Spacer(Modifier.width(48.dp))
                         if (inline != null) Row(Modifier.widthIn(max = inline).horizontalScroll(attachmentScroll)) {
                             if (quote != null && compactQuote) {
-                                StudioIconButton(StudioSymbol.Quote, "移除引用", tint = colors.primary,
+                                StudioIconButton(StudioSymbol.Quote, stringResource(R.string.studio_quote_remove), tint = colors.primary,
                                     fill = colors.primaryContainer, onClick = clearQuote)
                             }
                             attachments()

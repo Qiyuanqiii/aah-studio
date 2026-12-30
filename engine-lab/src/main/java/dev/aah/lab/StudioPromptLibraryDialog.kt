@@ -51,7 +51,7 @@ internal fun StudioPromptLibraryDialog(
         try {
             prompts = withContext(Dispatchers.IO) { store.load() }
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { error = "无法读取提示词，请关闭后重试。原文件已保留。" }
+        catch (_: Exception) { error = context.getString(R.string.studio_template_read_error) }
     }
 
     fun back() {
@@ -88,7 +88,7 @@ internal fun StudioPromptLibraryDialog(
                 }
                 if (reveal || next.none { it.category == category }) category = null
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { error = "保存失败，请检查存储空间或重新打开收藏夹。" }
+            catch (_: Exception) { error = context.getString(R.string.studio_template_save_error) }
             finally { busy = false }
         }
     }
@@ -116,6 +116,7 @@ internal fun StudioPromptLibraryDialog(
         StudioSymbol.Bookmark, onDismiss = onDismiss, busy = busy || (prompts == null && error.isEmpty()),
         dismissEnabled = !busy, onBack = if (editing != null || onSourceBack != null) ::back else null,
         navigationBackLabel = stringResource(R.string.studio_message_save_back),
+        dismissLabel = stringResource(R.string.studio_close),
         backEnabled = !busy, onRequestDismiss = ::back,
     ) {
         if (error.isNotBlank()) Text(error, Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.error)
@@ -255,9 +256,9 @@ private fun PromptEditor(
     onSave: (StudioSavedPrompt) -> Unit, onDelete: (StudioSavedPrompt) -> Unit,
 ) {
     var title by rememberSaveable { mutableStateOf(item?.title ?: sourceMessage?.suggestedTitle().orEmpty()) }
-    var category by rememberSaveable {
-        mutableStateOf(item?.category ?: if (sourceMessage?.fromUser == false) "AAH 回复" else "")
-    }
+    // Existing categories (including user edits) are data. Localize only the initial suggestion.
+    val defaultCategory = if (sourceMessage?.fromUser == false) stringResource(R.string.studio_template_reply_category) else ""
+    var category by rememberSaveable { mutableStateOf(item?.category ?: defaultCategory) }
     // A selected reply can be much larger than an Android saved-state transaction.
     // Its parent message menu is transient, so keep this edit in memory with that menu.
     var body by if (sourceMessage != null) remember(sourceMessage) { mutableStateOf(initialBody) }
@@ -267,9 +268,9 @@ private fun PromptEditor(
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), enabled = enabled,
-            label = { Text("标题") }, singleLine = true)
+            label = { Text(stringResource(R.string.studio_template_title)) }, singleLine = true)
         OutlinedTextField(category, { category = it }, Modifier.fillMaxWidth(), enabled = enabled,
-            label = { Text("分类（选填）") }, singleLine = true)
+            label = { Text(stringResource(R.string.studio_template_category)) }, singleLine = true)
         if (categories.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
