@@ -124,6 +124,7 @@ internal class DeviceCalendarTools(
                     put(Events.DTSTART, details.start.toEpochMilli())
                     put(Events.DTEND, details.end.toEpochMilli())
                     put(Events.EVENT_TIMEZONE, details.zone.id)
+                    put(Events.EVENT_END_TIMEZONE, details.zone.id)
                     put(Events.STATUS, Events.STATUS_CONFIRMED)
                     put(Events.ALL_DAY, 0)
                     put(Events.UID_2445, "$EVENT_UID_PREFIX$eventId")
@@ -213,7 +214,8 @@ internal class DeviceCalendarTools(
                             deleted = it.isNull(8) || it.getInt(8) != 0,
                             timed = !it.isNull(9) && it.getInt(9) == 0,
                             recurring = (10..13).any { col -> !it.getString(col).isNullOrEmpty() } ||
-                                !it.isNull(14) || !it.getString(15).isNullOrEmpty() || !it.isNull(16)),
+                                !it.isNull(14) || !it.getString(15).isNullOrEmpty() || !it.isNull(16),
+                            endZoneId = it.getString(17)),
                     )
                 }
             }
@@ -250,6 +252,7 @@ internal class DeviceCalendarTools(
             Events.DTSTART, Events.DTEND, Events.EVENT_TIMEZONE, Events.STATUS, Events.DELETED,
             Events.ALL_DAY, Events.RRULE, Events.RDATE, Events.EXRULE, Events.EXDATE,
             Events.ORIGINAL_ID, Events.ORIGINAL_SYNC_ID, Events.ORIGINAL_INSTANCE_TIME,
+            Events.EVENT_END_TIMEZONE,
         )
     }
 }

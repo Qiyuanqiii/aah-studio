@@ -34,7 +34,8 @@ class CalendarCreateRecoveryTest {
         var dropAcknowledgement = false
         fun insert(id: String, details: DeviceCalendarEvent): Long {
             val rowId = 1000L + (++writes)
-            rows[rowId] = CalendarRow(rowId, id, details, confirmed = true, deleted = false, timed = true, recurring = false)
+            rows[rowId] = CalendarRow(rowId, id, details, confirmed = true, deleted = false, timed = true, recurring = false,
+                endZoneId = details.zone.id)
             if (dropAcknowledgement) error("provider committed but returned no acknowledgement")
             return rowId
         }
@@ -228,10 +229,87 @@ class CalendarCreateRecoveryTest {
         }
     }
 
+    @Test fun endTimezoneOnlyChangeCannotReconcileReuseOrHandOff() = runBlocking {
+        val provider = Provider()
+        val exact = plan()
+        assertEquals("2026-12-31 09:00 +08:00 → 2026-12-31 09:30 +08:00 · Asia/Shanghai", exact.previewDetails()[1])
+        var pending = base
+        val original = provider.create(ApprovedCalendarCreate(exact) { pending = pending.bindCalendarProof(op, it) }).row
+        val proof = requireNotNull(CalendarEventProof.decode(pending.fact(calendarProofKey(op))))
+        val changed = original.copy(endZoneId = "America/Los_Angeles")
+        assertEquals(original.details, changed.details) // All previous proof inputs are unchanged.
+        assertEquals("2026-12-30T17:30-08:00",
+            changed.details.end.atZone(ZoneId.of(requireNotNull(changed.endZoneId))).toOffsetDateTime().toString())
+        val encodedBefore = proof.encode()
+        provider.rows[original.rowId] = changed
+        val reopened = StudioRun.read(pending.json())
+        assertEquals(encodedBefore, reopened.fact(calendarProofKey(op)))
+        assertNull(reopened.reconcileCalendarCreate(op, provider::read))
+        assertTrue(op in reopened.pending)
+        assertTrue(reopened.calendarViewProofs().isEmpty())
+        assertEquals(CalendarViewState.UNAVAILABLE,
+            viewOwnedCalendarEvent(proof, true, provider::read) { error("different end zone") }.state)
+        assertThrows(TaskHold::class.java) { provider.create(ApprovedCalendarCreate(exact) {}) }
+        assertEquals(1, provider.writes)
+    }
+
+    @Test fun unspecifiedAndIdenticalEndTimezoneRemainCompatibleWithExistingV2Receipt() = runBlocking {
+        val provider = Provider()
+        val exact = plan()
+        var pending = base
+        val original = provider.create(ApprovedCalendarCreate(exact) { pending = pending.bindCalendarProof(op, it) }).row
+        val prior = requireNotNull(CalendarEventProof.decode(pending.fact(calendarProofKey(op))))
+        assertTrue(prior.encode().startsWith("v2:"))
+        for (endZone in listOf(null, "Asia/Shanghai")) {
+            val row = original.copy(endZoneId = endZone)
+            provider.rows[original.rowId] = row
+            val reopened = StudioRun.read(pending.json())
+            val recovered = reopened.reconcileCalendarCreate(op, provider::read)
+            assertTrue(recovered is CalendarRecovery.Verified)
+            val settled = reopened.settleCalendarRecovery(op, requireNotNull(recovered))
+            assertTrue(settled.pending.isEmpty())
+            assertEquals(prior, settled.calendarViewProofs().single())
+            val handed = viewOwnedCalendarEvent(prior, true, provider::read) { id ->
+                assertEquals(original.rowId, id); true
+            }
+            assertEquals(CalendarViewState.HANDED_OFF, handed.state)
+            assertTrue(provider.create(ApprovedCalendarCreate(exact) {}).reused)
+        }
+        for (invalid in listOf("", "not-a-zone")) {
+            provider.rows[original.rowId] = original.copy(endZoneId = invalid)
+            assertNull(pending.reconcileCalendarCreate(op, provider::read))
+            assertEquals(CalendarViewState.UNAVAILABLE,
+                viewOwnedCalendarEvent(prior, true, provider::read) { error("invalid end zone") }.state)
+        }
+        assertEquals(1, provider.writes)
+    }
+
+    @Test fun mismatchedEndZoneAfterProviderInsertKeepsPendingWithoutRepeating() = runBlocking {
+        val exact = plan()
+        var pending = base
+        var writes = 0
+        lateinit var wrongZoneRow: CalendarRow
+        assertThrows(TaskHold::class.java) {
+            ApprovedCalendarCreate(exact) { pending = pending.bindCalendarProof(op, it) }.execute(
+                { emptyList() },
+                { id, event ->
+                    writes++
+                    wrongZoneRow = CalendarRow(41, id, event, confirmed = true, deleted = false,
+                        timed = true, recurring = false, endZoneId = "America/Los_Angeles")
+                    41L
+                },
+                { listOf(wrongZoneRow) })
+        }
+        val reopened = StudioRun.read(pending.json())
+        assertNull(reopened.reconcileCalendarCreate(op) { it.readVerified { listOf(wrongZoneRow) } })
+        assertTrue(op in reopened.pending && reopened.calendarViewProofs().isEmpty())
+        assertEquals(1, writes)
+    }
+
     @Test fun observedReuseRowConflictCannotReconcileDifferentRowAfterReopen() = runBlocking {
         val exact = plan()
         val candidate = CalendarRow(41, "00000000-0000-4000-8000-000000000041", exact.event,
-            confirmed = true, deleted = false, timed = true, recurring = false)
+            confirmed = true, deleted = false, timed = true, recurring = false, endZoneId = exact.event.zone.id)
         val replacement = candidate.copy(rowId = 42)
         var run = base
         var writes = 0
@@ -265,7 +343,8 @@ class CalendarCreateRecoveryTest {
                 { emptyList() },
                 { id, details ->
                     writes++
-                    replacement = CalendarRow(42, id, details, confirmed = true, deleted = false, timed = true, recurring = false)
+                    replacement = CalendarRow(42, id, details, confirmed = true, deleted = false, timed = true, recurring = false,
+                        endZoneId = details.zone.id)
                     41L // Provider returned one row identity, then exposed a different one.
                 },
                 { listOf(replacement) })

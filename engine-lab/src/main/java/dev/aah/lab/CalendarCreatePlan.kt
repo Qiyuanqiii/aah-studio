@@ -169,8 +169,13 @@ internal data class CalendarEventProof private constructor(
 internal data class CalendarRow(
     val rowId: Long, val eventId: String, val details: DeviceCalendarEvent,
     val confirmed: Boolean, val deleted: Boolean, val timed: Boolean, val recurring: Boolean,
+    // CalendarContract stores the end timezone independently. NULL is the legacy
+    // unspecified value; otherwise require the same named zone that was approved.
+    // An explicit different or malformed value is not equivalent to absence.
+    val endZoneId: String?,
 ) {
-    val matchesPlanShape get() = confirmed && !deleted && timed && !recurring
+    val matchesPlanShape get() = confirmed && !deleted && timed && !recurring &&
+        (endZoneId == null || endZoneId == details.zone.id)
 }
 internal data class CalendarCreateOutcome(val row: CalendarRow, val reused: Boolean)
 
