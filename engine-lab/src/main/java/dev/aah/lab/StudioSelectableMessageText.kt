@@ -82,7 +82,8 @@ internal fun StudioSelectableMessageText(
         // No setText on a draft edit, bookmark change, or unrelated recomposition: it would drop both handles.
         if (view.rendered !== displayed) {
             view.rendered = displayed
-            view.text = displayed
+            // Keep the selection-capable buffer even for plain String bodies.
+            view.setText(displayed, TextView.BufferType.SPANNABLE)
         }
     })
 }

@@ -2,11 +2,11 @@ package dev.aah
 
 import android.app.Instrumentation
 import android.graphics.PointF
+import android.graphics.Rect
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.inspector.WindowInspector
 import android.widget.TextView
@@ -20,13 +20,13 @@ internal class StudioSelectionGesture(private val instrumentation: Instrumentati
         instrumentation.runOnMainSync { result = runCatching(read) }
         return checkNotNull(result).getOrThrow()
     }
-    private fun <T : Any> waitFor(read: () -> T?): T {
+    private fun <T : Any> waitFor(reason: () -> String = { "Missing native selection control or selection in the foreground" }, read: () -> T?): T {
         val stop = SystemClock.uptimeMillis() + 8000
         while (SystemClock.uptimeMillis() < stop) {
             main(read)?.let { return it }
             SystemClock.sleep(65)
         }
-        error("Missing native selection control or selection in the foreground")
+        error(reason())
     }
     private fun views(root: View): Sequence<View> = sequence {
         if (!root.isShown) return@sequence
@@ -34,7 +34,10 @@ internal class StudioSelectionGesture(private val instrumentation: Instrumentati
         if (root is ViewGroup) for (n in 0 until root.childCount) yieldAll(views(root.getChildAt(n)))
     }
     private fun visibleViews() = WindowInspector.getGlobalWindowViews().asSequence().flatMap(::views)
-    private fun body(text: String) = visibleViews().filterIsInstance<TextView>().firstOrNull { it.isTextSelectable && it.text.toString() == text }
+    private fun body(text: String) = visibleViews().filterIsInstance<TextView>().firstOrNull {
+        it.isTextSelectable && it.text.toString() == text && it.isAttachedToWindow && it.hasWindowFocus()
+            && it.getGlobalVisibleRect(Rect())
+    }
     private fun selection(v: TextView): Pair<Int, Int>? {
         val low = minOf(v.selectionStart, v.selectionEnd)
         val high = maxOf(v.selectionStart, v.selectionEnd)
@@ -58,15 +61,55 @@ internal class StudioSelectionGesture(private val instrumentation: Instrumentati
     }
 
     fun selectAndDrag(text: String): String {
-        val char = waitFor { body(text)?.takeIf { it.layout != null }?.let { v ->
-            val p = glyph(v, 0); val next = glyph(v, 1); PointF((p.x + next.x) / 2f, p.y)
-        } }
+        // Returning from a focusable Compose DropdownMenu can leave its outgoing popup
+        // alive for a frame even when the underlying TextView is already discoverable.
+        // Wait for the actual Activity window focus, stable layout and visible text.
+        val target = waitFor { body(text)?.takeIf { it.layout != null && it.isLongClickable } }
+        var last: PointF? = null
+        var stableSince = 0L
+        val char = waitFor {
+            val v = body(text)?.takeIf { it === target && it.layout != null } ?: return@waitFor null
+            val offset = if (text.length > 3) 2 else 0
+            val p = glyph(v, offset); val next = glyph(v, offset + 1)
+            val current = PointF((p.x + next.x) / 2f, p.y)
+            val now = SystemClock.uptimeMillis()
+            if (last != current) { last = current; stableSince = now }
+            current.takeIf { now - stableSince >= 350 }
+        }
+        val events = mutableListOf<String>()
+        var longPressed = false
+        // Non-consuming probes installed only while this guarded emulator test presses.
+        // Neither selects text nor handles the long press. They distinguish dispatch/cancellation
+        // from native Editor/ActionMode failure without changing the selection assertion.
+        main {
+            check(target.isLongClickable && target.isTextSelectable)
+            target.setOnTouchListener { _, e ->
+                events += "${e.actionMasked}(${e.x.toInt()},${e.y.toInt()}) focus=${target.hasFocus()}"
+                false
+            }
+            target.setOnLongClickListener { longPressed = true; false }
+        }
+        fun diagnostics(): String = main {
+            "Native selection missing: pointer=$char, viewOrigin=${origin(target).contentToString()}, " +
+                "layout=${target.width}x${target.height}, windowFocus=${target.hasWindowFocus()}, " +
+                "focus=${target.hasFocus()}, buffer=${target.text.javaClass.simpleName}, " +
+                "longPress=$longPressed, selection=${target.selectionStart}..${target.selectionEnd}, touch=$events"
+        }
         var down = SystemClock.uptimeMillis()
-        pointer(down, MotionEvent.ACTION_DOWN, char)
-        SystemClock.sleep(ViewConfiguration.getLongPressTimeout() + 200L)
-        pointer(down, MotionEvent.ACTION_UP, char)
-        val initial = waitFor { body(text)?.let(::selection) }
-        val movement = waitFor {
+        try {
+            pointer(down, MotionEvent.ACTION_DOWN, char)
+            try {
+                // Do not release a long press while a loaded CI UI thread still has the
+                // scheduled callback queued. Wait for that callback, not an arbitrary delay.
+                waitFor(::diagnostics) { true.takeIf { longPressed } }
+            } finally {
+                pointer(down, MotionEvent.ACTION_UP, char)
+            }
+        } finally {
+            main { target.setOnTouchListener(null); target.setOnLongClickListener(null) }
+        }
+        val initial = waitFor(::diagnostics) { body(text)?.let(::selection) }
+        val movement = waitFor({ "Native selection existed ($initial), but system drag handles were not visible" }) {
             val v = body(text) ?: return@waitFor null
             handle("selection_start_handle") ?: return@waitFor null
             val end = handle("selection_end_handle") ?: return@waitFor null
@@ -86,7 +129,7 @@ internal class StudioSelectionGesture(private val instrumentation: Instrumentati
         }
         SystemClock.sleep(180)
         pointer(down, MotionEvent.ACTION_UP, to)
-        val changed = waitFor { body(text)?.let(::selection)?.takeIf { it != initial && it.second - it.first < text.length } }
+        val changed = waitFor({ "Dragging the native selection handle did not change the selection ($initial)" }) { body(text)?.let(::selection)?.takeIf { it != initial && it.second - it.first < text.length } }
         return text.substring(changed.first, changed.second)
     }
 
