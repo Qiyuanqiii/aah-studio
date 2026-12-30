@@ -215,7 +215,9 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             val clippedTitle = label("选区包含折叠内容", "Selection includes hidden text")
             val clippedHint = label("请先查看完整指令，再选择需要引用的文字。当前草稿和引用保持不变。",
                 "Open the full prompt and select the text again. Your draft and quote are unchanged.")
+            gesture.assertFixedClippedPreview(clippedPrompt)
             gesture.selectAllByTouch(clippedPrompt, selectAll)
+            gesture.assertFixedClippedPreview(clippedPrompt)
             gesture.quoteThroughVisibleToolbar(label("引用所选文字", "Quote selection")) {}
             find(clippedTitle)
             find(clippedHint)
@@ -227,7 +229,9 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
 
             // Accessibility follows the same rejection path. Opening the full reader is explicit;
             // neither rejecting the selection nor opening the full reader implicitly stages a quote.
+            gesture.assertFixedClippedPreview(clippedPrompt)
             gesture.selectAllByTouch(clippedPrompt, selectAll)
+            gesture.assertFixedClippedPreview(clippedPrompt)
             gesture.quoteThroughAccessibility(clippedPrompt)
             find(clippedTitle)
             click(full)

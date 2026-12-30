@@ -114,6 +114,13 @@ internal class StudioSelectionGesture(private val instrumentation: Instrumentati
         return waitFor(::diagnostics) { body(text)?.let(::selection) }
     }
 
+    fun assertFixedClippedPreview(text: String) {
+        val result = waitFor({ "Collapsed preview not visible" }) {
+            body(text)?.takeIf { it.layout != null }?.let { Triple(it.maxLines, it.scrollX, it.scrollY) }
+        }
+        check(result == Triple(5, 0, 0)) { "Collapsed preview scrolled or lost its limit: $result" }
+    }
+
     fun selectAllByTouch(text: String, platformLabel: String) {
         beginSelection(text)
         tapVisibleTextToolbarAction(platformLabel) {}

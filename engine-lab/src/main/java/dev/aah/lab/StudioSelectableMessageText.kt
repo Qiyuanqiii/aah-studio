@@ -149,6 +149,22 @@ private class MessageSelectionView(context: Context) : TextView(context) {
         }
     }
 
+    private val fixedPreview get() = maxLines in 1 until Int.MAX_VALUE
+
+    // TextView may bring the end of Select all into its own internal scroll viewport.
+    // A collapsed chat bubble is a fixed preview, not a nested five-line text editor.
+    // Keep that preview anchored while Android still owns the true selection/drag handles;
+    // the unlimited full-message reader and the outer conversation scroll are unaffected.
+    override fun scrollTo(x: Int, y: Int) {
+        if (fixedPreview) super.scrollTo(0, 0) else super.scrollTo(x, y)
+    }
+
+    override fun computeScroll() {
+        // TextView's animated scroller can write its offsets without calling scrollTo.
+        if (!fixedPreview) super.computeScroll()
+        else if (scrollX != 0 || scrollY != 0) super.scrollTo(0, 0)
+    }
+
     private fun visibleEnd(): Int {
         val l = layout ?: return text.length
         val line = minOf(l.lineCount, maxLines) - 1
@@ -159,6 +175,7 @@ private class MessageSelectionView(context: Context) : TextView(context) {
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
+        if (fixedPreview && (scrollX != 0 || scrollY != 0)) super.scrollTo(0, 0)
         clipping?.invoke(visibleEnd() < text.length)
     }
 
@@ -169,7 +186,7 @@ private class MessageSelectionView(context: Context) : TextView(context) {
         if (start < 0 || end > text.length || end <= start) return false
         // Native Select all addresses the full backing buffer even when the bubble has only
         // five visible lines. Reject that range before touching the draft for both menu paths.
-        if (end > visibleEnd() || (maxLines != Int.MAX_VALUE && layout == null)) {
+        if (end > visibleEnd() || (fixedPreview && (layout == null || scrollX != 0 || scrollY != 0))) {
             mode?.finish()
             onClippedSelection?.invoke() ?: Toast.makeText(context, clippedLabel, Toast.LENGTH_LONG).show()
             return true
