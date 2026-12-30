@@ -180,6 +180,48 @@ internal class StudioSelectionGesture(private val instrumentation: Instrumentati
         return Rect().also(button::getBoundsInScreen).takeUnless { it.isEmpty }
     }
 
+    /**
+     * At the CI phone's 393dp width all four known actions fit in one toolbar (including
+     * the longer English captions). Require the real on-screen controls and reject labels
+     * from the opposite locale; never infer success from the resource values alone.
+     */
+    fun assertToolbarLanguage(expected: Set<String>, forbidden: Set<String>, capture: () -> Unit) {
+        val ui = instrumentation.uiAutomation
+        val info = ui.serviceInfo
+        val previous = info.flags
+        info.flags = previous or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        ui.setServiceInfo(info)
+        try {
+            val deadline = SystemClock.uptimeMillis() + 10_000
+            var observed = emptySet<String>()
+            while (SystemClock.uptimeMillis() < deadline) {
+                val nodes = windows().filter { touchRect(it) != null }.flatMap {
+                    sequenceOf(it.text?.toString(), it.contentDescription?.toString()).filterNotNull()
+                }.toSet()
+                val local = main {
+                    visibleViews().filter { view ->
+                        view.getGlobalVisibleRect(Rect()) && generateSequence(view) { it.parent as? View }
+                            .any { it.isShown && it.alpha > .8f && it.isClickable && it.isEnabled }
+                    }.flatMap { view ->
+                        sequenceOf((view as? TextView)?.text?.toString(), view.contentDescription?.toString()).filterNotNull()
+                    }.toSet()
+                }
+                observed = nodes + local
+                if (observed.containsAll(expected) && observed.intersect(forbidden).isEmpty()) {
+                    capture()
+                    return
+                }
+                SystemClock.sleep(100)
+            }
+            error("Native toolbar language mismatch: expected=$expected opposite=$forbidden visible=$observed")
+        } finally {
+            info.flags = previous
+            ui.setServiceInfo(info)
+        }
+    }
+
+    fun copyThroughVisibleToolbar(label: String) = tapVisibleTextToolbarAction(label) {}
+
     /** Exercise the actual platform floating toolbar (including its overflow), not our custom action. */
     fun quoteThroughVisibleToolbar(label: String, beforeTap: () -> Unit) =
         tapVisibleTextToolbarAction(label, beforeTap)

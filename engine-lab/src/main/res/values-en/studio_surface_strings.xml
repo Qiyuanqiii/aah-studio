@@ -70,4 +70,6 @@
     <string name="studio_template_imported">Imported %1$d prompts</string>
     <string name="studio_message_selection_clipped_title">Selection includes hidden text</string>
     <string name="studio_message_selection_clipped_hint">Open the full prompt and select the text again. Your draft and quote are unchanged.</string>
+    <string name="studio_message_selection_copy">Copy</string>
+    <string name="studio_message_selection_select_all">Select all</string>
 </resources>

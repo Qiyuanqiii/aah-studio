@@ -46,6 +46,35 @@ private fun AnnotatedString.androidProse(): CharSequence =
         }
     }
 
+/**
+ * The TextView selection callback exposes the framework's standard public menu IDs.
+ * Only relabel those existing items; the Editor still owns their visibility, ordering,
+ * action IDs, selection changes, copy operation and sharesheet dispatch.
+ */
+private data class NativeSelectionLabels(val copy: String, val share: String, val selectAll: String) {
+    fun applyTo(menu: Menu): Boolean {
+        var changed = false
+        fun relabel(id: Int, label: String) {
+            val item = menu.findItem(id) ?: return
+            if (item.title != label) { item.setTitle(label); changed = true }
+            if (item.titleCondensed != label) { item.setTitleCondensed(label); changed = true }
+            // Preserve the presence of optional native accessibility hints, but not host-locale captions.
+            if (item.contentDescription != null && item.contentDescription != label) {
+                item.setContentDescription(label)
+                changed = true
+            }
+            if (item.tooltipText != null && item.tooltipText != label) {
+                item.setTooltipText(label)
+                changed = true
+            }
+        }
+        relabel(android.R.id.copy, copy)
+        relabel(android.R.id.shareText, share)
+        relabel(android.R.id.selectAll, selectAll)
+        return changed
+    }
+}
+
 @Composable
 internal fun StudioSelectableMessageText(
     body: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier,
@@ -64,10 +93,16 @@ internal fun StudioSelectableMessageText(
         else -> 0f
     }
     val ink = LocalContentColor.current.toArgb()
+    val nativeLabels = NativeSelectionLabels(
+        copy = stringResource(R.string.studio_message_selection_copy),
+        share = stringResource(R.string.studio_message_share),
+        selectAll = stringResource(R.string.studio_message_selection_select_all),
+    )
     val quoteLabel = stringResource(R.string.studio_message_quote_selection)
     val limitLabel = stringResource(R.string.studio_message_selection_limit, QUOTE_LIMIT)
     val clippedLabel = stringResource(R.string.studio_message_selection_clipped_hint)
     AndroidView(factory = ::MessageSelectionView, modifier = modifier, update = { view ->
+        view.nativeLabels = nativeLabels
         view.quoteLabel = quoteLabel
         view.limitLabel = limitLabel
         view.clippedLabel = clippedLabel
@@ -96,6 +131,12 @@ private class MessageSelectionView(context: Context) : TextView(context) {
     var rendered: CharSequence? = null
     var clipping: ((Boolean) -> Unit)? = null
     private var mode: ActionMode? = null
+    var nativeLabels: NativeSelectionLabels? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            mode?.invalidate()
+        }
     var quoteLabel: String = ""
         set(value) {
             if (field == value) return
@@ -122,10 +163,11 @@ private class MessageSelectionView(context: Context) : TextView(context) {
         setTextClassifier(TextClassifier.NO_OP)
         customSelectionActionModeCallback = object : ActionMode.Callback {
             private fun update(menu: Menu): Boolean {
+                val nativeChanged = nativeLabels?.applyTo(menu) == true
                 val id = R.id.studio_quote_selected_text
                 val item = menu.findItem(id)
                 if (quote == null) {
-                    if (item == null) return false
+                    if (item == null) return nativeChanged
                     menu.removeItem(id)
                     return true
                 }
@@ -133,7 +175,7 @@ private class MessageSelectionView(context: Context) : TextView(context) {
                     menu.add(Menu.NONE, id, 1, quoteLabel).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
                     return true
                 }
-                if (item.title == quoteLabel) return false
+                if (item.title == quoteLabel) return nativeChanged
                 item.title = quoteLabel
                 return true
             }
