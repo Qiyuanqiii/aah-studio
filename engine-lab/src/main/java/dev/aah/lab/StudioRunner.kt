@@ -110,6 +110,7 @@ internal class StudioRunner(
     private val development = StudioDevelopment(execution)
     private val ledger = StudioToolLedger(execution, development, ::boundary, ::safe) { gradleWorker.jobStatus(it)?.state }
     private val state get() = requireNotNull(execution.record.run)
+    private val attempt = state.attempt
     private val engine = EngineSession(this, state.engine) { state.let { it.limit - it.requests } }
     private var redactionKey = ""
     private val originalSelection = queue.project.uri
@@ -568,8 +569,7 @@ internal class StudioRunner(
                 if (mode.androidProject) add(development.plan())
                 if (mode.androidProject || mode == TaskMode.CODE) {
                     val network = StudioExtensionTools(extensionSettings, providerSettings, projectTree,
-                        reserveHosted = { reserveRequest(ModelRequestKind.WEB_SEARCH) },
-                        recordHosted = { usage(it, ModelRequestKind.WEB_SEARCH) })
+                        reserveHosted = { queue.records.reserveHostedSearch(execution, attempt) })
                     connectors = network
                     addAll(network.tools())
                 }

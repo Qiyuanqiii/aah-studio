@@ -32,14 +32,13 @@ internal class StudioExtensionTools(
     private val projectTree: AndroidProjectTree?,
     mcpHttp: OkHttpClient = studioToolHttp,
     webHttp: OkHttpClient = studioToolHttp,
-    reserveHosted: () -> Boolean = { true },
-    recordHosted: (ResponsesUsage) -> Unit = {},
+    reserveHosted: () -> StudioHostedUsageRecorder? = { null },
 ) {
     private val web = when {
         settings.webMode == StudioWebMode.DIRECT && provider.supportsStudioWebTools() ->
             StudioWebTools(provider.key, webHttp).tools()
         settings.webMode == StudioWebMode.HOSTED && provider.supportsHostedStudioSearch() ->
-            listOf(StudioDeepSeekHostedSearch(provider.key, webHttp, reserveHosted, recordHosted).tool())
+            listOf(StudioDeepSeekHostedSearch(provider.key, webHttp, reserveHosted).tool())
         else -> emptyList()
     }
     private val mcp = settings.mcpUrl?.let { StudioMcpClient(it, settings.mcpToken, mcpHttp) }
@@ -185,7 +184,10 @@ internal fun studioJsonBody(objectValue: JsonObject): RequestBody {
     }
 }
 
-internal suspend fun <T> Call.readStudioToolResponse(service: String, read: (Response) -> T): T =
+/** [onRead] runs on the OkHttp callback thread after a successful read, before the caller can resume. */
+internal suspend fun <T> Call.readStudioToolResponse(
+    service: String, onRead: (T) -> Unit = {}, read: (Response) -> T,
+): T =
     suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { cancel() }
         enqueue(object : Callback {
@@ -203,7 +205,8 @@ internal suspend fun <T> Call.readStudioToolResponse(service: String, read: (Res
                 } catch (_: Exception) {
                     Result.failure(StudioExtensionToolException("$service 响应格式无效"))
                 }
-                continuation.resumeWith(result)
+                // A local checkpoint failure is not an HTTP or response-format error.
+                continuation.resumeWith(result.mapCatching { it.also(onRead) })
             }
         })
     }

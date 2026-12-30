@@ -41,18 +41,23 @@ internal fun replyBlocks(text: String): List<ReplyBlock> = buildList {
         var first = lineStart
         while (first < lineEnd && body[first].isWhitespace()) first++
         var fenceEnd = first
-        val marker = body.getOrNull(first)?.takeIf { it == '`' || it == '~' }
+        // Tilde fences allow up to three leading spaces; any tab advances past that limit.
+        // Keep the legacy backtick format's broader whitespace handling for existing replies.
+        val marker = body.getOrNull(first)?.takeIf { candidate ->
+            candidate == '`' || (candidate == '~' && first - lineStart <= 3 &&
+                (lineStart until first).all { body[it] == ' ' })
+        }
         if (marker != null) while (fenceEnd < lineEnd && body[fenceEnd] == marker) fenceEnd++
         val fenceLength = fenceEnd - first
-        // Only a fence at least as long as the opener, with no trailing text, closes code.
-        if (openingFenceLength > 0 && marker == openingMarker && fenceLength >= openingFenceLength) {
-            while (fenceEnd < lineEnd && body[fenceEnd].isWhitespace()) fenceEnd++
-        }
         // A backtick fence's info string cannot contain backticks: a same-line code span
         // is prose, not an opening fence. Bound this scan to the current line.
         val opens = openingFenceLength == 0 && fenceLength >= 3 &&
             (marker == '~' || (fenceEnd until lineEnd).none { body[it] == '`' })
-        val closes = openingFenceLength > 0 && marker == openingMarker && fenceLength >= openingFenceLength && fenceEnd == lineEnd
+        val closes = openingFenceLength > 0 && marker == openingMarker && fenceLength >= openingFenceLength &&
+            (fenceEnd until lineEnd).all {
+                val ch = body[it]
+                if (marker == '~') ch == ' ' || ch == '\t' else ch.isWhitespace()
+            }
         if (opens || closes) {
             flush()
             openingFenceLength = if (opens) fenceLength else 0

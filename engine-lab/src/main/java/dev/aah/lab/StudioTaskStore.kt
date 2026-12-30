@@ -200,6 +200,22 @@ internal data class StudioTaskRecord(
     fun reply() = history.lastOrNull()?.messageText()
 }
 
+/** An in-process, one-shot capability: no request payload, per-call ID or replay log on disk. */
+internal class StudioHostedSearchReservation(
+    val reserved: StudioTaskRecord, private var settle: ((ResponsesUsage) -> StudioTaskRecord?)?,
+) {
+    @Synchronized fun record(report: ResponsesUsage): StudioTaskRecord? {
+        val commit = settle ?: return null
+        settle = null // Never replay an ambiguous I/O failure or a write followed by a failed publisher.
+        return commit(report)
+    }
+}
+
+private fun StudioTaskRecord.sameHostedAttempt(other: StudioTaskRecord): Boolean =
+    scope == other.scope && sessionId == other.sessionId && changeId == other.changeId &&
+        run?.kind == RunKind.MODEL && other.run?.kind == RunKind.MODEL &&
+        run.attempt == other.run.attempt && run.queueOrder == other.run.queueOrder
+
 internal class StudioTaskStore @JvmOverloads constructor(
     private val file: File,
     private val onHistoryFailure: () -> Unit = {},
@@ -464,6 +480,41 @@ internal class StudioTaskStore @JvmOverloads constructor(
         if (current.run == resumed) current else save(current.copy(run = resumed))
     }
 
+    fun reserveHostedSearch(expected: StudioTaskRecord): StudioHostedSearchReservation? = synchronized(lock) {
+        val state = read()
+        val owner = state.scoped(expected.scope, expected.sessionId) ?: return@synchronized null
+        val run = owner.run ?: return@synchronized null
+        if (!owner.sameHostedAttempt(expected) || owner.status != StudioTaskStatus.RUNNING ||
+            run.phase != RunPhase.ACTIVE || run.requests >= run.limit) return@synchronized null
+        val saved = owner.copy(run = run.recordModelRequest(ModelRequestKind.WEB_SEARCH),
+            updatedAtMillis = System.currentTimeMillis())
+        write(state.withRecord(saved, moveToFront = false, makeLatest = false), state)
+        StudioHostedSearchReservation(saved) { report -> settleHostedSearch(saved, report) }
+    }
+
+    // Patch only usage on the authoritative record; a cancelled slot may already be archived.
+    // Never use save(staleSnapshot): it could replace newer work, reorder it or recreate a missing slot.
+    private fun settleHostedSearch(reserved: StudioTaskRecord, report: ResponsesUsage): StudioTaskRecord? = synchronized(lock) {
+        val state = read()
+        val hot = state.records.firstOrNull { it.sessionId == reserved.sessionId && it.changeId == reserved.changeId }
+        val owner = hot ?: archiveEntry(reserved.changeId).takeIf { it.isFile }?.let {
+            Json.parseToJsonElement(it.readText()).jsonObject.toRecord()
+        } ?: return@synchronized null
+        if (!owner.sameHostedAttempt(reserved)) return@synchronized null
+        val run = requireNotNull(owner.run)
+        val kind = ModelRequestKind.WEB_SEARCH
+        val slot = requireNotNull(reserved.run).requestMetrics.getValue(kind).requests
+        if ((run.requestMetrics[kind]?.requests ?: 0) < slot) return@synchronized null
+        val live = hot != null && owner.status == StudioTaskStatus.RUNNING && run.phase != RunPhase.QUEUED && !run.phase.ended
+        if (!live && owner.status != StudioTaskStatus.CANCELLED) return@synchronized null
+        val saved = owner.copy(run = run.withResponseUsage(report, kind))
+        if (saved != owner) {
+            if (hot == null) archive(saved)
+            else write(state.withRecord(saved, moveToFront = false, makeLatest = false), state)
+        }
+        saved
+    }
+
     fun saveDisplayedCompletion(record: StudioTaskRecord, reply: String): StudioTaskRecord {
         historyBestEffort { ensureDisplayLedger() }
         return save(record, starting = false, displayReply = reply)
@@ -705,6 +756,27 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
 
     @Synchronized fun checkpointWithPublicWork(work: StudioPublicWorkAttempt?, transform: (StudioRun) -> StudioRun) =
         update { it.copy(run = transform(requireNotNull(it.run))).rememberPublicWork(work) }
+
+    @Synchronized fun reserveHostedSearch(
+        attempt: Int, refresh: (StudioTaskRecord, StudioTaskRecord) -> Unit,
+    ): StudioHostedUsageRecorder? {
+        if (!started || record.status != StudioTaskStatus.RUNNING || record.phase != RunPhase.ACTIVE ||
+            record.run?.attempt != attempt) return null
+        val receipt = store.reserveHostedSearch(record) ?: return null
+        current.value = receipt.reserved
+        publish(record)
+        return { usage ->
+            synchronized(this) {
+                val before = record
+                receipt.record(usage)?.let { saved ->
+                    if (before.sameHostedAttempt(saved)) {
+                        current.value = saved
+                        refresh(before, saved)
+                    }
+                }
+            }
+        }
+    }
 
     @Synchronized fun recordPublicWork(work: StudioPublicWorkAttempt) = update { it.rememberPublicWork(work) }
 
