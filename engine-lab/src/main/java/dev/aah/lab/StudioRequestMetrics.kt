@@ -4,7 +4,7 @@ import kotlinx.serialization.json.*
 
 // Keep at most one aggregate per purpose. Never persist request bodies or per-call traces.
 internal enum class ModelRequestKind(val title: String) {
-    MAIN("主对话"), SUMMARY("摘要"), CHILD("子任务"), VISION("视觉")
+    MAIN("主对话"), SUMMARY("摘要"), CHILD("子任务"), VISION("视觉"), WEB_SEARCH("原生搜索")
 }
 
 internal data class StudioRequestMetrics(
