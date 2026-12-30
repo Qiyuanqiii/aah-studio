@@ -24,8 +24,8 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class StudioSelectorsDeviceTest : StudioUiFixture() {
     private fun openSettings() {
-        if (current().any { it.matches("打开导航") }) click("打开导航")
-        click("设置")
+        if (current().any { it.matches(app.getString(R.string.studio_open_navigation)) }) click(app.getString(R.string.studio_open_navigation))
+        click(app.getString(R.string.studio_settings_title))
         find(app.getString(R.string.studio_settings_title))
     }
 
@@ -46,7 +46,7 @@ class StudioSelectorsDeviceTest : StudioUiFixture() {
             assertFalse(current().any { it.matches(plan) })
         }
         activate(app.getString(R.string.studio_settings_theme))
-        scrollTo("原生")
+        scrollTo(app.getString(R.string.studio_settings_theme_native))
         click(app.getString(R.string.studio_settings_back))
         scrollTo(app.getString(R.string.studio_settings_model))
         click(app.getString(R.string.studio_settings_close))

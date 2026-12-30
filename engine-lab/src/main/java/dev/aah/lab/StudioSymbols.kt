@@ -36,6 +36,7 @@ internal enum class StudioSymbol(val drawable: Int) {
     Chevron(R.drawable.studio_symbol_caret_right),
     Down(R.drawable.studio_symbol_caret_down),
     Menu(R.drawable.studio_symbol_list),
+    More(R.drawable.studio_symbol_more),
     Edit(R.drawable.studio_symbol_pencil_simple_line),
     Play(R.drawable.studio_symbol_play),
     Stop(R.drawable.studio_symbol_stop),

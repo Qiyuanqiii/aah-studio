@@ -142,7 +142,7 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
     }
 
     @Test fun settingsSubpagesReturnToTheSameIndex() = withStudio(phone = true) {
-        click("设置")
+        click(app.getString(R.string.studio_settings_title))
         find(app.getString(R.string.studio_settings_application))
         assertFalse(current().any { it.matches("API Key") || it.isEditable })
         selectSettingsPage(R.string.studio_settings_model)
@@ -170,13 +170,13 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
 
     @Test fun wideSettingsKeepTheSelectedSectionInTheRail() = withStudio {
         assumeTrue(app.resources.configuration.screenWidthDp >= 800)
-        if (current().any { it.matches("打开导航") }) click("打开导航")
-        click("设置")
+        if (current().any { it.matches(app.getString(R.string.studio_open_navigation)) }) click(app.getString(R.string.studio_open_navigation))
+        click(app.getString(R.string.studio_settings_title))
         find(app.getString(R.string.studio_settings_application))
         selectSettingsPage(R.string.studio_settings_theme)
         val theme = app.getString(R.string.studio_settings_theme)
         find(theme) { it.control()?.chosen() == true }
-        find("雾透")
+        find(app.getString(R.string.studio_settings_theme_mist))
         capture("settings-wide-appearance")
         selectSettingsPage(R.string.studio_settings_model)
         find(app.getString(R.string.studio_settings_model)) { it.control()?.chosen() == true }
@@ -193,14 +193,14 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
             // A completed local build supplies a real, unrelated displayed turn for this run.
             if (args.getString("studioUiBuiltProject") == "true") find("已完成")
             StudioPromptFixture.background(app, directory.resolve("turn.json"), goal).use {
-                click("设置")
+                click(app.getString(R.string.studio_settings_title))
                 selectSettingsPage(R.string.studio_settings_model)
                 find(app.getString(R.string.studio_settings_model_locked))
                 click(app.getString(R.string.studio_settings_close))
                 find("任务指令")
                 assertFalse(current().any { it.matches(goal) || it.matches("取消任务") })
             }
-            click("设置")
+            click(app.getString(R.string.studio_settings_title))
             selectSettingsPage(R.string.studio_settings_model)
             scrollTo(app.getString(R.string.studio_settings_save_model))
             click(app.getString(R.string.studio_settings_close))
@@ -211,8 +211,8 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
     }
 
     @Test fun promptOverSettingsSavesTheChoiceAndPlanWithoutClosingTheForm() = withStudio {
-        if (current().any { it.matches("打开导航") }) click("打开导航")
-        click("设置")
+        if (current().any { it.matches(app.getString(R.string.studio_open_navigation)) }) click(app.getString(R.string.studio_open_navigation))
+        click(app.getString(R.string.studio_settings_title))
         selectSettingsPage(R.string.studio_settings_model)
         find("API Key")
         val directory = Files.createTempDirectory(app.cacheDir.toPath(), "studio-prompt-").toFile()

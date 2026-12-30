@@ -114,7 +114,7 @@ class StudioProviderSummarySettingsDeviceTest : StudioUiFixture() {
     }
 
     private fun chooseEngine(name: String) {
-        click("设置")
+        click(app.getString(R.string.studio_settings_title))
         val enginePage = app.getString(R.string.studio_settings_engine)
         scrollTo(enginePage)
         click(enginePage)
@@ -124,8 +124,8 @@ class StudioProviderSummarySettingsDeviceTest : StudioUiFixture() {
     }
 
     private fun openModel() {
-        if (current().any { it.matches("打开导航") }) click("打开导航")
-        click("设置")
+        if (current().any { it.matches(app.getString(R.string.studio_open_navigation)) }) click(app.getString(R.string.studio_open_navigation))
+        click(app.getString(R.string.studio_settings_title))
         val modelPage = app.getString(R.string.studio_settings_model)
         scrollTo(modelPage)
         click(modelPage)

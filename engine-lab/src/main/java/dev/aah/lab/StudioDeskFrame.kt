@@ -1,5 +1,6 @@
 package dev.aah.lab
 
+import androidx.compose.ui.res.stringResource
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -200,7 +201,7 @@ private fun DeskSidebar(
                 DeskSidebarAction(StudioSymbol.History, "任务", onTasks, active = panel == StudioPage.TASKS)
                 DeskSidebarAction(StudioSymbol.Layers, "作品", onLibrary, active = panel == StudioPage.LIBRARY)
             }
-            DeskSidebarAction(StudioSymbol.Settings, "设置", onSettings)
+            DeskSidebarAction(StudioSymbol.Settings, stringResource(R.string.studio_settings_title), onSettings)
             if (onHistory != null || taskTitle.isNotBlank() || sessions.isNotEmpty()) {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = colors.outlineVariant)
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 10.dp),
@@ -209,7 +210,7 @@ private fun DeskSidebar(
                         style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                     if (onFind != null) StudioIconButton(StudioSymbol.Search, "搜索当前对话", onClick = onFind)
                     if (onHistory != null) {
-                        StudioIconButton(StudioSymbol.History, "历史对话", enabled = canChangeProject, onClick = onHistory)
+                        StudioIconButton(StudioSymbol.History, stringResource(R.string.studio_chat_history), enabled = canChangeProject, onClick = onHistory)
                     }
                 }
                 Column(Modifier.selectableGroup()) {
@@ -398,7 +399,7 @@ private fun DeskMainPane(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (onOpenSidebar != null) {
-                    StudioIconButton(StudioSymbol.Menu, "打开导航", onClick = onOpenSidebar)
+                    StudioIconButton(StudioSymbol.Menu, stringResource(R.string.studio_open_navigation), onClick = onOpenSidebar)
                 }
                 if (tab == DeskTab.SESSION) {
                     StudioTarget(target, targets, enabled, Modifier.weight(1f))

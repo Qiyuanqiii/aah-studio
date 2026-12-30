@@ -123,7 +123,7 @@ class StudioInteractionPolishDeviceTest : StudioUiFixture() {
     @Test fun backgroundTaskDisablesApprovalChangesUntilIdle() = withStudio(phone = true) {
         val directory = Files.createTempDirectory(app.cacheDir.toPath(), "studio-polish-").toFile()
         try {
-            click("设置")
+            click(app.getString(R.string.studio_settings_title))
             scrollTo(app.getString(R.string.studio_settings_approvals))
             click(app.getString(R.string.studio_settings_approvals))
             find("请求审批") { it.control()?.isEnabled == true }

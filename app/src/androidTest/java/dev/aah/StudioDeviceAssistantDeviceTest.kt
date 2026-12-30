@@ -15,8 +15,8 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class StudioDeviceAssistantDeviceTest : StudioUiFixture() {
     private fun openAssistant(): String {
-        if (current().any { it.matches("打开导航") }) click("打开导航")
-        click("设置")
+        if (current().any { it.matches(app.getString(R.string.studio_open_navigation)) }) click(app.getString(R.string.studio_open_navigation))
+        click(app.getString(R.string.studio_settings_title))
         find(app.getString(R.string.studio_settings_title))
         val title = app.getString(R.string.studio_device_assistant_title)
         scrollTo(title)

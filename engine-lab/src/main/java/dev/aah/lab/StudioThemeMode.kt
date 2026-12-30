@@ -2,6 +2,7 @@
 // at 95b9e31bbc003a183c135bc708d63c10219ed205. "native" is AAH's original system-aware pair.
 package dev.aah.lab
 
+import androidx.annotation.StringRes
 import android.app.UiModeManager
 import android.content.Context
 import android.content.SharedPreferences
@@ -15,12 +16,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 
-internal enum class StudioThemeMode(val wire: String, val label: String) {
-    NATIVE("native", "原生"),
-    LIGHT("light", "浅色"),
-    DARK("dark", "深色"),
-    MIST("glass", "雾透"),
-    SKETCHBOOK("sketchbook", "速写本");
+internal enum class StudioThemeMode(val wire: String, @StringRes val labelRes: Int) {
+    NATIVE("native", R.string.studio_settings_theme_native),
+    LIGHT("light", R.string.studio_settings_theme_light),
+    DARK("dark", R.string.studio_settings_theme_dark),
+    MIST("glass", R.string.studio_settings_theme_mist),
+    SKETCHBOOK("sketchbook", R.string.studio_settings_theme_sketchbook);
 
     companion object {
         fun fromPreference(value: String?): StudioThemeMode = entries.firstOrNull { it.wire == value } ?: NATIVE

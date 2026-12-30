@@ -136,10 +136,77 @@ class SelectionGateTest(unittest.TestCase):
         self.assertEqual([call.args[0] for call in exercise.call_args_list], ["phone", "tablet"])
         self.assertTrue(all(not call.kwargs.get("save_fixture") for call in exercise.call_args_list))
         exercise.reset_mock()
+        self.enterContext(patch.object(ci_ui, "has_private_language_host", return_value=False))
         ci_ui.main(save_fixture=True)
-        exercise.assert_called_once_with(
-            "phone", ["StudioMessageSaveDeviceTest#bookmarkAndTemplateAreSeparateDestinationsForTheSameMessage"],
-            "1080x2340", "440", 393, {"message-actions-save", "message-save-choices"}, save_fixture=True)
+        self.assertEqual(len(exercise.call_args_list), 3)
+        seed, english, chinese = exercise.call_args_list
+        self.assertEqual(seed, call("phone", ["StudioMessageSaveDeviceTest#bookmarkAndTemplateAreSeparateDestinationsForTheSameMessage"],
+                                   "1080x2340", "440", 393, {"message-actions-save", "message-save-choices"}, save_fixture=True))
+        for actual, tag in [(english, "en-US"), (chinese, "zh-CN")]:
+            lang = tag.split("-")[0]
+            required = {f"locale-{lang}-{s}" for s in ("appearance", "message-actions", "save-destinations", "native-selection", "native-quote-toolbar", "selection-draft", "clipped-selection-feedback")}
+            self.assertEqual(actual, call("phone", ["StudioMessageSaveDeviceTest#localizedSurfacesKeepOriginalMessageText"],
+                                          "1080x2340", "440", 393, required, save_fixture=True, surface_locale=tag))
+
+    def test_combined_tree_requires_both_opposite_locale_callback_journeys(self):
+        def shell(*args):
+            return {("getprop", "ro.kernel.qemu"): "1", ("getprop", "ro.product.cpu.abi"): "x86_64"}.get(args, "")
+        self.enterContext(patch.object(ci_ui, "shell", side_effect=shell))
+        self.enterContext(patch.object(ci_ui, "OUTPUT", Path(self.enterContext(TemporaryDirectory()))))
+        self.enterContext(patch.object(ci_ui, "has_private_language_host", return_value=True))
+        exercise = self.enterContext(patch.object(ci_ui, "exercise"))
+        ci_ui.main(save_fixture=True)
+        calls = exercise.call_args_list
+        self.assertEqual(len(calls), 5)
+        for actual, tag, opposite in [(calls[2], "en-US", "zh"), (calls[4], "zh-CN", "en")]:
+            self.assertEqual(actual, call("phone",
+                ["StudioLocalizedCallbacksDeviceTest#templateLoadErrorFollowsPresentationLanguageNotActivityResources"],
+                "1080x2340", "440", 393, {f"callback-locale-{opposite}"},
+                save_fixture=True, surface_locale=tag, callback_fixture=True))
+
+    def test_callback_opt_in_is_not_sent_to_other_journeys_and_skip_cannot_pass(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(ci_ui, "OUTPUT", directory))
+        self.enterContext(patch.object(ci_ui, "configure", side_effect=lambda s, d, w, log: log.write_bytes(b"")))
+        self.enterContext(patch.object(ci_ui, "await_launcher"))
+        self.enterContext(redirect_stdout(StringIO()))
+        case = "StudioLocalizedCallbacksDeviceTest#templateLoadErrorFollowsPresentationLanguageNotActivityResources"
+        expected_shots = {"callback-locale-zh"}
+        self.enterContext(patch.object(ci_ui, "screenshots", return_value=expected_shots))
+        is_callback = False
+        skipped = False
+        def instrument(command, *, stdout, **kwargs):
+            self.assertEqual(command[command.index("class") + 1], "dev.aah." + case)
+            self.assertEqual("studioCallbackFixture" in command, is_callback)
+            if is_callback:
+                flag = command.index("studioCallbackFixture")
+                self.assertEqual(command[flag - 1:flag + 2], ["-e", "studioCallbackFixture", "true"])
+            cls, method = ("dev.aah." + case).split("#")
+            for code in (1, -4 if skipped else 0):
+                stdout.write((f"INSTRUMENTATION_STATUS: class={cls}\nINSTRUMENTATION_STATUS: test={method}\n"
+                              f"INSTRUMENTATION_STATUS_CODE: {code}\n").encode())
+            stdout.write(b"OK (1 test)\nINSTRUMENTATION_CODE: -1\n")
+            return CompletedProcess(command, 0)
+        self.enterContext(patch.object(ci_ui.subprocess, "run", side_effect=instrument))
+        ci_ui.exercise("phone", [case], "1080x2340", "440", 393, expected_shots,
+                       save_fixture=True, surface_locale="en-US")
+        is_callback = True
+        ci_ui.exercise("phone", [case], "1080x2340", "440", 393, expected_shots,
+                       save_fixture=True, surface_locale="en-US", callback_fixture=True)
+        skipped = True
+        with self.assertRaisesRegex(ValueError, "Incomplete, skipped or failed"):
+            ci_ui.exercise("phone", [case], "1080x2340", "440", 393, expected_shots,
+                           save_fixture=True, surface_locale="en-US", callback_fixture=True)
+
+    def test_isolated_locale_is_cleared_on_failed_journey(self):
+        def shell(*args):
+            return {("getprop", "ro.kernel.qemu"): "1", ("getprop", "ro.product.cpu.abi"): "x86_64"}.get(args, "")
+        commands = self.enterContext(patch.object(ci_ui, "shell", side_effect=shell))
+        self.enterContext(patch.object(ci_ui, "OUTPUT", Path(self.enterContext(TemporaryDirectory()))))
+        self.enterContext(patch.object(ci_ui, "exercise", side_effect=[None, ValueError("screen mismatch")]))
+        with self.assertRaisesRegex(ValueError, "screen mismatch"):
+            ci_ui.main(save_fixture=True)
+        self.assertEqual(commands.call_args_list[-1], call("cmd", "locale", "set-app-locales", "dev.aah"))
 
 class IsolatedSaveRunnerTest(unittest.TestCase):
     """Exercise the shell guard without an attached device or installing anything."""

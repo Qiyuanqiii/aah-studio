@@ -1,5 +1,6 @@
 package dev.aah.lab
 
+import androidx.compose.ui.res.stringResource
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
@@ -222,7 +223,7 @@ internal fun StudioShell(
                     if (page == StudioPage.SESSION) {
                         StudioTarget(target, targets, controlsEnabled, Modifier.weight(1f))
                         if (onFind != null) StudioIconButton(StudioSymbol.Search, "搜索当前对话", onClick = onFind)
-                        if (onHistory != null) StudioIconButton(StudioSymbol.History, "历史对话",
+                        if (onHistory != null) StudioIconButton(StudioSymbol.History, stringResource(R.string.studio_chat_history),
                             enabled = controlsEnabled, onClick = onHistory)
                         if (onNew != null) StudioIconButton(StudioSymbol.Edit, "新对话",
                             enabled = controlsEnabled, onClick = onNew)
@@ -230,7 +231,7 @@ internal fun StudioShell(
                         Text(page.title, Modifier.weight(1f).padding(start = 12.dp).semantics { heading() },
                             style = MaterialTheme.typography.titleLarge, color = colors.onBackground)
                     }
-                    StudioIconButton(StudioSymbol.Settings, "设置", onClick = onSettings)
+                    StudioIconButton(StudioSymbol.Settings, stringResource(R.string.studio_settings_title), onClick = onSettings)
                 }
             }
             StudioSwitch(page, "phone destinations", Modifier.weight(1f).fillMaxWidth(),

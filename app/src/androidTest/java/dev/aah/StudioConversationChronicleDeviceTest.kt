@@ -101,7 +101,7 @@ class StudioConversationChronicleDeviceTest : StudioUiFixture() {
         app.resources.getQuantityString(R.plurals.studio_public_work_junit_passed, tests, tests))
 
     private fun switchWithoutArchivedTextBleedingThrough() {
-        click("历史对话")
+        click(app.getString(R.string.studio_chat_history))
         visibleChronicle(ISOLATED)
         val running = AtomicBoolean(true)
         val newSurfaces = AtomicInteger(0)
@@ -170,7 +170,7 @@ class StudioConversationChronicleDeviceTest : StudioUiFixture() {
     }
 
     private fun openConversation(title: String) {
-        click("历史对话")
+        click(app.getString(R.string.studio_chat_history))
         visibleChronicle(title)
         clickChronicle(title)
         find("任务指令")

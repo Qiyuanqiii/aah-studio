@@ -19,8 +19,8 @@ import java.io.File
 @RunWith(AndroidJUnit4::class)
 class StudioThemeDeviceTest : StudioWallpaperUiFixture() {
     private fun openSettings() {
-        if (current().any { it.matches("打开导航") }) click("打开导航")
-        click("设置")
+        if (current().any { it.matches(app.getString(R.string.studio_open_navigation)) }) click(app.getString(R.string.studio_open_navigation))
+        click(app.getString(R.string.studio_settings_title))
         find(app.getString(R.string.studio_settings_application))
     }
 
@@ -60,14 +60,14 @@ class StudioThemeDeviceTest : StudioWallpaperUiFixture() {
                 val width = app.resources.configuration.screenWidthDp
                 if (width >= 800) assertTrue("The tablet rail must stay visible", rail)
                 if (width < 600) assertTrue("A phone should show only the selected page", !rail)
-                selectRadio("雾透")
+                selectRadio(app.getString(R.string.studio_settings_theme_mist))
                 // The compact page still exposes wallpaper choice. Disclosure is UI-only:
                 // opening, closing and reopening it must not write any theme preference.
                 val saved = preferences.all.toMap()
                 assertDisclosure(false)
                 capture("appearance-compact")
                 expandWallpaperSettings()
-                val opacity = if (app.resources.configuration.locales[0]?.language == "zh") "玻璃不透明度" else "Glass opacity"
+                val opacity = app.getString(R.string.studio_glass_opacity)
                 themeItem(opacity)
                 find(opacity) { it.rangeInfo != null }
                 capture("appearance-expanded")
@@ -135,7 +135,7 @@ class StudioThemeDeviceTest : StudioWallpaperUiFixture() {
                 val alpha = app.getString(R.string.photo_transparency)
                 val blur = app.getString(R.string.photo_blur)
                 val brightness = app.getString(R.string.wallpaper_brightness)
-                val source = if (app.resources.configuration.locales[0]?.language == "zh") "使用系统壁纸" else "Use system wallpaper"
+                val source = app.getString(R.string.studio_system_wallpaper)
                 fun progress(label: String, expected: Float) {
                     themeItem(label)
                     find(label) { it.rangeInfo?.current == expected }
@@ -188,10 +188,10 @@ class StudioThemeDeviceTest : StudioWallpaperUiFixture() {
             assertTrue(preferences.edit().remove("mode").commit())
             withStudio {
                 openThemes()
-                assertTrue(selected("原生"))
+                assertTrue(selected(app.getString(R.string.studio_settings_theme_native)))
                 val choices = linkedMapOf(
-                    "浅色" to "light", "深色" to "dark", "雾透" to "glass",
-                    "原生" to "native", "速写本" to "sketchbook",
+                    app.getString(R.string.studio_settings_theme_light) to "light", app.getString(R.string.studio_settings_theme_dark) to "dark", app.getString(R.string.studio_settings_theme_mist) to "glass",
+                    app.getString(R.string.studio_settings_theme_native) to "native", app.getString(R.string.studio_settings_theme_sketchbook) to "sketchbook",
                 )
                 for ((label, wire) in choices) {
                     selectRadio(label)
@@ -205,7 +205,7 @@ class StudioThemeDeviceTest : StudioWallpaperUiFixture() {
             }
             withStudio {
                 openThemes()
-                assertTrue(selected("速写本"))
+                assertTrue(selected(app.getString(R.string.studio_settings_theme_sketchbook)))
                 click(app.getString(R.string.studio_settings_close))
             }
         } finally {

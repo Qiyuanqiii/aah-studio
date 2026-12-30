@@ -1,5 +1,6 @@
 package dev.aah
 
+import dev.aah.lab.R
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -27,8 +28,8 @@ import kotlin.math.roundToInt
 @RunWith(AndroidJUnit4::class)
 class StudioSystemWallpaperDeviceTest : StudioWallpaperUiFixture() {
     private val chinese get() = app.resources.configuration.locales[0]?.language == "zh"
-    private val wallpaperLabel get() = if (chinese) "使用系统壁纸" else "Use system wallpaper"
-    private val opacityLabel get() = if (chinese) "玻璃不透明度" else "Glass opacity"
+    private val wallpaperLabel get() = app.getString(R.string.studio_system_wallpaper)
+    private val opacityLabel get() = app.getString(R.string.studio_glass_opacity)
 
     private fun settingsAction(vararg labels: String, scroll: Boolean = false) {
         val deadline = SystemClock.uptimeMillis() + 12_000
@@ -50,8 +51,8 @@ class StudioSystemWallpaperDeviceTest : StudioWallpaperUiFixture() {
     }
 
     private fun openThemes() {
-        if (current().any { it.matches("打开导航") }) click("打开导航")
-        click("设置")
+        if (current().any { it.matches(app.getString(R.string.studio_open_navigation)) }) click(app.getString(R.string.studio_open_navigation))
+        click(app.getString(R.string.studio_settings_title))
         val deadline = SystemClock.uptimeMillis() + 12_000
         while (SystemClock.uptimeMillis() < deadline) {
             val nodes = current()
@@ -59,8 +60,8 @@ class StudioSystemWallpaperDeviceTest : StudioWallpaperUiFixture() {
             val hasDialog = nodes.any { it.matches("关闭") || it.matches("关闭设置") || it.matches("Close settings") || it.matches("Close") }
             if (onThemePage || hasDialog) {
                 if (!onThemePage) settingsAction("主题", "Appearance", scroll = true)
-                scrollTo("原生")
-                find("原生") { it.radioControl() != null }
+                scrollTo(app.getString(R.string.studio_settings_theme_native))
+                find(app.getString(R.string.studio_settings_theme_native)) { it.radioControl() != null }
                 return
             }
             SystemClock.sleep(100)
@@ -165,7 +166,7 @@ class StudioSystemWallpaperDeviceTest : StudioWallpaperUiFixture() {
         assumeTrue(args.getString("studioUi") == "true" && args.getString("studioWallpaperSynthetic") == "true")
         assumeTrue(Build.VERSION.SDK_INT >= 34)
         val preferences = app.getSharedPreferences("studio-theme", Context.MODE_PRIVATE)
-        val otherThemes = mapOf("原生" to "native", "浅色" to "light", "深色" to "dark", "速写本" to "sketchbook")
+        val otherThemes = mapOf(app.getString(R.string.studio_settings_theme_native) to "native", app.getString(R.string.studio_settings_theme_light) to "light", app.getString(R.string.studio_settings_theme_dark) to "dark", app.getString(R.string.studio_settings_theme_sketchbook) to "sketchbook")
         val switches = (otherThemes.values + "mist").map { "$it-system-wallpaper" }
         val keys = setOf("mode", "mist-glass-opacity") + switches + switches.map { "$it-brightness" }
         val old = preferences.all.filterKeys { it in keys }
@@ -280,7 +281,7 @@ class StudioSystemWallpaperDeviceTest : StudioWallpaperUiFixture() {
                     host.waitForWallpaper(active = false)
                     openThemes()
                 }
-                selectRadio("雾透")
+                selectRadio(app.getString(R.string.studio_settings_theme_mist))
                 toggle(expected = false)
                 closeThemes()
                 val restored = host.waitForWallpaper(active = false)

@@ -113,9 +113,15 @@ def screenshots(token, profile, size):
 SHARED_SHOTS = {"draft", "tools", "approval-draft", "reasoning", "task-list", "settings-current-theme"}
 
 
-def exercise(profile, cases, size, density, width, extra_shots, *, save_fixture=False):
+def exercise(profile, cases, size, density, width, extra_shots, *, save_fixture=False, surface_locale=None, callback_fixture=False):
+    if surface_locale is not None and (not save_fixture or surface_locale not in {"en-US", "zh-CN"}):
+        raise ValueError("Locale evidence requires the isolated message fixture")
+    if callback_fixture and not surface_locale:
+        raise ValueError("Callback evidence requires a host locale")
     token = f"{profile}-{secrets.token_hex(4)}"
-    log = OUTPUT / ("message-save.log" if save_fixture else f"{profile}.log")
+    log = OUTPUT / (f"callback-{surface_locale}.log" if callback_fixture else
+                    f"surface-{surface_locale}.log" if surface_locale else
+                    "message-save.log" if save_fixture else f"{profile}.log")
     configure(size, density, width, log)
     await_launcher()
     selection = ",".join("dev.aah." + case for case in cases)
@@ -123,7 +129,9 @@ def exercise(profile, cases, size, density, width, extra_shots, *, save_fixture=
         result = subprocess.run([
             "adb", "-e", "shell", "am", "instrument", "-w", "-r", "-e", "class", selection,
             "-e", "studioUi", "true", "-e", "studioUiEmpty", "true", "-e", "studioUiShots", "true",
-            "-e", "studioCiProfile", token, *(["-e", "studioSaveFixture", "true"] if save_fixture else []), RUNNER,
+            "-e", "studioCiProfile", token, *(["-e", "studioSaveFixture", "true"] if save_fixture else []),
+            *(["-e", "studioSurfaceLocale", surface_locale] if surface_locale else []),
+            *(["-e", "studioCallbackFixture", "true"] if callback_fixture else []), RUNNER,
         ], stdout=out, stderr=subprocess.STDOUT, timeout=480)
     seen = screenshots(token, profile, size)
     result.check_returncode()
@@ -132,6 +140,11 @@ def exercise(profile, cases, size, density, width, extra_shots, *, save_fixture=
     if missing := (required | extra_shots) - seen:
         raise ValueError(f"Missing {profile} screenshots: {sorted(missing)}")
     print(f"- {profile} · {size} · {len(cases)} interaction tests passed · {len(seen)} screenshots")
+
+
+def has_private_language_host():
+    source = Path(__file__).resolve().parents[1] / "engine-lab/src/main/java/dev/aah/lab/StudioUiLanguageHost.kt"
+    return source.is_file()
 
 
 def main(*, save_fixture=False):
@@ -144,6 +157,24 @@ def main(*, save_fixture=False):
         # never seeds history. The fixture itself still refuses existing data.
         exercise("phone", ["StudioMessageSaveDeviceTest#bookmarkAndTemplateAreSeparateDestinationsForTheSameMessage"],
                  "1080x2340", "440", 393, {"message-actions-save", "message-save-choices"}, save_fixture=True)
+        # Android's per-app configuration only, on the fresh CI install; no system-wide switch,
+        # pm clear, real data, model call, or second history seed. Keep each run's own log and PNGs.
+        try:
+            for tag in ("en-US", "zh-CN"):
+                shell("cmd", "locale", "set-app-locales", "dev.aah", "--locales", tag)
+                lang = tag.split("-")[0]
+                shots = {f"locale-{lang}-{part}" for part in ("appearance", "message-actions", "save-destinations", "native-selection", "native-quote-toolbar", "selection-draft", "clipped-selection-feedback")}
+                exercise("phone", ["StudioMessageSaveDeviceTest#localizedSurfacesKeepOriginalMessageText"],
+                         "1080x2340", "440", 393, shots, save_fixture=True, surface_locale=tag)
+                if has_private_language_host():
+                    # Opposite UI-locale/real-host tests are required once the locale host is in this tree.
+                    # A missing, skipped or failed instrumentation case still fails the normal exact gate.
+                    opposite = "zh" if lang == "en" else "en"
+                    exercise("phone", ["StudioLocalizedCallbacksDeviceTest#templateLoadErrorFollowsPresentationLanguageNotActivityResources"],
+                             "1080x2340", "440", 393, {f"callback-locale-{opposite}"},
+                             save_fixture=True, surface_locale=tag, callback_fixture=True)
+        finally:
+            shell("cmd", "locale", "set-app-locales", "dev.aah")
         return
 
     failures = []
