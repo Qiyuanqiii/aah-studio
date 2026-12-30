@@ -86,7 +86,8 @@ internal data class StudioPublicWorkAttempt(
             outcome: StudioPublicWorkState? = null,
             showPending: Boolean = false,
         ): StudioPublicWorkAttempt {
-            val steps = rows.takeLast(MAX_WORK_STEPS).mapNotNull { it.publicWorkStep(showPending) }
+            val steps = rows.retainLatestDeviceRow { StudioPublicWorkKind.forHostTitle(it.label)?.isDeviceAction == true }
+                .mapNotNull { it.publicWorkStep(showPending) }
             return StudioPublicWorkAttempt(number, steps, outcome)
         }
     }
@@ -148,7 +149,7 @@ internal fun List<StudioPublicWorkAttempt>.retainingWorkAttempt(attempt: StudioP
         // live snapshot must not turn a previously confirmed completion back into "running".
         if (old == null || old.pending || old == StudioPublicWorkState.UNCONFIRMED) byId[step.id] = step
     }
-    val rows = byId.values.sortedBy(StudioPublicWorkStep::id).takeLast(MAX_WORK_STEPS)
+    val rows = byId.values.sortedBy(StudioPublicWorkStep::id).retainLatestDeviceRow { it.kind.isDeviceAction }
     return (filterNot { it.number == attempt.number } + attempt.copy(steps = rows))
         .sortedBy(StudioPublicWorkAttempt::number).takeLast(MAX_WORK_ATTEMPTS)
 }
@@ -172,7 +173,7 @@ internal fun List<StudioPublicWorkAttempt>.publicWorkJson() = JsonArray(takeLast
     buildJsonObject {
         put("attempt", attempt.number)
         attempt.outcome?.takeIf { it.isAttemptOutcome }?.let { put("outcome", it.name) }
-        put("steps", JsonArray(attempt.steps.takeLast(MAX_WORK_STEPS).filterNot { it.state.pending }.map { step ->
+        put("steps", JsonArray(attempt.steps.retainLatestDeviceRow { it.kind.isDeviceAction }.filterNot { it.state.pending }.map { step ->
             buildJsonObject {
                 put("id", step.id)
                 put("kind", step.kind.name)
@@ -206,6 +207,23 @@ internal fun JsonElement?.readPublicWork(): List<StudioPublicWorkAttempt> =
         }.distinctBy(StudioPublicWorkStep::id)
         StudioPublicWorkAttempt(number, steps, outcome).takeIf { it.steps.isNotEmpty() || outcome != null }
     }.distinctBy(StudioPublicWorkAttempt::number).sortedBy(StudioPublicWorkAttempt::number)
+
+/**
+ * A bounded preview of the last 24 rows, reserving at most one slot for the most recent
+ * device result of that attempt. Ordering and row IDs are preserved; the full ledger
+ * still contains all rows. Neither a retained old row nor a new ordinary row is a new action.
+ */
+private inline fun <T> List<T>.retainLatestDeviceRow(isDevice: (T) -> Boolean): List<T> {
+    if (size <= MAX_WORK_STEPS) return this
+    val device = indexOfLast(isDevice)
+    return if (device >= 0 && device < size - MAX_WORK_STEPS)
+        listOf(this[device]) + takeLast(MAX_WORK_STEPS - 1)
+    else takeLast(MAX_WORK_STEPS)
+}
+
+/** The run's actual attempt may have no projected work yet, particularly after retry/restart. */
+internal fun List<StudioPublicWorkAttempt>.currentWorkAttempt(actualAttempt: Int?): StudioPublicWorkAttempt? =
+    if (actualAttempt == null) lastOrNull() else firstOrNull { it.number == actualAttempt }
 
 private fun JsonObject.number(key: String): JsonPrimitive? = (get(key) as? JsonPrimitive)?.takeUnless { it.isString }
 

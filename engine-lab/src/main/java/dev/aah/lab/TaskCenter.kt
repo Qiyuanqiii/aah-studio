@@ -265,7 +265,7 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
             val saved = StudioSavedWorkExists(id, reader, publicWork.isNotEmpty())
             if (publicWork.isNotEmpty() || saved)
                 StudioPublicWorkRecordCard(id, publicWork, workExpanded, { workExpanded = it },
-                    readPage = reader, knownSavedWork = saved)
+                    readPage = reader, knownSavedWork = saved, actualAttempt = run?.attempt)
         }
         if (reason.isNotBlank() && !item.phase.ended) Text(reason)
         val resume = !missingAttachments && !needsReview && item.phase.group == 1 &&

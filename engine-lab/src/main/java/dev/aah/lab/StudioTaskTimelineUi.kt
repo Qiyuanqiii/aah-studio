@@ -95,9 +95,10 @@ internal fun StudioPublicWorkRecordCard(
     onExpanded: (Boolean) -> Unit,
     readPage: StudioWorkPageReader? = null,
     knownSavedWork: Boolean = false,
+    actualAttempt: Int? = null,
 ) {
-    val latest = attempts.lastOrNull()
-    if (latest == null && !knownSavedWork) return
+    val latest = attempts.currentWorkAttempt(actualAttempt)
+    if (latest == null && !knownSavedWork && attempts.isEmpty()) return
     val recent = latest?.steps?.lastOrNull()
     // Do not carry a prior attempt's device receipt into a retry. A later model step does
     // not erase the last device result; it is explicitly labelled as a receipt, not a task outcome.
@@ -135,12 +136,13 @@ internal fun StudioPublicWorkRecordCard(
                     .testTag("studio-task-inline-work"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (readPage != null) {
                         StudioInlineWorkHistory(changeId, attempts, readPage)
-                    } else if (latest != null) {
-                        StudioWorkAttemptHeading(latest)
-                        for (step in latest.steps.takeLast(INLINE_WORK_STEPS)) key(latest.number, step.id) {
-                            StudioPublicWorkRow(step, latest.number)
+                    } else if (attempts.isNotEmpty()) {
+                        val visible = latest ?: attempts.last()
+                        StudioWorkAttemptHeading(visible)
+                        for (step in visible.steps.takeLast(INLINE_WORK_STEPS)) key(visible.number, step.id) {
+                            StudioPublicWorkRow(step, visible.number)
                         }
-                        if (attempts.size > 1 || latest.steps.size > INLINE_WORK_STEPS) {
+                        if (attempts.size > 1 || visible.steps.size > INLINE_WORK_STEPS) {
                             TextButton(onClick = { reviewing = true }) { Text(stringResource(R.string.studio_public_work_view_all)) }
                         }
                     }

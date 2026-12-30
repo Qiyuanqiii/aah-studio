@@ -78,7 +78,8 @@ class StudioDeviceActionTest {
         }
         StudioDeviceAction.CANCEL_ALARM.run {
             check(verified, alarm("already_inactive", true, "clock_alarm_row"))
-            check(verified, alarm("cancelled", true, "android_next_alarm"))
+            check(unknown, alarm("cancelled", true, "android_next_alarm"))
+            check(verified, alarm("cancelled", true, "clock_alarm_row"))
             check(unknown, alarm("already_inactive", true, "android_next_alarm"))
             check(attention, alarm("manual_confirmation_required", false))
             check(unknown, alarm("manual_confirmation_required", true, "clock_alarm_row"))
@@ -139,5 +140,44 @@ class StudioDeviceActionTest {
         assertTrue(wire.toString().replace("DEVICE_OPEN", "GENERIC_TOOL").let { Json.parseToJsonElement(it).readPublicWork().isEmpty() })
         val legacy = """[{"attempt":1,"steps":[{"id":1,"kind":"GENERIC_TOOL","state":"PASSED"}]}]"""
         assertFalse(Json.parseToJsonElement(legacy).readPublicWork().single().steps.single().kind.isDeviceAction)
+    }
+
+    @Test fun latestDeviceRowSurvivesLongRollingWorkAndIgnoresOlderCompletions() {
+        val timeline = StudioTaskTimeline()
+        val old = timeline.begin(StudioDeviceAction.OPEN.kind.title, StudioTimelineState.RUNNING)
+        val newest = timeline.begin(StudioDeviceAction.CLICK.kind.title, StudioTimelineState.RUNNING)
+        for (step in 0 until MAX_WORK_STEPS + 10) {
+            val row = timeline.begin("读取工程文件", StudioTimelineState.RUNNING)
+            assertTrue(timeline.finish(row, verified))
+        }
+        assertTrue(timeline.finish(old, verified))
+        val rows = timeline.state.value.rows
+        assertEquals(MAX_WORK_STEPS, rows.size)
+        assertTrue(rows.any { it.id == newest })
+        assertTrue(timeline.finish(newest, handoff))
+        timeline.close(verified)
+        val attempt = StudioPublicWorkAttempt.capture(1, timeline.state.value.rows, StudioPublicWorkState.PASSED)
+        val last = attempt.steps.last { it.kind.isDeviceAction }
+        assertEquals(newest, last.id)
+        assertEquals(StudioPublicWorkState.SUBMITTED, last.state)
+        assertEquals(attempt, listOf(attempt).publicWorkJson().readPublicWork().single())
+        val next = StudioPublicWorkAttempt.capture(1,
+            (100L..140L).map { StudioTimelineEntry(it, "读取工程文件", verified) })
+        val earlier = attempt.copy(outcome = null)
+        val merged = listOf(earlier).retainingWorkAttempt(next).single()
+        assertEquals(MAX_WORK_STEPS, merged.steps.size)
+        assertEquals(last, merged.steps.last { it.kind.isDeviceAction })
+        assertEquals(merged, listOf(merged).publicWorkJson().readPublicWork().single())
+    }
+
+    @Test fun fullCaptureRetainsMostRecentDeviceEvenWhenItIsOutsideOrdinaryTail() {
+        val rows = listOf(StudioTimelineEntry(1, StudioDeviceAction.OPEN.kind.title, verified),
+            StudioTimelineEntry(2, StudioDeviceAction.SET_ALARM.kind.title, attention)) +
+            (3L..45L).map { StudioTimelineEntry(it, "读取工程文件", verified) }
+        val captured = StudioPublicWorkAttempt.capture(1, rows)
+        assertEquals(MAX_WORK_STEPS, captured.steps.size)
+        assertEquals(listOf(2L), captured.steps.filter { it.kind.isDeviceAction }.map { it.id })
+        assertEquals(StudioPublicWorkState.BLOCKED, captured.steps.first().state)
+        assertEquals(captured, listOf(captured).publicWorkJson().readPublicWork().single())
     }
 }

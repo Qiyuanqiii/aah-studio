@@ -273,7 +273,7 @@ private fun StudioTaskResult(
         val saved = StudioSavedWorkExists(record.changeId, readWorkPage, work.isNotEmpty())
         if (work.isNotEmpty() || saved)
             StudioPublicWorkRecordCard(record.changeId, work, workExpanded, setWorkExpanded,
-                readPage = readWorkPage, knownSavedWork = saved)
+                readPage = readWorkPage, knownSavedWork = saved, actualAttempt = record.run?.attempt)
     }
     val incoming = live?.text?.takeIf { running && it.isNotBlank() }
     val isLiveReply = incoming != null

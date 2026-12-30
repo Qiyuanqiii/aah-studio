@@ -156,4 +156,33 @@ class StudioPublicWorkRecordTest {
         assertEquals(listOf(sealed), ended.publicWorkForConversation(live))
         assertFalse(ended.publicWorkForConversation(live).publicWorkJson().toString().contains("private draft"))
     }
+
+    @Test fun retryWithoutAnyCurrentWorkMustNotUsePriorDeviceSuccessAsCurrentSummary() {
+        val scope = StudioTaskScope(TaskMode.CODE, null, "https://example.test/responses", "model")
+        val run = StudioRun(RunKind.MODEL, "local", ApprovalMode.REQUEST, phase = RunPhase.ACTIVE, attempt = 2)
+        val completed = StudioPublicWorkAttempt(1, listOf(
+            StudioPublicWorkStep(1, StudioPublicWorkKind.DEVICE_OPEN, StudioPublicWorkState.PASSED)
+        ), StudioPublicWorkState.PASSED)
+        val retry = StudioTaskRecord(scope, "Retry", run = run, publicWork = listOf(completed))
+        for (live in listOf(null, StudioLiveSnapshot())) {
+            val history = retry.publicWorkForConversation(live)
+            assertEquals(completed, history.first())
+            assertEquals(null, history.currentWorkAttempt(run.attempt))
+        }
+        val ordinary = StudioLiveSnapshot(rows = listOf(StudioTimelineEntry(1, "读取工程文件", StudioTimelineState.PASSED)))
+        val recent = retry.publicWorkForConversation(ordinary).currentWorkAttempt(2)!!
+        assertFalse(recent.steps.any { it.kind.isDeviceAction })
+        val pending = StudioLiveSnapshot(rows = listOf(
+            StudioTimelineEntry(2, StudioDeviceAction.CLICK.kind.title, StudioTimelineState.RUNNING)
+        ))
+        val live = retry.publicWorkForConversation(pending).currentWorkAttempt(2)!!
+        assertEquals(StudioPublicWorkState.RUNNING, live.steps.single().state)
+        val newRecord = retry.copy(publicWork = retry.publicWorkForConversation(pending).map {
+            if (it.number == 2) it.copy(steps = it.steps.map { step -> step.copy(state = StudioPublicWorkState.UNCONFIRMED) })
+            else it
+        }.publicWorkJson().readPublicWork())
+        assertEquals(StudioPublicWorkState.UNCONFIRMED,
+            newRecord.publicWorkForConversation(null).currentWorkAttempt(2)!!.steps.single().state)
+        assertEquals(completed, newRecord.publicWork.first())
+    }
 }

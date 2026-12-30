@@ -168,17 +168,18 @@ final class StudioPublicWorkRecordFixture {
     static final String DEVICE_RECEIPT_TITLE = "设备回执离线示例";
 
     /** Add only to the exact disposable profile already seeded by the dedicated message fixture. */
-    static void addDeviceReceiptExample(Context context) throws Exception {
+    static void addDeviceReceiptExample(Context context, boolean seed) throws Exception {
         var profile = new ModelVault(context).load();
         var file = new File(context.getFilesDir(), "studio-task.json");
         if (profile == null || !ENDPOINT.equals(profile.getBase()) || !MODEL.equals(profile.getModel())
                 || !"synthetic-no-real-key".equals(profile.getKey()) || !file.isFile()) {
             throw new IllegalStateException("Existing isolated offline fixture required");
         }
-        String before = Files.readString(file.toPath());
-        if (!before.contains(ISOLATED) || before.contains(DEVICE_RECEIPT_TITLE)) {
-            throw new IllegalStateException("Not the fresh isolated device-receipt fixture");
+        String before = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+        if (!before.contains(ISOLATED) || before.contains(DEVICE_RECEIPT_TITLE) == seed) {
+            throw new IllegalStateException("Not the isolated device-receipt fixture for this pass");
         }
+        if (!seed) return; // read the existing isolated record, never dispatch or create it again
         var store = new StudioTaskStore(file);
         var execution = start(context, store, DEVICE_RECEIPT_TITLE);
         var timeline = new StudioTaskTimeline(entry -> {
@@ -197,7 +198,7 @@ final class StudioPublicWorkRecordFixture {
             if (!timeline.finish(row, state)) throw new IllegalStateException("Missing device receipt");
         }
         finish(execution, timeline, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED, "离线示例已保存。");
-        if (Files.readString(file.toPath()).contains(pkg)) throw new IllegalStateException("Private target leaked");
+        if (new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).contains(pkg)) throw new IllegalStateException("Private target leaked");
     }
 
     static LiveChronicle workWhileOpen(Context context) throws Exception {

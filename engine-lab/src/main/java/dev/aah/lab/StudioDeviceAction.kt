@@ -83,7 +83,9 @@ internal enum class StudioDeviceAction(val tool: String, val kind: StudioPublicW
         if (r["verified"] != JsonPrimitive(true)) return unknown
         return when {
             this == SET_ALARM && status == "scheduled" && evidence in clockEvidence -> verified
-            this == CANCEL_ALARM && status == "cancelled" && evidence in clockEvidence -> verified
+            // The global next-alarm slot can change when another alarm or schedule changes.
+            // That is not proof that this exact labelled alarm is now inactive.
+            this == CANCEL_ALARM && status == "cancelled" && evidence == "clock_alarm_row" -> verified
             this == CANCEL_ALARM && status == "already_inactive" && evidence == "clock_alarm_row" -> verified
             this == SET_ALARM && status == "inactive" && evidence == "clock_alarm_row" -> attention
             else -> unknown
