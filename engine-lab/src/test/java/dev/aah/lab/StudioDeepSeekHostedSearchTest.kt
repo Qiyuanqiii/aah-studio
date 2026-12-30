@@ -1,6 +1,14 @@
 package dev.aah.lab
 
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -16,13 +24,14 @@ class StudioDeepSeekHostedSearchTest {
     private val key = "fixture-deepseek-key"
     private val args = buildJsonObject { put("query", "Compose 日期"); put("count", 2) }
 
-    private class Transport {
+    private class Transport(beforeResponse: () -> Unit = {}) {
         val requests = mutableListOf<Request>()
         var body = "{}"
         var status = 200
         val http = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             requests += request
+            beforeResponse()
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(status).message("fixture")
                 .body(body.toResponseBody()).build()
         }.build()
@@ -32,7 +41,7 @@ class StudioDeepSeekHostedSearchTest {
         base: String = "https://api.deepseek.com/v1", reserve: () -> Boolean = { true },
         record: (ResponsesUsage) -> Unit = {}) =
         StudioExtensionTools(StudioExtensionSettings(mode), ProviderSettings(base, "deepseek-v4-pro", key),
-            null, webHttp = t.http, reserveHosted = reserve, recordHosted = record)
+            null, webHttp = t.http, reserveHosted = { if (reserve()) record else null })
             .tools().filter { it.name.startsWith("web_") }
 
     private fun fixture(content: String = "[]", resultId: String = "search_1") = """
@@ -103,6 +112,70 @@ class StudioDeepSeekHostedSearchTest {
         assertEquals("retrieved excerpt", rows.last().jsonObject.toolString("summary"))
         assertEquals(JsonPrimitive(true), result["truncated"])
         assertEquals(JsonPrimitive(true), result["untrusted"])
+    }
+
+    @Test fun cancellationAfterParsingKeepsExactlyOneUsageReport() = cancelAtResponseBoundary(afterRead = true)
+
+    @Test fun cancellationBeforeReceivingTheResponseDoesNotInventUsage() = cancelAtResponseBoundary(afterRead = false)
+
+    private fun cancelAtResponseBoundary(afterRead: Boolean) = runTest {
+        val intercepted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val idle = CountDownLatch(1)
+        val t = Transport {
+            intercepted.countDown()
+            check(release.await(10, TimeUnit.SECONDS))
+        }
+        t.http.dispatcher.idleCallback = Runnable { idle.countDown() }
+        t.body = fixture()
+        var reserved = 0
+        val reports = CopyOnWriteArrayList<ResponsesUsage>()
+        val tool = advertised(t, reserve = { reserved++; true }, record = reports::add).single()
+        val call = async(start = CoroutineStart.UNDISPATCHED) { tool.execute(args) }
+        try {
+            assertTrue("request entered interceptor", intercepted.await(10, TimeUnit.SECONDS))
+            if (afterRead) {
+                release.countDown()
+                // OkHttp is idle only after onResponse has returned. runTest has not
+                // dispatched the waiting coroutine, so cancellation wins at resume.
+                assertTrue("callback finished", idle.await(10, TimeUnit.SECONDS))
+            }
+            assertFalse("search already returned", call.isCompleted)
+            call.cancel()
+        } finally {
+            release.countDown()
+        }
+        call.join()
+        assertTrue(call.isCancelled)
+        assertTrue("transport drained", idle.await(10, TimeUnit.SECONDS))
+        assertEquals(1, reserved)
+        assertEquals(listOf("/anthropic/v1/messages"), t.requests.map { it.url.encodedPath })
+        assertEquals(if (afterRead) listOf(ResponsesUsage(109, 100, 6)) else emptyList(), reports)
+    }
+
+    @Test fun unreadableBodiesAndHttpErrorsDoNotRecordOrRetry() {
+        val t = Transport()
+        val reports = mutableListOf<ResponsesUsage>()
+        val tool = advertised(t, record = reports::add).single()
+        for ((status, body) in listOf(200 to fixture().dropLast(1), 502 to fixture())) {
+            t.status = status
+            t.body = body
+            assertThrows(StudioExtensionToolException::class.java) { runBlocking { tool.execute(args) } }
+        }
+        assertTrue(reports.isEmpty())
+        assertEquals(List(2) { "/anthropic/v1/messages" }, t.requests.map { it.url.encodedPath })
+    }
+
+    @Test fun checkpointFailuresAreNotReclassifiedAsRemoteResponseErrors() {
+        val t = Transport()
+        t.body = fixture()
+        for (failure in listOf(IOException("local checkpoint"), CancellationException("cancelled checkpoint"))) {
+            val tool = advertised(t, record = { throw failure }).single()
+            val actual = assertThrows(failure.javaClass) { runBlocking { tool.execute(args) } }
+            assertEquals(failure.javaClass, actual.javaClass)
+            assertEquals(failure.message, actual.message)
+        }
+        assertEquals(List(2) { "/anthropic/v1/messages" }, t.requests.map { it.url.encodedPath })
     }
 
     @Test fun noResultAndProviderErrorsNeverTryStandaloneSearchAndErrorBodyStaysPrivate() {

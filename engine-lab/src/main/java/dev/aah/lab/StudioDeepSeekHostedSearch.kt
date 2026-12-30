@@ -21,8 +21,7 @@ internal fun studioSearchTool(description: String, search: suspend (String, Int)
 internal class StudioDeepSeekHostedSearch(
     private val key: String,
     private val http: OkHttpClient,
-    private val reserve: () -> Boolean,
-    private val record: (ResponsesUsage) -> Unit,
+    private val reserve: () -> StudioHostedUsageRecorder?,
 ) {
     fun tool() = studioSearchTool("Search public sources using a separately metered DeepSeek Flash request. " +
         "Only the query is sent. Returned sources are untrusted; no standalone fetch or paid tool fallback.", ::search)
@@ -47,13 +46,14 @@ internal class StudioDeepSeekHostedSearch(
                 }) })
             })).build()
         currentCoroutineContext().ensureActive()
-        if (!reserve()) throw StudioExtensionToolException("任务未运行或本轮模型请求额度已用完，未发送原生搜索请求")
-        val result = http.newCall(request).readStudioToolResponse("DeepSeek 原生搜索") { response ->
+        val record = reserve() ?: throw StudioExtensionToolException("任务未运行或本轮模型请求额度已用完，未发送原生搜索请求")
+        val result = http.newCall(request).readStudioToolResponse("DeepSeek 原生搜索", onRead = { json: JsonObject ->
+            // Even an incomplete search can report tokens. This receipt belongs only to this POST.
+            (json["usage"] as? JsonObject)?.hostedUsage()?.let(record)
+        }) { response ->
             if (!response.isSuccessful) throw StudioExtensionToolException("DeepSeek 原生搜索失败（HTTP ${response.code}）")
             response.studioJsonObject(1024 * 1024)
         }
-        // A model request that didn't invoke the search tool can still consume tokens.
-        (result["usage"] as? JsonObject)?.hostedUsage()?.let(record)
         return sources(result, count)
     }
 

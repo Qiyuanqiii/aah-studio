@@ -47,6 +47,18 @@ private class StudioLiveAttempt(val task: StudioTaskExecution, val attempt: Int,
     }
 }
 
+/** Persist the terminal state before cancelling the in-flight job. */
+internal inline fun StudioTaskExecution.cancelFromQueue(work: StudioPublicWorkAttempt?, stopActive: () -> Unit) {
+    finish(StudioTaskStatus.CANCELLED, "用户已取消", work)
+    stopActive()
+}
+
+/** A late accounting receipt is not a new queue event. Refresh its existing row in place. */
+internal fun MutableStateFlow<List<StudioTaskRecord>>.reserveHostedSearch(task: StudioTaskExecution, attempt: Int) =
+    task.reserveHostedSearch(attempt) { before, saved ->
+        update { rows -> rows.map { if (it == before) saved else it } }
+    }
+
 /** Keep the lease until all children, including a cancelled runner's cleanup, have stopped. */
 internal suspend fun MutableStateFlow<StudioTaskExecution?>.runClaimed(
     task: StudioTaskExecution, execute: suspend CoroutineScope.() -> Unit,
@@ -306,12 +318,12 @@ internal class StudioQueue(
         val record = task.record
         if (record.phase.ended) return
         val progress = liveAttempt?.takeIf { it.task === task }
-        task.finish(StudioTaskStatus.CANCELLED, "用户已取消",
-            progress?.finalWork(StudioTaskStatus.CANCELLED, RunPhase.CANCELLED))
-        if (active.value == task) {
-            liveAttempt?.takeIf { it.task === task }?.finish()
-            current?.cancel()
-            screen.get()?.gradleWorker?.discardPendingBuild()
+        task.cancelFromQueue(progress?.finalWork(StudioTaskStatus.CANCELLED, RunPhase.CANCELLED)) {
+            if (active.value == task) {
+                liveAttempt?.takeIf { it.task === task }?.finish()
+                current?.cancel()
+                screen.get()?.gradleWorker?.discardPendingBuild()
+            }
         }
         jobs.remove(id)
         files.remove(id)?.projectAttachment?.release()
