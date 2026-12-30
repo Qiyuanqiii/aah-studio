@@ -41,7 +41,7 @@
 | `ProjectRepositoryContext` / `ProjectTextReader` | Android 应用进程 | 限定可读路径，从 SAF 流式读取 UTF-8。编程助手和文件浏览器用行、列续读，跨文件搜索用带有文件位置的游标续页。 |
 | `TabletTools` | 前台 Android Activity | 从系统读取设备状态。打开显示设置前展示确认框，生命周期、取消和超时均可结束该请求。 |
 | `DeviceAlarmTools` | 主应用和系统时钟 | 通过 Android 时钟意图创建一次性闹钟，保留唯一取消回执。通过系统调度信息或时钟界面核验，必要时按精确标签定位并停用目标闹钟。 |
-| `DeviceCalendarTools` | Android Calendar Provider | 在设备本地 AAH 日历中创建事件，读回标题、地点和时间。按 AAH 事件 ID 取消并验证删除。 |
+| `DeviceCalendarTools` | Android Calendar Provider | 创建前按当前时区将相对日期解析为具体起止时间并逐次确认（含完全权限）。先将操作与 AAH 事件 UUID 和字段摘要绑定，再写入本机日历。中断后只回读同一事件；若无法核实则保留待核对，不重建。原会话中的「查看本次日程」由用户点击，只读，外部日历接手不等于显示成功或云端同步。普通列表含未删除的确认和暂定 AAH 日程，核对仍要求唯一确认事件；取消仍按 AAH 事件 ID 核实。日历确认和敏感字段拦截状态按当前 AAH 语言展示，模型错误说明不随界面语言改变。 |
 | `DeviceBrowserTools` / `DeviceSearchView` | AAH 的 Android WebView 或系统浏览器 | 展示搜索页面，核对查询和结果区域后读取可见文字。用户指定系统浏览器时，通过目标窗口的无障碍节点核验。 |
 | `DeviceScreenTools` | 目标应用与无障碍服务 | 只观察已选择的活动窗口。点击需要新鲜快照和唯一控件，验证读取点击后实际出现的文字。返回 AAH 后可以继续本轮审批。 |
 | `ShizukuFilesClient` | 主应用和可选的 Shizuku 文件进程 | 前台用户选择包名及外部 `files` 或 `cache` 下的具体目标。通常使用 UserService。Shizuku API 13 的 UserService 若在收到文件操作前启动超时，使用同一授权连接运行固定入口的单次文件进程。两条路径共用路径检查和写回校验，并核对 shell 身份。用户可将已读文本附到本地文件任务，模型获得该文本快照。 |

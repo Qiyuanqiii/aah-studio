@@ -9,29 +9,36 @@ import android.net.Uri
 import android.provider.CalendarContract
 import android.provider.CalendarContract.Calendars
 import android.provider.CalendarContract.Events
-import java.time.Clock
-import java.time.DateTimeException
 import java.time.Instant
-import java.time.LocalDate
-import java.time.LocalTime
 import java.time.ZoneId
-import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 
 internal const val AAH_LOCAL_CALENDAR_NAME = "AAH"
+private const val EVENT_UID_PREFIX = "aah-calendar/"
+
+internal data class CalendarQuery(val selection: String, val arguments: Array<String>)
+internal fun calendarEventQuery(calendarId: Long, criteria: String?, arguments: Array<String>): CalendarQuery {
+    val scope = "${Events.CALENDAR_ID}=? AND ${Events.UID_2445} LIKE ?"
+    return CalendarQuery(if (criteria == null) scope else "$scope AND ($criteria)",
+        arrayOf(calendarId.toString(), "$EVENT_UID_PREFIX%", *arguments))
+}
+
+// Agenda browsing includes tentative events, but independent proof checks still
+// demand a unique confirmed timed row before reuse, recovery, or external view.
+internal fun calendarAgendaQuery(calendarId: Long) = calendarEventQuery(calendarId,
+    "${Events.DELETED}=0 AND ${Events.STATUS} IN (?,?)",
+    arrayOf(Events.STATUS_CONFIRMED.toString(), Events.STATUS_TENTATIVE.toString()))
 
 internal class DeviceCalendarTools(
     context: Context,
     private val requestPermission: suspend () -> Boolean,
+    private val approvals: CalendarCreateApprovals = CalendarCreateApprovals(),
 ) {
     private val context = context.applicationContext
     private val resolver = this.context.contentResolver
@@ -57,8 +64,8 @@ internal class DeviceCalendarTools(
             ),
             optional = setOf("duration_minutes", "time_zone", "location"),
             execute = { arguments ->
-                val event = parseDeviceCalendarEvent(arguments, Clock.systemDefaultZone())
-                withCalendar { create(event) }
+                val approved = approvals.take(arguments)
+                withCalendar { create(approved) }
             },
         ),
         extensionTool(
@@ -116,35 +123,45 @@ internal class DeviceCalendarTools(
         return calendarId
     }
 
-    private fun create(details: DeviceCalendarEvent): String {
-        val calendarId = localCalendarId() ?: createLocalCalendar()
-        val matches = queryEvents(
-            calendarId,
-            "${Events.TITLE}=? AND ${Events.DTSTART}=? AND ${Events.DTEND}=? AND ${Events.EVENT_TIMEZONE}=?",
-            arrayOf(details.title, details.start.toEpochMilli().toString(), details.end.toEpochMilli().toString(), details.zone.id),
+    private fun create(approved: ApprovedCalendarCreate): String {
+        var calendarId = localCalendarId()
+        val outcome = approved.execute(
+            findExisting = { details -> calendarId?.let {
+                queryEvents(it, "${Events.DELETED}=0 AND ${Events.TITLE}=? AND ${Events.DTSTART}=? AND ${Events.DTEND}=? AND ${Events.EVENT_TIMEZONE}=?",
+                    arrayOf(details.title, details.start.toEpochMilli().toString(), details.end.toEpochMilli().toString(), details.zone.id))
+                    .filter { row -> row.details == details }
+            }.orEmpty() },
+            insert = { eventId, details ->
+                val id = calendarId ?: createLocalCalendar().also { calendarId = it }
+                val uri = resolver.insert(Events.CONTENT_URI, ContentValues().apply {
+                    put(Events.CALENDAR_ID, id)
+                    put(Events.TITLE, details.title)
+                    details.location?.let { put(Events.EVENT_LOCATION, it) }
+                    put(Events.DTSTART, details.start.toEpochMilli())
+                    put(Events.DTEND, details.end.toEpochMilli())
+                    put(Events.EVENT_TIMEZONE, details.zone.id)
+                    put(Events.EVENT_END_TIMEZONE, details.zone.id)
+                    put(Events.STATUS, Events.STATUS_CONFIRMED)
+                    put(Events.ALL_DAY, 0)
+                    put(Events.UID_2445, "$EVENT_UID_PREFIX$eventId")
+                }) ?: throw StudioExtensionToolException("Android 日历未确认写入")
+                ContentUris.parseId(uri)
+            },
+            read = { id -> calendarId?.let { eventRows(it, id) }.orEmpty() },
         )
-        matches.firstOrNull { it.details == details }?.let { return it.result("already_exists") }
+        return outcome.row.result(if (outcome.reused) "already_exists" else "created")
+    }
 
-        val eventId = UUID.randomUUID().toString()
-        val uri = resolver.insert(Events.CONTENT_URI, ContentValues().apply {
-            put(Events.CALENDAR_ID, calendarId)
-            put(Events.TITLE, details.title)
-            details.location?.let { put(Events.EVENT_LOCATION, it) }
-            put(Events.DTSTART, details.start.toEpochMilli())
-            put(Events.DTEND, details.end.toEpochMilli())
-            put(Events.EVENT_TIMEZONE, details.zone.id)
-            put(Events.STATUS, Events.STATUS_CONFIRMED)
-            put(Events.UID_2445, "$EVENT_UID_PREFIX$eventId")
-        }) ?: throw StudioExtensionToolException("Android 日历未创建日程")
-        val created = findEvent(calendarId, eventId)
-        if (created == null || created.rowId != ContentUris.parseId(uri) || created.details != details) {
-            throw StudioExtensionToolException("Android 日历返回的日程与请求不一致")
+    /** No permission prompt, calendar creation, unscoped query, or raw ID supplied by the caller. */
+    suspend fun readProof(proof: CalendarEventProof): CalendarRow? = withContext(Dispatchers.IO) {
+        if (context.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) return@withContext null
+        calendarMutex.withLock {
+            proof.readVerified { eventId -> localCalendarId()?.let { eventRows(it, eventId) }.orEmpty() }
         }
-        return created.result("created")
     }
 
     private fun list(): String {
-        val events = localCalendarId()?.let { queryEvents(it, limit = LIST_LIMIT + 1) }.orEmpty()
+        val events = localCalendarId()?.let { queryEvents(calendarAgendaQuery(it), limit = LIST_LIMIT + 1) }.orEmpty()
         return buildJsonObject {
             put("status", "listed")
             put("calendar", AAH_LOCAL_CALENDAR_NAME)
@@ -172,22 +189,28 @@ internal class DeviceCalendarTools(
     }
 
     private fun findEvent(calendarId: Long, eventId: String): CalendarRow? {
-        val rows = queryEvents(calendarId, "${Events.UID_2445}=?", arrayOf("$EVENT_UID_PREFIX$eventId"), limit = 2)
+        val rows = eventRows(calendarId, eventId)
         if (rows.size > 1) throw StudioExtensionToolException("Android 日历包含重复的 AAH 日程编号")
-        return rows.singleOrNull()
+        return rows.singleOrNull()?.takeUnless { it.deleted }
     }
+
+    // Count UID matches before looking at status/deleted. A canceled duplicate is still
+    // evidence that the opaque identity is not unique. Never choose the remaining active row.
+    private fun eventRows(calendarId: Long, eventId: String): List<CalendarRow> =
+        queryEvents(calendarId, "${Events.UID_2445}=?", arrayOf("$EVENT_UID_PREFIX$eventId"), limit = 2)
+
 
     private fun queryEvents(
         calendarId: Long,
         criteria: String? = null,
         arguments: Array<String> = emptyArray(),
         limit: Int = Int.MAX_VALUE,
-    ): List<CalendarRow> {
-        val scope = "${Events.CALENDAR_ID}=? AND ${Events.UID_2445} LIKE ? AND ${Events.DELETED}=0"
+    ): List<CalendarRow> = queryEvents(calendarEventQuery(calendarId, criteria, arguments), limit)
+
+    private fun queryEvents(query: CalendarQuery, limit: Int): List<CalendarRow> {
         val cursor = resolver.query(
             Events.CONTENT_URI, EVENT_COLUMNS,
-            if (criteria == null) scope else "$scope AND ($criteria)",
-            arrayOf(calendarId.toString(), "$EVENT_UID_PREFIX%", *arguments),
+            query.selection, query.arguments,
             "${Events.DTSTART} DESC, ${Events._ID} DESC",
         ) ?: throw StudioExtensionToolException("Android 日历服务未返回日程")
         return cursor.use {
@@ -202,7 +225,12 @@ internal class DeviceCalendarTools(
                             start = Instant.ofEpochMilli(it.getLong(4)),
                             end = Instant.ofEpochMilli(it.getLong(5)),
                             zone = ZoneId.of(it.getString(6)),
-                        )),
+                        ), confirmed = !it.isNull(7) && it.getInt(7) == Events.STATUS_CONFIRMED,
+                            deleted = it.isNull(8) || it.getInt(8) != 0,
+                            timed = !it.isNull(9) && it.getInt(9) == 0,
+                            recurring = (10..13).any { col -> !it.getString(col).isNullOrEmpty() } ||
+                                !it.isNull(14) || !it.getString(15).isNullOrEmpty() || !it.isNull(16),
+                            endZoneId = it.getString(17)),
                     )
                 }
             }
@@ -215,10 +243,10 @@ internal class DeviceCalendarTools(
         .appendQueryParameter(Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
         .build()
 
-    private data class CalendarRow(val rowId: Long, val eventId: String, val details: DeviceCalendarEvent) {
-        fun result(status: String): String = json(status).toString()
+    private fun CalendarRow.result(status: String): String = json(status).toString()
 
-        fun json(status: String? = null) = buildJsonObject {
+    private fun CalendarRow.json(status: String? = null) =
+        buildJsonObject {
             status?.let { put("status", it) }
             put("calendar", AAH_LOCAL_CALENDAR_NAME)
             put("event_id", eventId)
@@ -228,58 +256,17 @@ internal class DeviceCalendarTools(
             put("end", details.end.atZone(details.zone).toOffsetDateTime().toString())
             put("time_zone", details.zone.id)
         }
-    }
 
     private companion object {
         val calendarMutex = Mutex()
-        const val EVENT_UID_PREFIX = "aah-calendar/"
         const val LIST_LIMIT = 20
         val EVENT_COLUMNS = arrayOf(
             Events._ID, Events.UID_2445, Events.TITLE, Events.EVENT_LOCATION,
-            Events.DTSTART, Events.DTEND, Events.EVENT_TIMEZONE,
+            Events.DTSTART, Events.DTEND, Events.EVENT_TIMEZONE, Events.STATUS, Events.DELETED,
+            Events.ALL_DAY, Events.RRULE, Events.RDATE, Events.EXRULE, Events.EXDATE,
+            Events.ORIGINAL_ID, Events.ORIGINAL_SYNC_ID, Events.ORIGINAL_INSTANCE_TIME,
+            Events.EVENT_END_TIMEZONE,
         )
-    }
-}
-
-internal data class DeviceCalendarEvent(
-    val title: String,
-    val location: String?,
-    val start: Instant,
-    val end: Instant,
-    val zone: ZoneId,
-)
-
-internal fun parseDeviceCalendarEvent(arguments: JsonObject, clock: Clock): DeviceCalendarEvent {
-    val title = calendarText(arguments.requiredToolString("title"), "title", 120)
-    val location = arguments.toolString("location")?.let { calendarText(it, "location", 200) }
-    val duration = arguments["duration_minutes"]?.let {
-        (it as? JsonPrimitive)?.takeUnless(JsonPrimitive::isString)?.intOrNull
-            ?: throw StudioExtensionToolException("duration_minutes 须为整数")
-    } ?: 60
-    require(duration in 1..1440) { "duration_minutes 须在 1 到 1440 分钟之间" }
-
-    try {
-        val zone = arguments.toolString("time_zone")?.let {
-            require(it in ZoneId.getAvailableZoneIds() || it == "UTC") { "time_zone 须为 IANA 时区，例如 Asia/Hong_Kong" }
-            ZoneId.of(it)
-        } ?: clock.zone
-        val date = when (val argument = arguments.requiredToolString("date")) {
-            "today" -> LocalDate.now(clock.withZone(zone))
-            "tomorrow" -> LocalDate.now(clock.withZone(zone)).plusDays(1)
-            else -> {
-                require(argument.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))) { "date 须为 YYYY-MM-DD、today 或 tomorrow" }
-                LocalDate.parse(argument)
-            }
-        }
-        val time = arguments.requiredToolString("time")
-        require(time.matches(Regex("[0-9]{2}:[0-9]{2}"))) { "time 须为 24 小时制 HH:mm" }
-        val localStart = date.atTime(LocalTime.parse(time))
-        val offsets = zone.rules.getValidOffsets(localStart)
-        require(offsets.size == 1) { "所选本机时间位于夏令时切换时段，请改用明确的时间" }
-        val start = localStart.toInstant(offsets.single())
-        return DeviceCalendarEvent(title, location, start, start.plusSeconds(duration * 60L), zone)
-    } catch (_: DateTimeException) {
-        throw StudioExtensionToolException("无效的日期、时间或时区")
     }
 }
 
@@ -287,16 +274,4 @@ private fun calendarTextSchema(maxLength: Int) = buildJsonObject {
     put("type", "string")
     put("minLength", 1)
     put("maxLength", maxLength)
-}
-
-private fun calendarText(value: String, field: String, maxLength: Int): String = value.trim().also {
-    require(it.isNotEmpty() && it.codePointCount(0, it.length) <= maxLength && it.none(Char::isISOControl)) {
-        "$field 须为 1 至 $maxLength 个文本字符"
-    }
-}
-
-private fun isCalendarEventId(value: String): Boolean = try {
-    UUID.fromString(value).toString() == value
-} catch (_: IllegalArgumentException) {
-    false
 }

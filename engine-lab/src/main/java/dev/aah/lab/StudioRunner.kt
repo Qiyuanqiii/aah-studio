@@ -9,7 +9,6 @@ import android.provider.DocumentsContract
 import java.io.File
 import java.util.Collections
 import java.util.IdentityHashMap
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
@@ -139,11 +138,7 @@ internal class StudioRunner(
 
     private fun line(text: String) {
         val detail = safe(text)
-        execution.checkpoint {
-            val logged = it.note(detail)
-            if (it.phase == RunPhase.WAITING) logged else logged.copy(step = detail.lineSequence().first().take(110),
-                stepProjectId = null)
-        }
+        execution.recordRunnerLine(detail)
     }
 
     private fun usage(report: ResponsesUsage, kind: ModelRequestKind) {
@@ -167,7 +162,7 @@ internal class StudioRunner(
     }
 
     private suspend fun requestApproval(prompt: StudioApprovalPrompt, checkScope: () -> Unit = {}): String? {
-        execution.checkpoint { it.copy(phase = RunPhase.WAITING, step = prompt.title, reason = "等待确认 · " + prompt.title) }
+        execution.waitForApproval(prompt)
         val approval = timeline?.begin("工具审批", StudioTimelineState.WAITING, prompt.projectId)
         try {
             return withContext(Dispatchers.Main.immediate) {
@@ -194,15 +189,6 @@ internal class StudioRunner(
 
     private suspend fun awaitApprovalWindowFocus() = queue.foreground().awaitApprovalWindowFocus()
 
-    private val verifiedDeviceOutcomes = mapOf(
-            "set_alarm" to setOf("scheduled"),
-            "cancel_alarm" to setOf("cancelled", "already_inactive"),
-            "create_calendar_event" to setOf("created", "already_exists"),
-            "cancel_calendar_event" to setOf("cancelled", "already_absent"),
-            "search_browser" to setOf("results_observed"),
-            "launch_app" to setOf("OPENED"),
-            "click_screen" to setOf("VERIFIED"),
-        )
 
     private var input: SourceInput? = null
     private var compiler: AndroidProjectTools? = null
@@ -490,7 +476,8 @@ internal class StudioRunner(
             val scripts = approvals == ApprovalMode.FULL
             val host = queue.host()
             val deviceScreen = DeviceScreenTools(host)
-            val deviceTools = studioMainDeviceTools(host, deviceScreen, state.deviceAssistant, ::line) {
+            val calendarApprovals = CalendarCreateApprovals()
+            val deviceTools = studioMainDeviceTools(host, deviceScreen, state.deviceAssistant, ::line, calendarApprovals) {
                 queue.foreground().requestCalendarPermissions()
             }
             val deviceNames = deviceTools.map(AgentExtensionTool::name).toSet()
@@ -531,7 +518,13 @@ internal class StudioRunner(
                 val commit = if (name == "git_commit") runInterruptible {
                     (baseTools as AndroidProjectTools).gitCommitPlan(args)
                 } else null
-                val prompt = commit?.approval(approvalDetail(toolScope), args, ::safe)
+                val calendar = if (name == CREATE_CALENDAR && name in deviceNames) {
+                    calendarApprovals.clear()
+                    state.proposeCalendar(args, java.time.Clock.systemDefaultZone(),
+                        listOf(redactionKey, extensionSettings.mcpToken))
+                } else null
+                val prompt = calendar?.let { calendarCreatePrompt(it) }
+                    ?: commit?.approval(approvalDetail(toolScope), args, ::safe)
                     ?: push?.approval(approvalDetail(toolScope)) ?: if (target != null) {
                     StudioApprovalPrompt("允许安装此工程的 APK？",
                         "仅允许一次。系统安装器另行确认，返回后将核验签名与完整 APK 摘要。",
@@ -550,24 +543,17 @@ internal class StudioRunner(
                     throw TaskHold(RunPhase.REVIEW, "审批期间文件发生变化 · $path")
                 val approved = commit?.select(choice)
                 ledger.before(name, args, before ?: "absent", replacement, push, approved)
+                if (calendar != null) calendarApprovals.allow(args, calendar) { proof ->
+                    // Provider calls may suspend after the approval. Recheck ownership for each identity checkpoint.
+                    boundary()
+                    execution.enforceLiveToolScope(name, args)
+                    ledger.bindCalendar(args, proof, attempt)
+                }
                 if (approved != null) (baseTools as AndroidProjectTools).approveGitCommit(approved)
                 if (push != null) (baseTools as AndroidProjectTools).approveGitPush(push)
             }
-            val toolOutcomes = ConcurrentHashMap<String, Boolean>()
-            val reportToolResult: (String, JsonObject, JsonObject) -> Unit = { name, args, result ->
-                if (result["scopeChanged"] != JsonPrimitive(true) &&
-                    name in setOf("apply_project_patch", "install_project_apk", "verify_project_ui")) {
-                    toolOutcomes[name] = result["success"] == JsonPrimitive(true)
-                }
-                verifiedDeviceOutcomes[name]?.let { expected ->
-                    val content = (result["contentItems"] as? JsonArray)?.singleOrNull() as? JsonObject
-                    val text = content?.approvalString("text").orEmpty()
-                    val status = runCatching { (Json.parseToJsonElement(text) as? JsonObject)?.approvalString("status") }.getOrNull()
-                    toolOutcomes[name] = result["success"] == JsonPrimitive(true) && status in expected
-                    line("$name · ${status ?: "未核验"}")
-                }
-                ledger.after(name, args, result)
-            }
+            val toolOutcomes = StudioMainToolResults(::line, ledger::after)
+            val reportToolResult = toolOutcomes::report
             val scopedExtensions = buildList {
                 addAll(interactions.tools(execution))
                 if (mode.androidProject) add(development.plan())
@@ -602,7 +588,8 @@ internal class StudioRunner(
                 val childCount = AtomicInteger()
                 val dispatch = EngineSession.workflowDispatch(mode, tools, scripts, gradleTools != null,
                     scopedExtensions, parentGate, ::line, reportToolResult, admitTool = execution::enforceLiveToolScope,
-                    toolStarted = ::startToolTimeline, authorize = authorize)
+                    toolStarted = ::startToolTimeline,
+                    onCalendarRejectedBeforeDispatch = toolOutcomes::calendarRejectedBeforeDispatch, authorize = authorize)
                 StudioWorkflowTools(this@StudioRunner, delegated, runProjectTool = dispatch, runChildTask = { instruction ->
                     check(childCount.incrementAndGet() <= 4) { "本次任务的并行子任务额度已用完" }
                     runInterruptible {
@@ -624,7 +611,8 @@ internal class StudioRunner(
                             currentUserAdjustment = { TEST_ONLY_MODEL_UPDATE.takeIf { state.testsOnly } },
                             admitTool = execution::enforceLiveToolScope,
                             toolStarted = ::startToolTimeline,
-                            onToolResult = reportToolResult, authorizeTool = authorize)
+                            onToolResult = reportToolResult,
+                            onCalendarRejectedBeforeDispatch = toolOutcomes::calendarRejectedBeforeDispatch, authorizeTool = authorize)
                     }
                 }).tools()
             } else emptyList()
@@ -657,6 +645,7 @@ internal class StudioRunner(
                     // Bind presentation to this turn's actual built-in registration, never a model or MCP name.
                     toolStarted = { name -> observeToolTimeline(name, null, StudioDeviceAction.registered(name, deviceNames)) },
                     onToolResult = reportToolResult,
+                    onCalendarRejectedBeforeDispatch = toolOutcomes::calendarRejectedBeforeDispatch,
                     authorizeTool = authorize)
                 if (state.testsOnly) {
                     val uri = externalProject.uri ?: throw TaskHold(RunPhase.REVIEW, "要求已更改，但还没有可以测试的工程。")
@@ -674,14 +663,12 @@ internal class StudioRunner(
                     }
                 }
                 if (state.pending.isNotEmpty()) throw TaskHold(RunPhase.REVIEW, "仍有未核对的操作，请检查回执")
-                val outcome = when {
-                    verifiedDeviceOutcomes.keys.any { toolOutcomes[it] == false } -> "部分设备操作待核验"
-                    toolOutcomes["install_project_apk"] == false || toolOutcomes["verify_project_ui"] == false ||
-                        state.fact("installOutcome") in setOf("unknown", "unverified") -> "安装或界面验收未核验"
-                    toolOutcomes["apply_project_patch"] == false -> "补丁未完整应用"
-                    else -> gradleTools?.currentJobsOutcome(::safe) ?: "任务完成"
-                }
-                line("$outcome · 主任务模型请求 " + provider.requestCount + " 次")
+                val outcome = toolOutcomes.completion(state.fact("installOutcome")) { gradleTools?.currentJobsOutcome(::safe) }
+                // Calendar outcome codes must remain whole lines for display-time localization.
+                if (outcome == CALENDAR_BLOCKED_COMPLETION) {
+                    line("主任务模型请求 " + provider.requestCount + " 次")
+                    line(outcome)
+                } else line("$outcome · 主任务模型请求 " + provider.requestCount + " 次")
                 return StudioRunCompletion(safe(result.message), outcome)
             }
         } finally { connectors?.close(); attachmentTools.close() }
@@ -1168,7 +1155,7 @@ internal class StudioRunner(
                 projectLabel = root.name, projectId = root.id, projectRole = projectRole)
             val prompt = targeted.let {
                 val record = execution.record
-                if (!allowedInTestScope(name) && record.canRequestTestsOnly)
+                if (name != CREATE_CALENDAR && !allowedInTestScope(name) && record.canRequestTestsOnly)
                     it.copy(testsOnlyTarget = StudioTestScopeApprovalTarget(record.changeId, state.attempt))
                 else it
             }
@@ -1236,7 +1223,7 @@ internal class StudioRunner(
             "set_alarm" -> "设置系统闹钟"
             "cancel_alarm" -> "停用本助手创建的闹钟"
             "list_alarms" -> "查看本助手创建的闹钟"
-            "create_calendar_event" -> "创建本地日历日程"
+            CREATE_CALENDAR -> error("日历创建必须显示具体的本机日程预览")
             "cancel_calendar_event" -> "取消本助手创建的日程"
             "list_calendar_events" -> "查看本助手创建的日程"
             "search_browser" -> "在浏览器搜索"
@@ -1263,14 +1250,6 @@ internal class StudioRunner(
                     val hour = (args["hour"] as? JsonPrimitive)?.content
                     val minute = (args["minute"] as? JsonPrimitive)?.content
                     if (hour != null && minute != null) addDetail("时间", "${hour.padStart(2, '0')}:${minute.padStart(2, '0')}")
-                }
-                "create_calendar_event" -> {
-                    addDetail("标题", args.approvalString("title"))
-                    addDetail("日期", args.approvalString("date"))
-                    addDetail("时间", args.approvalString("time"))
-                    addDetail("时区", args.approvalString("time_zone"))
-                    (args["duration_minutes"] as? JsonPrimitive)?.content?.let { addDetail("时长", "$it 分钟") }
-                    addDetail("位置", args.approvalString("location"))
                 }
                 "cancel_calendar_event" -> addDetail("日程", args.approvalString("event_id"))
                 "search_browser" -> {
@@ -1373,6 +1352,21 @@ internal class StudioRunner(
                     if (done && prior != parts[1]) execution.invalidateSourceEvidence(confirmed = prior != null)
                     execution.checkpoint { it.withFacts("before:$id" to null).copy(pending = it.pending - id,
                         executed = if (done) it.executed + (id to result) else it.executed).note(result) }
+                    continue
+                }
+            }
+            if (description == CREATE_CALENDAR && state.deviceAssistant && !state.testsOnly) {
+                val checked = state.reconcileCalendarCreate(id) { proof ->
+                    // No permission prompt, write, agenda scan or model tool invocation on recovery.
+                    try {
+                        DeviceCalendarTools(this, { false }).readProof(proof)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) { null }
+                }
+                if (checked != null) {
+                    boundary()
+                    execution.checkpoint { it.settleCalendarRecovery(id, checked) }
                     continue
                 }
             }
@@ -1521,6 +1515,19 @@ internal class StudioToolLedger(
         return job.takeUnless { it in previous.split(',') }
     }
 
+    fun bindCalendar(args: JsonObject, proof: CalendarEventProof, attempt: Int) {
+        val id = actionId(CREATE_CALENDAR, args)
+        val binding = proof.encode()
+        execution.checkpoint { run ->
+            if (run.attempt != attempt || run.phase != RunPhase.ACTIVE)
+                throw TaskHold(RunPhase.REVIEW, "日程确认已失效，未继续写入或核实")
+            run.bindCalendarProof(id, proof)
+        }
+        // A finished/superseded execution may decline the checkpoint without calling its transform.
+        if (execution.record.status != StudioTaskStatus.RUNNING || state.fact(calendarProofKey(id)) != binding)
+            throw TaskHold(RunPhase.REVIEW, "无法保存本次日程身份，结果待核对")
+    }
+
     suspend fun before(name: String, args: JsonObject, stamp: String, replacement: String?,
         push: GitPushPlan? = null, commit: GitCommitApproval? = null) {
         boundary()
@@ -1546,6 +1553,7 @@ internal class StudioToolLedger(
                 // The previous tail can be a listing evicted by this very submission. Snapshot
                 // all retained UUIDs (at most eight) so a stale reply cannot stand in for a new job.
                 name == "gradle_start_job" -> it.withFacts("before:$id" to execution.record.gradleJobs.joinToString(",") { job -> job.jobId })
+                name == CREATE_CALENDAR -> it.withFacts(calendarProofKey(id) to CALENDAR_RESERVED)
                 content != null -> it.withFacts("before:$id" to stamp)
                 else -> it
             }
@@ -1561,7 +1569,9 @@ internal class StudioToolLedger(
         }
         if (result["scopeChanged"] == JsonPrimitive(true)) {
             if (id in state.pending) execution.checkpoint {
-                it.withFacts("before:$id" to null).copy(pending = it.pending - id)
+                // An uncertain provider write cannot be made replayable by a later scope change.
+                if (name == CREATE_CALENDAR && it.fact(calendarProofKey(id)) != CALENDAR_RESERVED) it
+                else it.withFacts("before:$id" to null, calendarProofKey(id) to null).copy(pending = it.pending - id)
             }
             return
         }
@@ -1570,16 +1580,19 @@ internal class StudioToolLedger(
         val output = item?.approvalString("text").orEmpty()
         execution.toolResult(name, args, result)
         val recorded = id in state.pending
+        if (recorded && name == CREATE_CALENDAR && !success && state.fact(calendarProofKey(id)) != CALENDAR_RESERVED)
+            throw TaskHold(RunPhase.REVIEW, "日历写入待核对，不会重复创建")
         if (recorded) execution.checkpoint {
             val status = if (success) "已执行" else "未通过"
             val receipt = "$name · $status"
             val next = when (name) {
                 "gradle_start_job" -> it.withFacts("gradleLaunch:$id" to if (success) submittedJob(id, output) else null)
+                CREATE_CALENDAR -> if (success) it else it.withFacts(calendarProofKey(id) to null)
                 "install_project_apk" -> it.withFacts("installOutcome" to if (success) "installed" else "unverified")
                 else -> it
             }
             next.withFacts("before:$id" to null).copy(pending = it.pending - id, executed = if (name in irreversible &&
-                (success || name !in setOf("verify_project_ui", "git_commit")))
+                (success || name !in setOf("verify_project_ui", "git_commit", CREATE_CALENDAR)))
                 it.executed + (id to receipt) else it.executed).note(receipt)
         }
         development.result(name, success, safe(output))

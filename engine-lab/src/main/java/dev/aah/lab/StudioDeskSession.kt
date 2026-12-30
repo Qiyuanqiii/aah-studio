@@ -29,6 +29,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -243,6 +244,9 @@ private fun StudioTaskResult(
         if (reply.isBlank()) withoutPrompt.trim()
         else ("\n" + withoutPrompt).replace("\n$reply\n", "\n").trim()
     }
+    if (record != null && title.isNotBlank()) key(record.changeId) {
+        record.run?.let { StudioCalendarResults(it) }
+    }
     val response = remember(record?.run?.kind, record?.phase, title, reply, running, trace) {
         when {
             record?.run?.kind == RunKind.BUILD && record.phase == RunPhase.DONE ->
@@ -293,11 +297,11 @@ private fun StudioTaskResult(
         }
     }
     if (trace.isBlank() && !running && record != null && record.status != StudioTaskStatus.COMPLETED) {
-        Text(record.endNote ?: when (record.status) {
+        Text(calendarStatusText(LocalResources.current, record.endNote ?: when (record.status) {
             StudioTaskStatus.CANCELLED -> "任务已取消"
             StudioTaskStatus.FAILED -> "任务失败"
             else -> "任务已中断"
-        }, Modifier.background(LocalStudioVisuals.current.readingPanel, MaterialTheme.shapes.small),
+        }), Modifier.background(LocalStudioVisuals.current.readingPanel, MaterialTheme.shapes.small),
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
     }
     if (trace.isNotBlank() || (running && work.isEmpty())) {
@@ -399,6 +403,7 @@ private fun StudioExecutionRecord(trace: String, running: Boolean, record: Studi
     val detail = when {
         running -> record?.run?.step?.takeIf { it.isNotBlank() } ?: recent
         phase != null && phase != RunPhase.DONE -> record.displayTaskNote(recent)
+        phase == RunPhase.DONE && record?.run?.reason == CALENDAR_BLOCKED_COMPLETION -> CALENDAR_BLOCKED_COMPLETION
         else -> ""
     }
     val action = if (trace.isBlank()) Modifier else Modifier.studioControl(
@@ -418,7 +423,7 @@ private fun StudioExecutionRecord(trace: String, running: Boolean, record: Studi
                     color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium, maxLines = 2,
                     overflow = TextOverflow.Ellipsis)
             }
-            if (detail.isNotBlank() && detail != status) Text(detail, color = colors.onSurfaceVariant,
+            if (detail.isNotBlank() && detail != status) Text(calendarStatusText(LocalResources.current, detail), color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium, maxLines = if (failed) 4 else 2, overflow = TextOverflow.Ellipsis)
         }
         if (trace.isNotBlank()) {
@@ -426,7 +431,7 @@ private fun StudioExecutionRecord(trace: String, running: Boolean, record: Studi
             StudioMark(StudioSymbol.Chevron, Modifier.size(14.dp), colors.onSurfaceVariant)
         }
     }
-    if (reading) StudioTextDialog("执行日志", StudioSymbol.Terminal, trace, follow = running) { reading = false }
+    if (reading) StudioTextDialog("执行日志", StudioSymbol.Terminal, calendarStatusText(LocalResources.current, trace), follow = running) { reading = false }
 }
 
 // Null puts attachments above the input. In very short windows preserve a single line of controls.
