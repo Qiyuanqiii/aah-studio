@@ -31,6 +31,8 @@ internal enum class SettingsPage(
     ROOT(R.string.studio_settings_title, StudioSymbol.Settings),
     THEME(R.string.studio_settings_theme, StudioSymbol.Palette, SettingsGroup.APPLICATION,
         R.string.studio_settings_theme_description),
+    LANGUAGE(R.string.studio_language_title, StudioSymbol.Device, SettingsGroup.APPLICATION,
+        R.string.studio_language_summary),
     ACCESSIBILITY(R.string.studio_settings_accessibility, StudioSymbol.Device, SettingsGroup.APPLICATION,
         R.string.studio_settings_accessibility_description),
     MODEL(R.string.studio_settings_model, StudioSymbol.Layers, SettingsGroup.MODEL_TOOLS,

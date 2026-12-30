@@ -21,6 +21,7 @@ SHARED = [
     "StudioThemeDeviceTest#settingsNavigationShowsCurrentThemeAndDescription",
 ]
 PHONE = [
+    "StudioUiLanguageDeviceTest#switchingLanguageKeepsTheDraftAndRestoresTheDeviceDefault",
     "StudioNavigationDeviceTest#phoneTabHighlightMovesWithBothIconAndLabel",
     "StudioNavigationDeviceTest#singleComposerKeepsDraftAcrossDestinations",
     "StudioNavigationDeviceTest#settingsSubpagesReturnToTheSameIndex",
@@ -148,7 +149,8 @@ def main(*, save_fixture=False):
     failures = []
     for args in [
         ("phone", PHONE, "1080x2340", "440", 393,
-         {"conversation", "settings-compact-model", "task-pending", "invalid-endpoint"}),
+         {"conversation", "settings-compact-model", "task-pending", "invalid-endpoint",
+          "language-zh", "language-en"}),
         ("tablet", TABLET, "1920x1200", "240", 1280, {"settings-wide-appearance"}),
     ]:
         try:

@@ -114,6 +114,7 @@ internal fun StudioSettings(
                                     StudioThemePicker()
                                     StudioPhotoSettings(photo)
                                 }
+                                SettingsPage.LANGUAGE -> StudioLanguageSettings()
                                 SettingsPage.APPROVALS -> StudioApprovalSettings(
                                     approvalMode, editable, onSave = { saveApproval(it); goBack() }, onClose = goBack,
                                 )

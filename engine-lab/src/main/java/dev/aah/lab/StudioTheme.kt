@@ -149,7 +149,7 @@ internal fun StudioTheme(wallpaperShowing: Boolean = false, content: @Composable
                 sketch -> SketchShapes
                 else -> WorkbenchShapes
             },
-            content = content,
+            content = { StudioUiLanguageHost(content) },
         )
     }
 }
