@@ -13,17 +13,33 @@ internal fun StudioRun.proposeCalendar(
     return CalendarApprovalPlan.prepare(args, clock, knownCredentials, sensitiveMessage)
 }
 
-internal enum class CalendarRecovery { NEVER_DISPATCHED, VERIFIED }
+/** Same transition used for the pre-write checkpoint and its later provider-row refinement. */
+internal fun StudioRun.bindCalendarProof(id: String, proof: CalendarEventProof): StudioRun {
+    val saved = fact(calendarProofKey(id))
+    if (!deviceAssistant || testsOnly || pending[id] != CREATE_CALENDAR ||
+        (saved != CALENDAR_RESERVED && CalendarEventProof.decode(saved)?.let(proof::refines) != true))
+        throw TaskHold(RunPhase.REVIEW, "日程确认已失效，未继续写入或核实")
+    return withFacts(calendarProofKey(id) to proof.encode())
+}
+
+internal sealed interface CalendarRecovery {
+    data object NEVER_DISPATCHED : CalendarRecovery
+    data class Verified(val bound: CalendarEventProof) : CalendarRecovery {
+        init { require(bound.hasExpectedRow) }
+    }
+}
 
 /** Legacy, unreadable, altered, missing, ambiguous and revoked targets stay pending. Never insert here. */
 internal suspend fun StudioRun.reconcileCalendarCreate(
-    id: String, verify: suspend (CalendarEventProof) -> Boolean,
+    id: String, read: suspend (CalendarEventProof) -> CalendarRow?,
 ): CalendarRecovery? {
     if (!deviceAssistant || testsOnly || pending[id] != CREATE_CALENDAR) return null
     val saved = fact(calendarProofKey(id))
     if (saved == CALENDAR_RESERVED) return CalendarRecovery.NEVER_DISPATCHED
     val proof = CalendarEventProof.decode(saved) ?: return null
-    return CalendarRecovery.VERIFIED.takeIf { verify(proof) }
+    val row = read(proof) ?: return null
+    if (proof.readVerified { listOf(row) } == null) return null
+    return CalendarRecovery.Verified(proof.withExpectedRow(row.rowId))
 }
 
 internal fun StudioRun.settleCalendarRecovery(id: String, outcome: CalendarRecovery): StudioRun {
@@ -33,9 +49,13 @@ internal fun StudioRun.settleCalendarRecovery(id: String, outcome: CalendarRecov
     return when (outcome) {
         CalendarRecovery.NEVER_DISPATCHED -> if (saved != CALENDAR_RESERVED) this else
             withFacts(key to null).copy(pending = pending - id).note("日程尚未提交，需要重新确认具体日期和时区")
-        CalendarRecovery.VERIFIED -> if (CalendarEventProof.decode(saved) == null) this else {
-            val receipt = "create_calendar_event · 已回读核实原日程"
-            copy(pending = pending - id, executed = executed + (id to receipt)).note(receipt)
+        is CalendarRecovery.Verified -> {
+            val previous = CalendarEventProof.decode(saved)
+            if (previous == null || (outcome.bound != previous && !outcome.bound.refines(previous))) this
+            else {
+                val receipt = "create_calendar_event · 已回读核实原日程"
+                withFacts(key to outcome.bound.encode()).copy(pending = pending - id, executed = executed + (id to receipt)).note(receipt)
+            }
         }
     }
 }

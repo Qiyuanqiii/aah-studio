@@ -34,7 +34,7 @@ class CalendarCreateRecoveryTest {
         var dropAcknowledgement = false
         fun insert(id: String, details: DeviceCalendarEvent): Long {
             val rowId = 1000L + (++writes)
-            rows[rowId] = CalendarRow(rowId, id, details, confirmed = true, deleted = false)
+            rows[rowId] = CalendarRow(rowId, id, details, confirmed = true, deleted = false, timed = true, recurring = false)
             if (dropAcknowledgement) error("provider committed but returned no acknowledgement")
             return rowId
         }
@@ -49,15 +49,15 @@ class CalendarCreateRecoveryTest {
         val provider = Provider().apply { dropAcknowledgement = true }
         var run = base
         val approvals = CalendarCreateApprovals()
-        approvals.allow(args, plan) { proof -> run = run.withFacts(calendarProofKey(op) to proof.encode()) }
+        approvals.allow(args, plan) { proof -> run = run.bindCalendarProof(op, proof) }
         assertThrows(TaskHold::class.java) { provider.create(approvals.take(args)) }
         assertEquals(1, provider.writes)
         // Reopening the durable run 2 minutes later: the live parser would now select January 1.
         assertEquals("2027-01-01", parseDeviceCalendarEvent(args, afterMidnight).start.atZone(shanghai).toLocalDate().toString())
         run = StudioRun.read(run.json())
         assertTrue(run.calendarViewProofs().isEmpty())
-        val found = run.reconcileCalendarCreate(op) { provider.read(it) != null }
-        assertEquals(CalendarRecovery.VERIFIED, found)
+        val found = run.reconcileCalendarCreate(op) { provider.read(it) }
+        assertTrue(found is CalendarRecovery.Verified)
         run = run.settleCalendarRecovery(op, requireNotNull(found))
         assertTrue(run.pending.isEmpty())
         assertTrue(op in run.executed)
@@ -66,6 +66,12 @@ class CalendarCreateRecoveryTest {
         assertEquals(Instant.parse("2026-12-31T01:00:00Z"), provider.rows.values.single().details.start)
         assertEquals(Instant.parse("2026-12-31T01:30:00Z"), provider.rows.values.single().details.end)
         assertNull(run.reconcileCalendarCreate(op) { error("nothing pending anymore") })
+        // Recovery of an unknown insert now also pins the actual observed numeric row.
+        val recovered = provider.rows.values.single()
+        provider.rows.clear()
+        provider.rows[9090] = recovered.copy(rowId = 9090)
+        assertEquals(CalendarViewState.UNAVAILABLE,
+            viewOwnedCalendarEvent(run.calendarViewProofs().single(), true, provider::read) { error("replacement row") }.state)
         assertEquals(1, provider.writes)
     }
 
@@ -98,9 +104,9 @@ class CalendarCreateRecoveryTest {
         val run = base.withFacts(calendarProofKey(op) to proof.encode())
         assertFalse(proof.encode().contains("Synthetic"))
         provider.rows[original.rowId] = original.copy(details = plan.event.copy(title = "changed"))
-        assertNull(run.reconcileCalendarCreate(op) { provider.read(it) != null })
+        assertNull(run.reconcileCalendarCreate(op) { provider.read(it) })
         provider.rows.clear()
-        assertNull(run.reconcileCalendarCreate(op) { provider.read(it) != null })
+        assertNull(run.reconcileCalendarCreate(op) { provider.read(it) })
         for (legacy in listOf(null, "", "unrecognised", "v1:23:no")) {
             assertNull(base.withFacts(calendarProofKey(op) to legacy).reconcileCalendarCreate(op) { error("untrusted binding") })
         }
@@ -159,7 +165,7 @@ class CalendarCreateRecoveryTest {
         assertEquals(prepared.previewDetails().first(), result.details.title)
         assertEquals(prepared.previewDetails().last(), result.details.location)
         val suspicious = listOf("sk-synthetic", "Bearer SYNTHETIC-ONLY", "note fixture-local-key",
-            "prefixsk-this-is-a-synthetic-long-token", "中文sk-synthetic", "[credential]")
+            "prefixsk-proj-fixtureA1B2C3D4E5F6G7H8I9J0K1L2M3", "中文sk-synthetic", "[credential]")
         for (field in listOf("title", "location")) for (value in suspicious) {
             val denied = JsonObject(fields + (field to JsonPrimitive(value)))
             val failure = assertThrows(StudioExtensionToolException::class.java) {
@@ -173,13 +179,110 @@ class CalendarCreateRecoveryTest {
         assertEquals(1, provider.writes)
     }
 
+    @Test fun ordinaryBearerWordsAndLongHyphenatedTaskNamesAreNotCredentials() {
+        val ready = base.copy(pending = emptyMap())
+        val provider = Provider()
+        val approvals = CalendarCreateApprovals()
+        val ordinary = listOf("Pallbearer rehearsal", "Flagbearer rehearsal", "Task-release-readiness",
+            "desk-configuration-review", "Task-session-cancellation-review")
+        for ((index, title) in ordinary.withIndex()) {
+            val location = ordinary[(index + 1) % ordinary.size]
+            val fields = JsonObject(args + mapOf("title" to JsonPrimitive(title), "location" to JsonPrimitive(location)))
+            val plan = ready.proposeCalendar(fields, now, listOf("fixture-local-key"), rename)
+            assertEquals(title, plan.previewDetails().first())
+            assertEquals(location, plan.previewDetails().last())
+            approvals.allow(fields, plan) {}
+            val event = provider.create(approvals.take(fields)).row
+            assertEquals(title, event.details.title)
+            assertEquals(location, event.details.location)
+        }
+        assertEquals(ordinary.size, provider.writes)
+        assertNotEquals("Pallbearer rehearsal", redactTaskText("Pallbearer rehearsal"))
+    }
+
+    @Test fun allDayOrRecurrenceMetadataAloneCannotReconcileReuseOrOpen() = runBlocking {
+        val fields = JsonObject(args + mapOf("time" to JsonPrimitive("00:00"), "date" to JsonPrimitive("2026-12-31"),
+            "duration_minutes" to JsonPrimitive(1440), "time_zone" to JsonPrimitive("UTC")))
+        val exactPlan = plan(fields)
+        val id = operationId(CREATE_CALENDAR, fields, null)
+        val initial = base.copy(pending = mapOf(id to CREATE_CALENDAR))
+            .withFacts(calendarProofKey(op) to null, calendarProofKey(id) to CALENDAR_RESERVED)
+        for ((timed, recurring) in listOf(false to false, true to true)) {
+            val provider = Provider()
+            var pending = initial
+            val original = provider.create(ApprovedCalendarCreate(exactPlan) { pending = pending.bindCalendarProof(id, it) }).row
+            assertEquals(Instant.parse("2026-12-31T00:00:00Z"), original.details.start)
+            assertEquals(Instant.parse("2027-01-01T00:00:00Z"), original.details.end)
+            val proof = requireNotNull(CalendarEventProof.decode(pending.fact(calendarProofKey(id))))
+            val changed = original.copy(timed = timed, recurring = recurring)
+            assertEquals(original.details, changed.details)
+            provider.rows[original.rowId] = changed
+            val reopened = StudioRun.read(pending.json())
+            assertNull(reopened.reconcileCalendarCreate(id, provider::read))
+            assertTrue(id in reopened.pending)
+            assertTrue(reopened.calendarViewProofs().isEmpty())
+            assertEquals(CalendarViewState.UNAVAILABLE,
+                viewOwnedCalendarEvent(proof, true, provider::read) { error("unsupported event shape") }.state)
+            assertThrows(TaskHold::class.java) { provider.create(ApprovedCalendarCreate(exactPlan) {}) }
+            assertEquals(1, provider.writes)
+        }
+    }
+
+    @Test fun observedReuseRowConflictCannotReconcileDifferentRowAfterReopen() = runBlocking {
+        val exact = plan()
+        val candidate = CalendarRow(41, "00000000-0000-4000-8000-000000000041", exact.event,
+            confirmed = true, deleted = false, timed = true, recurring = false)
+        val replacement = candidate.copy(rowId = 42)
+        var run = base
+        var writes = 0
+        assertThrows(TaskHold::class.java) {
+            ApprovedCalendarCreate(exact) { run = run.bindCalendarProof(op, it) }.execute(
+                { listOf(candidate) }, { _, _ -> writes++; 99 }, { listOf(replacement) })
+        }
+        val reopened = StudioRun.read(run.json())
+        val binding = requireNotNull(CalendarEventProof.decode(reopened.fact(calendarProofKey(op))))
+        assertEquals(candidate, binding.readVerified { listOf(candidate) })
+        assertNull(binding.readVerified { listOf(replacement) })
+        assertThrows(TaskHold::class.java) {
+            reopened.bindCalendarProof(op, CalendarEventProof.of(candidate.eventId, candidate.details).withExpectedRow(42))
+        }
+        val v1 = binding.encode().split(':').take(3).joinToString(":").replaceFirst("v2:", "v1:")
+        assertNull(CalendarEventProof.decode(v1))
+        assertNull(reopened.reconcileCalendarCreate(op) { it.readVerified { listOf(replacement) } })
+        assertTrue(op in reopened.pending && reopened.calendarViewProofs().isEmpty())
+        assertEquals(CalendarViewState.UNAVAILABLE,
+            viewOwnedCalendarEvent(binding, true, { it.readVerified { listOf(replacement) } }) { error("replacement row") }.state)
+        assertEquals(0, writes)
+    }
+
+    @Test fun knownIncorrectInsertReceiptPinsObservedRowBeforeAnyReadback() = runBlocking {
+        val exact = plan()
+        var run = base
+        var writes = 0
+        lateinit var replacement: CalendarRow
+        assertThrows(TaskHold::class.java) {
+            ApprovedCalendarCreate(exact) { run = run.bindCalendarProof(op, it) }.execute(
+                { emptyList() },
+                { id, details ->
+                    writes++
+                    replacement = CalendarRow(42, id, details, confirmed = true, deleted = false, timed = true, recurring = false)
+                    41L // Provider returned one row identity, then exposed a different one.
+                },
+                { listOf(replacement) })
+        }
+        val reopened = StudioRun.read(run.json())
+        assertNull(reopened.reconcileCalendarCreate(op) { it.readVerified { listOf(replacement) } })
+        assertTrue(op in reopened.pending && reopened.calendarViewProofs().isEmpty())
+        assertEquals(1, writes)
+    }
+
     @Test fun statusOnlyCancellationCannotReconcileOrOpenAndNeverWritesAgain() = runBlocking {
         val provider = Provider()
         lateinit var proof: CalendarEventProof
         val event = provider.create(ApprovedCalendarCreate(plan()) { proof = it }).row
         provider.rows[event.rowId] = event.copy(confirmed = false, deleted = false)
         val pending = base.withFacts(calendarProofKey(op) to proof.encode())
-        assertNull(pending.reconcileCalendarCreate(op) { provider.read(it) != null })
+        assertNull(pending.reconcileCalendarCreate(op) { provider.read(it) })
         assertTrue(op in pending.pending)
         assertEquals(CalendarViewState.UNAVAILABLE,
             viewOwnedCalendarEvent(proof, true, provider::read) { error("canceled row must never be opened") }.state)
@@ -200,7 +303,7 @@ class CalendarCreateRecoveryTest {
                 provider.create(ApprovedCalendarCreate(plan()) { pending = pending.withFacts(calendarProofKey(op) to it.encode()) })
             }
             assertEquals(proof, CalendarEventProof.decode(pending.fact(calendarProofKey(op))))
-            assertNull(pending.reconcileCalendarCreate(op) { provider.read(it) != null })
+            assertNull(pending.reconcileCalendarCreate(op) { provider.read(it) })
             assertTrue(op in pending.pending)
             assertEquals(CalendarViewState.UNAVAILABLE,
                 viewOwnedCalendarEvent(proof, true, provider::read) { error("ambiguous identity") }.state)

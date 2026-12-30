@@ -57,13 +57,22 @@ internal fun parseDeviceCalendarEvent(arguments: JsonObject, clock: Clock): Devi
     }
 }
 
-// Keep the intentionally conservative global log redactor unchanged. Calendar text is a
-// different sink: reject known keys, standalone key-like tokens and bearer credentials
-// rather than showing a redacted preview and writing something else. Ordinary words
-// such as Task-42 and desk-review contain a short "sk-" substring, not a token.
-private val calendarCredential = Regex(
-    "(?i)Bearer\\s+[^\\s]+|(?<![A-Za-z0-9_])sk-[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{16,}",
+// The global log redactor intentionally stays conservative. For calendar approval, an
+// ASCII token boundary is sufficient for standalone credentials; otherwise require actual
+// key-shape evidence, not just the length of a substring in a word or compound noun.
+private val standaloneCalendarCredential = Regex(
+    "(?i)(?<![A-Za-z0-9_])(?:Bearer\\s+[^\\s]+|sk-[A-Za-z0-9_-]+)",
 )
+private val embeddedCalendarKey = Regex("sk-[A-Za-z0-9_-]+", RegexOption.IGNORE_CASE)
+private fun hasCalendarCredential(value: String): Boolean =
+    standaloneCalendarCredential.containsMatchIn(value) || embeddedCalendarKey.findAll(value).any { candidate ->
+        // A long uninterrupted segment mixing letters and digits (or letter case)
+        // is evidence of a generated token. Hyphenated prose length alone is not.
+        candidate.value.removePrefix("sk-").split('-', '_').any { segment ->
+            segment.length >= 24 && segment.any(Char::isLetter) &&
+                (segment.any(Char::isDigit) || segment.any(Char::isUpperCase) && segment.any(Char::isLowerCase))
+        }
+    }
 private val calendarTimeFormat = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm XXX", java.util.Locale.ROOT)
 
 internal fun DeviceCalendarEvent.rangeText(): String =
@@ -77,7 +86,7 @@ internal class CalendarApprovalPlan private constructor(val event: DeviceCalenda
         fun prepare(args: JsonObject, clock: Clock, knownCredentials: List<String>, sensitiveMessage: String): CalendarApprovalPlan {
             val event = parseDeviceCalendarEvent(args, clock)
             if (listOfNotNull(event.title, event.location).any { value ->
-                    calendarCredential.containsMatchIn(value) ||
+                    hasCalendarCredential(value) ||
                         knownCredentials.any { it.isNotEmpty() && value.contains(it) } ||
                         value.contains("[credential]", ignoreCase = true)
                 }) throw StudioExtensionToolException(sensitiveMessage)
@@ -106,12 +115,33 @@ internal const val CREATE_CALENDAR = "create_calendar_event"
 internal const val CALENDAR_RESERVED = "reserved-v1" // No provider write could have started.
 internal fun calendarProofKey(operation: String) = "calendarCreate:$operation"
 
-/** The local task journal retains no calendar title, location, times or Android provider row ID. */
+/** The local journal contains only opaque UUID and digests, never event fields or Android row IDs. */
 @ConsistentCopyVisibility
-internal data class CalendarEventProof private constructor(val eventId: String, private val signature: String) {
-    fun encode() = "v1:$eventId:$signature"
+internal data class CalendarEventProof private constructor(
+    val eventId: String,
+    private val signature: String,
+    private val rowStamp: String? = null,
+) {
+    // v2 distinguishes a not-yet-received provider row from a previously observed row.
+    fun encode() = "v2:$eventId:$signature:${rowStamp ?: "-"}"
+    val hasExpectedRow get() = rowStamp != null
+    private fun stamp(rowId: Long) = studioDigest("calendar-row-v2:$eventId:$rowId")
+    fun withExpectedRow(rowId: Long): CalendarEventProof {
+        require(rowId > 0)
+        val observed = stamp(rowId)
+        check(rowStamp == null || rowStamp == observed)
+        return copy(rowStamp = observed)
+    }
+
+    // Only one transition from the pre-insert UUID binding to its observed numeric row is legal.
+    fun refines(previous: CalendarEventProof): Boolean =
+        eventId == previous.eventId && signature == previous.signature &&
+            previous.rowStamp == null && rowStamp != null
+
     fun readVerified(read: (String) -> List<CalendarRow>): CalendarRow? = read(eventId).singleOrNull()?.takeIf {
-        it.active && it.rowId > 0 && it.eventId == eventId && of(eventId, it.details) == this
+        it.matchesPlanShape && it.rowId > 0 && it.eventId == eventId &&
+            of(eventId, it.details).signature == signature &&
+            (rowStamp == null || rowStamp == stamp(it.rowId))
     }
 
     companion object {
@@ -125,19 +155,22 @@ internal data class CalendarEventProof private constructor(val eventId: String, 
         }
 
         fun decode(value: String?): CalendarEventProof? {
-            val parts = value?.split(':', limit = 3) ?: return null
-            if (parts.size != 3 || parts[0] != "v1" || !isCalendarEventId(parts[1]) ||
-                !parts[2].matches(Regex("[0-9a-f]{64}"))) return null
-            return CalendarEventProof(parts[1], parts[2])
+            val parts = value?.split(':', limit = 4) ?: return null
+            val digest = Regex("[0-9a-f]{64}")
+            // Pre-release v1 cannot distinguish a lost insert receipt from a row identity conflict.
+            // Fail closed for it rather than silently assigning whichever numeric row exists now.
+            if (parts.size != 4 || parts[0] != "v2" || !isCalendarEventId(parts[1]) ||
+                !parts[2].matches(digest) || (parts[3] != "-" && !parts[3].matches(digest))) return null
+            return CalendarEventProof(parts[1], parts[2], parts[3].takeUnless { it == "-" })
         }
     }
 }
 
 internal data class CalendarRow(
     val rowId: Long, val eventId: String, val details: DeviceCalendarEvent,
-    val confirmed: Boolean, val deleted: Boolean,
+    val confirmed: Boolean, val deleted: Boolean, val timed: Boolean, val recurring: Boolean,
 ) {
-    val active get() = confirmed && !deleted
+    val matchesPlanShape get() = confirmed && !deleted && timed && !recurring
 }
 internal data class CalendarCreateOutcome(val row: CalendarRow, val reused: Boolean)
 
@@ -159,7 +192,7 @@ internal class CalendarCreateApprovals {
 
 internal class ApprovedCalendarCreate(
     private val plan: CalendarApprovalPlan,
-    private val bindBeforeWrite: (CalendarEventProof) -> Unit,
+    private val checkpoint: (CalendarEventProof) -> Unit,
 ) {
     fun execute(
         findExisting: (DeviceCalendarEvent) -> List<CalendarRow>,
@@ -174,10 +207,10 @@ internal class ApprovedCalendarCreate(
             // in the same scope and require the same unique, still-confirmed numeric row.
             if (matches.size != 1) throw TaskHold(RunPhase.REVIEW, "存在多条相同日程，请先核对，未创建新日程")
             val candidate = matches.single()
-            val proof = CalendarEventProof.of(candidate.eventId, details)
-            bindBeforeWrite(proof)
+            val proof = CalendarEventProof.of(candidate.eventId, details).withExpectedRow(candidate.rowId)
+            checkpoint(proof)
             try {
-                check(candidate.active)
+                check(candidate.matchesPlanShape)
                 val verified = proof.readVerified(read)
                 check(verified != null && verified.rowId == candidate.rowId)
                 return CalendarCreateOutcome(verified, true)
@@ -189,11 +222,15 @@ internal class ApprovedCalendarCreate(
         }
         val proof = CalendarEventProof.of(UUID.randomUUID().toString(), details)
         // This checkpoint must succeed before even creating the app's local provider calendar.
-        bindBeforeWrite(proof)
+        checkpoint(proof)
         try {
             val inserted = insert(proof.eventId, details)
-            val verified = proof.readVerified(read)
-            check(verified != null && verified.rowId == inserted)
+            // Persist the returned row identity BEFORE checking it against provider contents.
+            // A later recovery may not replace an observed mismatching row with another row.
+            val bound = proof.withExpectedRow(inserted)
+            checkpoint(bound)
+            val verified = bound.readVerified(read)
+            checkNotNull(verified)
             return CalendarCreateOutcome(verified, false)
         } catch (e: CancellationException) {
             throw e

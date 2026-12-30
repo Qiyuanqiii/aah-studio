@@ -125,6 +125,7 @@ internal class DeviceCalendarTools(
                     put(Events.DTEND, details.end.toEpochMilli())
                     put(Events.EVENT_TIMEZONE, details.zone.id)
                     put(Events.STATUS, Events.STATUS_CONFIRMED)
+                    put(Events.ALL_DAY, 0)
                     put(Events.UID_2445, "$EVENT_UID_PREFIX$eventId")
                 }) ?: throw StudioExtensionToolException("Android 日历未确认写入")
                 ContentUris.parseId(uri)
@@ -209,7 +210,10 @@ internal class DeviceCalendarTools(
                             end = Instant.ofEpochMilli(it.getLong(5)),
                             zone = ZoneId.of(it.getString(6)),
                         ), confirmed = !it.isNull(7) && it.getInt(7) == Events.STATUS_CONFIRMED,
-                            deleted = it.isNull(8) || it.getInt(8) != 0),
+                            deleted = it.isNull(8) || it.getInt(8) != 0,
+                            timed = !it.isNull(9) && it.getInt(9) == 0,
+                            recurring = (10..13).any { col -> !it.getString(col).isNullOrEmpty() } ||
+                                !it.isNull(14) || !it.getString(15).isNullOrEmpty() || !it.isNull(16)),
                     )
                 }
             }
@@ -244,6 +248,8 @@ internal class DeviceCalendarTools(
         val EVENT_COLUMNS = arrayOf(
             Events._ID, Events.UID_2445, Events.TITLE, Events.EVENT_LOCATION,
             Events.DTSTART, Events.DTEND, Events.EVENT_TIMEZONE, Events.STATUS, Events.DELETED,
+            Events.ALL_DAY, Events.RRULE, Events.RDATE, Events.EXRULE, Events.EXDATE,
+            Events.ORIGINAL_ID, Events.ORIGINAL_SYNC_ID, Events.ORIGINAL_INSTANCE_TIME,
         )
     }
 }

@@ -555,7 +555,7 @@ internal class StudioRunner(
                 val approved = commit?.select(choice)
                 ledger.before(name, args, before ?: "absent", replacement, push, approved)
                 if (calendar != null) calendarApprovals.allow(args, calendar) { proof ->
-                    // Permission and provider lookups may suspend after the approval. Recheck ownership at dispatch.
+                    // Provider calls may suspend after the approval. Recheck ownership for each identity checkpoint.
                     boundary()
                     execution.enforceLiveToolScope(name, args)
                     ledger.bindCalendar(args, proof, attempt)
@@ -1381,10 +1381,10 @@ internal class StudioRunner(
                 val checked = state.reconcileCalendarCreate(id) { proof ->
                     // No permission prompt, write, agenda scan or model tool invocation on recovery.
                     try {
-                        DeviceCalendarTools(this, { false }).readProof(proof) != null
+                        DeviceCalendarTools(this, { false }).readProof(proof)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
-                    } catch (_: Exception) { false }
+                    } catch (_: Exception) { null }
                 }
                 if (checked != null) {
                     boundary()
@@ -1541,14 +1541,13 @@ internal class StudioToolLedger(
         val id = actionId(CREATE_CALENDAR, args)
         val binding = proof.encode()
         execution.checkpoint { run ->
-            if (run.attempt != attempt || run.phase != RunPhase.ACTIVE || run.testsOnly || !run.deviceAssistant ||
-                run.pending[id] != CREATE_CALENDAR || run.fact(calendarProofKey(id)) != CALENDAR_RESERVED)
-                throw TaskHold(RunPhase.REVIEW, "日程确认已失效，未执行写入")
-            run.withFacts(calendarProofKey(id) to binding)
+            if (run.attempt != attempt || run.phase != RunPhase.ACTIVE)
+                throw TaskHold(RunPhase.REVIEW, "日程确认已失效，未继续写入或核实")
+            run.bindCalendarProof(id, proof)
         }
         // A finished/superseded execution may decline the checkpoint without calling its transform.
         if (execution.record.status != StudioTaskStatus.RUNNING || state.fact(calendarProofKey(id)) != binding)
-            throw TaskHold(RunPhase.REVIEW, "无法保存本次日程确认，未执行写入")
+            throw TaskHold(RunPhase.REVIEW, "无法保存本次日程身份，结果待核对")
     }
 
     suspend fun before(name: String, args: JsonObject, stamp: String, replacement: String?,
