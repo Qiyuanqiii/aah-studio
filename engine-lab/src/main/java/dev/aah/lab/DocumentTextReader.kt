@@ -4,10 +4,13 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.CancellationException
 
-/** Opens a fresh stream at a byte offset. An unavailable length is reported as null. */
+/** A provider's length hint is independent of whether the backing stream can seek. */
+internal data class DocumentLayout(val length: Long?, val seekable: Boolean = true)
+
+/** Forward-only sources are opened at offset zero; a positive offset requires cheap positioning. */
 internal class DocumentTextReader(
     private val openAt: (startOffset: Long) -> InputStream,
-    private val sizeHint: () -> Long? = { null },
+    private val layout: () -> DocumentLayout = { DocumentLayout(null) },
     private val checkCancelled: () -> Unit = {
         if (Thread.currentThread().isInterrupted) throw CancellationException("文档读取已取消")
     },
@@ -15,17 +18,27 @@ internal class DocumentTextReader(
     fun readPage(page: Int): String {
         if (page != -1 && page < 1) throw DocumentReadException("页码须从 1 开始，或使用 -1 读取末尾")
         checkCancelled()
-        val length = sizeHint()?.takeIf { it >= 0 }
-        if (page == -1) return readTail(length)
+        val source = layout()
+        val length = source.length?.takeIf { it >= 0 }
+        if (page == -1) return readTail(if (source.seekable) length else null)
 
         val start = (page - 1L) * PAGE_BYTES
         val end = start + PAGE_BYTES
-        if (length != null && page > lastPage(length)) {
-            // A SAF provider's size is a hint. Probe the previous EOF before rejecting an
-            // appended log page, without seeking a pipe to a potentially enormous page number.
-            if (!readFrom(length) { it.hasByte() }) throw DocumentReadException("文件没有第 $page 页")
+        val exceededHint = length?.takeIf { page > lastPage(it) }
+        val window = if (source.seekable) {
+            // Cheap on a regular file. No subsequent open may emulate this seek by draining a pipe.
+            if (exceededHint != null && !readFrom(exceededHint) { it.hasByte() }) {
+                throw DocumentReadException("文件没有第 $page 页")
+            }
+            readWindow(start, end)
+        } else {
+            // The byte at the old EOF is not free on a pipe. For a nearby page check the actual
+            // window in one pass. Do not replay a remote stream just to confirm a distant hint.
+            if (exceededHint != null && end > MAX_UNCONFIRMED_PIPE_END) {
+                throw DocumentReadException("第 $page 页超过提供方报告的范围，无法快速验证顺序流；可使用 -1 读取末尾")
+            }
+            readForwardWindow(start, end)
         }
-        val window = readWindow(start, end)
         if (page > 1 && window.text.isEmpty()) throw DocumentReadException("文件没有第 $page 页")
         // A non-EOF window has already disproved any hint at or before this boundary.
         val total = (window.eof ?: length?.takeIf { it > end })?.let(::lastPage)
@@ -93,9 +106,10 @@ internal class DocumentTextReader(
         val window = if (length != null) {
             // An unchanged stale hint will never be corrected by repeating the same seek.
             // Fall back to the one-pass bounded-memory path also used by unknown-length providers.
-            fromHint(length) ?: sizeHint()?.takeIf { it >= 0 && it != length }?.let { updated ->
-                fromHint(updated) ?: throw DocumentReadException("所选文件在读取期间发生变化，请重新读取末尾")
-            }
+            fromHint(length) ?: layout().takeIf { it.seekable }?.length
+                ?.takeIf { it >= 0 && it != length }?.let { updated ->
+                    fromHint(updated) ?: throw DocumentReadException("所选文件在读取期间发生变化，请重新读取末尾")
+                }
         } else null
         val tail = window ?: readFrom(0) { input ->
             val recent = CodePointRing(PAGE_BYTES)
@@ -112,29 +126,38 @@ internal class DocumentTextReader(
         return "$header\n${tail.text}"
     }
 
+    private fun validateHeader(input: Utf8Input) {
+        while (input.offset < HEADER_BYTES && input.readCodePoint() >= 0) Unit
+    }
+
     private fun readWindow(start: Long, end: Long): Window {
+        if (start > 0) readFrom(0, ::validateHeader)
+        return readFrom((start - 3).coerceAtLeast(0)) { input -> collectWindow(input, start, end) }
+    }
+
+    private fun readForwardWindow(start: Long, end: Long): Window = readFrom(0) { input ->
         if (start > 0) {
-            readFrom(0) { input ->
-                while (input.offset < HEADER_BYTES && input.readCodePoint() >= 0) Unit
+            validateHeader(input)
+            input.advanceTo(start - 3)
+        }
+        collectWindow(input, start, end)
+    }
+
+    // A code point belongs to the page containing its last byte. Both paths keep the same
+    // three-byte lookbehind, including when header validation prefetched part of the prefix.
+    private fun collectWindow(input: Utf8Input, start: Long, end: Long): Window {
+        if (input.offset > 0) input.discardPartialCodePoint()
+        val text = StringBuilder()
+        var firstPage: Long? = null
+        while (input.offset < end) {
+            val point = input.readCodePoint()
+            if (point < 0) break
+            if (input.offset > start && input.offset <= end) {
+                if (firstPage == null) firstPage = lastPage(input.offset)
+                text.appendCodePoint(point)
             }
         }
-        // A code point belongs to the page containing its last byte. Looking back three
-        // bytes allows a page to include a character that started on the previous page.
-        val offset = (start - 3).coerceAtLeast(0)
-        return readFrom(offset) { input ->
-            if (offset > 0) input.discardPartialCodePoint()
-            val text = StringBuilder()
-            var firstPage: Long? = null
-            while (input.offset < end) {
-                val point = input.readCodePoint()
-                if (point < 0) break
-                if (input.offset > start && input.offset <= end) {
-                    if (firstPage == null) firstPage = lastPage(input.offset)
-                    text.appendCodePoint(point)
-                }
-            }
-            Window(text.toString(), input.offset.takeUnless { input.hasByte() }, firstPage)
-        }
+        return Window(text.toString(), input.offset.takeUnless { input.hasByte() }, firstPage)
     }
 
     private inline fun <T> readFrom(offset: Long, read: (Utf8Input) -> T): T {
@@ -219,6 +242,14 @@ internal class DocumentTextReader(
             return available > 0
         }
 
+        fun advanceTo(target: Long) {
+            while (offset < target && hasByte()) {
+                val count = minOf(target - offset, (available - next).toLong()).toInt()
+                next += count
+                offset += count
+            }
+        }
+
         fun discardPartialCodePoint() {
             val end = offset + 3
             while (hasByte() && (buffer[next].toInt() and 0xc0) == 0x80) {
@@ -265,6 +296,9 @@ internal class DocumentTextReader(
 
     private companion object {
         const val PAGE_BYTES = 12 * 1024
+        // Only for a page that contradicts a known forward-only length. Ordinary known/unknown
+        // length pages are still readable at any offset. At most one buffer is prefetched.
+        const val MAX_UNCONFIRMED_PIPE_END = 256L * 1024
         const val HEADER_BYTES = 4 * 1024
         const val MAX_QUERY_CHARS = 256
         const val MAX_MATCHES = 8

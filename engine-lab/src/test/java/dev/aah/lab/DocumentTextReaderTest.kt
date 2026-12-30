@@ -66,7 +66,7 @@ class DocumentTextReaderTest {
             val actual = DocumentTextReader(openAt = { start ->
                 val offset = minOf(start, now.size.toLong()).toInt()
                 ByteArrayInputStream(now, offset, now.size - offset)
-            }, sizeHint = { if (hintQueries++ == 0) old.toByteArray().size.toLong() else now.size.toLong() })
+            }, layout = { DocumentLayout(if (hintQueries++ == 0) old.toByteArray().size.toLong() else now.size.toLong()) })
             assertEquals(reader(now, knownSize = false).readPage(-1), actual.readPage(-1))
             assertEquals(2, hintQueries)
         }
@@ -82,7 +82,7 @@ class DocumentTextReaderTest {
                 opens.add(start)
                 val pos = minOf(start, fresh.size.toLong()).toInt()
                 ByteArrayInputStream(fresh, pos, fresh.size - pos)
-            }, sizeHint = { if (++queries == 1) 7L else nextHint })
+            }, layout = { DocumentLayout(if (++queries == 1) 7L else nextHint) })
             assertEquals(expected, stale.readPage(-1))
             assertEquals(2, queries)
             assertEquals(listOf(0L, 0L), opens)
@@ -92,7 +92,7 @@ class DocumentTextReaderTest {
     @Test fun tailReportsChangingFileInsteadOfReturningAnIncompleteReceiptOrRetryingForever() {
         var lengthQueries = 0
         val reader = DocumentTextReader(openAt = { ByteArrayInputStream("still growing".toByteArray()) },
-            sizeHint = { (++lengthQueries).toLong() })
+            layout = { DocumentLayout((++lengthQueries).toLong()) })
         val failure = assertThrows(DocumentReadException::class.java) { reader.readPage(-1) }
         assertTrue(failure.message.orEmpty().contains("重新读取"))
         assertEquals(2, lengthQueries)
@@ -165,7 +165,7 @@ class DocumentTextReaderTest {
                     return amount
                 }
             }
-        }, sizeHint = { size })
+        }, layout = { DocumentLayout(size) })
 
         assertTrue(document.readPage(1735).contains(query))
         assertEquals(listOf(0L, 1734L * PAGE_BYTES - 3), opens)
@@ -207,7 +207,7 @@ class DocumentTextReaderTest {
                 opens += offset
                 val pos = minOf(data.size.toLong(), offset).toInt()
                 ByteArrayInputStream(data, pos, data.size - pos)
-            }, sizeHint = { oldSize })
+            }, layout = { DocumentLayout(oldSize) })
             assertEquals("Page 3 of 3\nnew 🧪", growing.readPage(3))
             assertTrue("ordinary page must not scan the entire file: $opens", opens.size <= 3)
             assertEquals("Page 2", growing.readPage(2).lineSequence().first())
@@ -217,7 +217,7 @@ class DocumentTextReaderTest {
     @Test fun aContradictedLastPageDoesNotAdvertiseEndOfDocument() {
         val data = ByteArray(PAGE_BYTES * 2 + 4) { 'x'.code.toByte() }
         val reader = DocumentTextReader(openAt = { offset -> data.inputStream(offset.toInt(), data.size - offset.toInt()) },
-            sizeHint = { PAGE_BYTES.toLong() })
+            layout = { DocumentLayout(PAGE_BYTES.toLong()) })
         assertEquals("Page 1", reader.readPage(1).lineSequence().first())
         assertEquals("Page 3 of 3\nxxxx", reader.readPage(3))
     }
@@ -229,7 +229,7 @@ class DocumentTextReaderTest {
             requested += offset
             val pos = minOf(data.size.toLong(), offset).toInt()
             data.inputStream(pos, data.size - pos)
-        }, sizeHint = { data.size.toLong() })
+        }, layout = { DocumentLayout(data.size.toLong()) })
         assertThrows(DocumentReadException::class.java) { reader.readPage(Int.MAX_VALUE) }
         assertTrue(requested.all { it <= data.size })
     }
@@ -246,7 +246,7 @@ class DocumentTextReaderTest {
             override fun read(target: ByteArray, offset: Int, length: Int): Int =
                 super.read(target, offset, minOf(length, maxRead))
         }
-    }, sizeHint = { bytes.size.toLong().takeIf { knownSize } })
+    }, layout = { DocumentLayout(bytes.size.toLong().takeIf { knownSize }) })
 
     private companion object {
         const val PAGE_BYTES = 12 * 1024
