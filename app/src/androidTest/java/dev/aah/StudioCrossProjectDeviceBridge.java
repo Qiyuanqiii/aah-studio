@@ -25,6 +25,8 @@ final class StudioCrossProjectDeviceBridge {
                 (name, args) -> {
                     if (expired) throw new StudioTaskScopeChanged();
                     return Unit.INSTANCE;
-                }, allowed, null, approve);
+                }, allowed, null, () -> {
+                    throw new AssertionError("Cross-project fixture must not dispatch calendar tools");
+                }, approve);
     }
 }
