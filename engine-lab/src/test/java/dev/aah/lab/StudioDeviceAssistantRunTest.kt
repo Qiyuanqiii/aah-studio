@@ -71,7 +71,11 @@ class StudioDeviceAssistantRunTest {
         assertTrue(existingSentence in optIn)
         assertEquals(default, optIn.replace(existingSentence, ""))
         assertFalse("alarm" in default || "calendar" in default)
-        assertEquals(default, EngineSession.deviceContext(core.reversed().toSet()))
+        // LinkedHashSet.reversed() is a Java 21 SequencedSet API. Unit tests also run
+        // on Java 17 even when compiled by a newer JDK.
+        val reversed = core.toList().asReversed().toSet()
+        assertNotEquals(core.toList(), reversed.toList())
+        assertEquals(default, EngineSession.deviceContext(reversed))
         assertFalse("Cancel only by the returned identifier." in aahCodingInstructions(TaskMode.PROJECT, core))
         assertTrue("Cancel only by the returned identifier." in aahCodingInstructions(TaskMode.PROJECT, withAssistant))
     }
