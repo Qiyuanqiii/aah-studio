@@ -25,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.window.Dialog
@@ -195,10 +196,16 @@ open class CodingActivity : ComponentActivity() {
                         notice = ""
                     }
                 }
-                val documentName = shizukuDocument?.path?.substringAfterLast('/') ?: selectedName(document, "所选文件")
-                val databaseName = selectedName(database, "所选数据库")
+                val selectedFileName = selectedName(document, "所选文件")
+                val selectedDatabaseName = selectedName(database, "所选数据库")
+                val documentName = shizukuDocument?.path?.substringAfterLast('/') ?: selectedFileName.stable
+                val unnamed = stringResource(R.string.studio_home_attachment_unnamed)
+                val documentLabel = shizukuDocument?.path?.substringAfterLast('/') ?: selectedFileName.label(
+                    unnamed, stringResource(R.string.studio_home_attachment_file))
+                val databaseLabel = selectedDatabaseName.label(
+                    unnamed, stringResource(R.string.studio_home_attachment_database))
                 val attachments = StudioTurnAttachments(document, documentName, shizukuDocument,
-                    database, databaseName, projectAttachment = draftFile.selected)
+                    database, selectedDatabaseName.stable, projectAttachment = draftFile.selected)
                 val hasAttachments = !attachments.isEmpty || draftFile.missing
                 fun clearDocuments() {
                     document = null
@@ -497,13 +504,15 @@ open class CodingActivity : ComponentActivity() {
                 }
 
                 val snackbar = remember { SnackbarHostState() }
+                val clearedDraftLabel = stringResource(R.string.studio_home_draft_cleared)
+                val undoDraftLabel = stringResource(R.string.studio_home_draft_undo)
                 fun clearDraft() {
                     val previous = drafts[inputKey]
                     if (previous.empty) return
                     drafts[inputKey] = StudioDraft()
                     scope.launch {
                         snackbar.currentSnackbarData?.dismiss()
-                        val result = snackbar.showSnackbar("已清空草稿", actionLabel = "撤销",
+                        val result = snackbar.showSnackbar(clearedDraftLabel, actionLabel = undoDraftLabel,
                             duration = SnackbarDuration.Long)
                         if (result == SnackbarResult.ActionPerformed) drafts.restoreIfEmpty(inputKey, previous)
                     }
@@ -628,11 +637,11 @@ open class CodingActivity : ComponentActivity() {
                             remove = { primaryOnlyFor = null })
                         if (draftFile.visible) StudioSafChip(draftFile.selected, project.name, controlsEnabled,
                             choose = chooseSaf, remove = draftFile::clear)
-                        if (attachments.hasDocument) StudioAttachmentChip(documentName, StudioSymbol.File, controlsEnabled, remove = {
+                        if (attachments.hasDocument) StudioAttachmentChip(documentLabel, StudioSymbol.File, controlsEnabled, remove = {
                             document = null
                             shizukuDocument = null
                         })
-                        if (database != null) StudioAttachmentChip(databaseName, StudioSymbol.Database, controlsEnabled,
+                        if (database != null) StudioAttachmentChip(databaseLabel, StudioSymbol.Database, controlsEnabled,
                             open = { previewDatabase = true }, remove = { database = null })
                     }
                 }
@@ -793,7 +802,7 @@ open class CodingActivity : ComponentActivity() {
                         mode, project, if (showRecord) title else "",
                         if (showRecord) output else "", if (showRecord) reply else "",
                         running, task, ::changeTask, controlsEnabled,
-                        settings?.let { if (it.chatGpt == null) it.model else "ChatGPT 方案 · ${it.model}" },
+                        settings?.let { if (it.chatGpt == null) it.model else "${stringResource(R.string.studio_settings_plan)} · ${it.model}" },
                         displayedRecord?.run?.takeIf { running && it.kind == RunKind.MODEL }?.engine ?: defaultEngine,
                         resources = resourceActions, tools = tools, attachments = attachmentChips,
                         quote = quote, changeQuote = { drafts[inputKey] = drafts[inputKey].copy(quote = it) },
@@ -1416,11 +1425,10 @@ open class CodingActivity : ComponentActivity() {
         calendarPermissions.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 
     @Composable
-    private fun selectedName(uri: Uri?, fallback: String): String = key(uri) {
-        val name by produceState(fallback) {
+    private fun selectedName(uri: Uri?, fallback: String): StudioAttachmentName = key(uri) {
+        val name by produceState(StudioAttachmentName.pending(fallback)) {
             if (uri != null) value = withContext(Dispatchers.IO) {
-                try { SelectedDocument.displayName(contentResolver, uri) }
-                catch (_: RuntimeException) { fallback }
+                StudioAttachmentName.read(fallback) { SelectedDocument.displayNameOrNull(contentResolver, uri) }
             }
         }
         name

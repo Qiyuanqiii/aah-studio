@@ -99,4 +99,10 @@
     <string name="studio_home_period_yesterday">Yesterday</string>
     <string name="studio_home_period_week">Last 7 days</string>
     <string name="studio_home_period_older">Earlier</string>
+    <string name="studio_home_attachment_unnamed">Selected file</string>
+    <string name="studio_home_attachment_file">Selected file</string>
+    <string name="studio_home_attachment_database">Selected database</string>
+    <string name="studio_home_draft_cleared">Draft cleared</string>
+    <string name="studio_home_draft_undo">Undo</string>
+    <string name="studio_home_draft_badge">Draft</string>
 </resources>

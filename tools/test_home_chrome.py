@@ -7,9 +7,10 @@ from unittest.mock import patch
 import xml.etree.ElementTree as ET
 
 try:
-    from . import ci_home_chrome as runner
+    from . import ci_home_chrome as runner, ci_home_plan as plan_runner
 except ImportError:
     import ci_home_chrome as runner
+    import ci_home_plan as plan_runner
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,3 +83,54 @@ class EmulatorGuardTest(TestCase):
             calls = self.select(fail_on=failure)
             self.assertEqual([("run", "en-US"), ("run", "zh-CN")], [c for c in calls if c[0] == "run"])
             self.assertEqual(("cmd", "locale", "set-app-locales", "dev.aah", "--user", "0"), calls[-1])
+
+class PlanEmulatorGuardTest(TestCase):
+    def run_fixture(self, name="aah-home-plan-ci", packages="", failure=False):
+        calls = []
+        def shell(*args):
+            calls.append(args)
+            if args[0] == "getprop":
+                return {"ro.kernel.qemu": "1", "ro.product.cpu.abi": "x86_64", "ro.build.version.sdk": "35"}[args[1]]
+            if args == ("am", "get-current-user"):
+                return "0"
+            if args == ("pm", "list", "packages"):
+                return packages
+            return ""
+        def adb(*args):
+            calls.append(args)
+            if args == ("emu", "avd", "name"):
+                return (name + "\r\nOK\r\n").encode()
+            return b""
+        def exercise(tag, case, profile, size, density, width, shots, log_prefix, **kwargs):
+            self.assertEqual(plan_runner.CASE, case)
+            self.assertEqual("studioHomePlan", kwargs["opt_in"])
+            self.assertEqual({"home-plan-" + tag.split("-")[0]}, shots)
+            calls.append(("exercise", tag, profile))
+            if failure:
+                raise RuntimeError("fixture failed")
+        with patch.object(plan_runner.ci_ui, "shell", side_effect=shell), \
+                patch.object(plan_runner.ci_ui, "adb", side_effect=adb), \
+                patch.object(plan_runner.ci_ui, "OUTPUT"), \
+                patch.object(plan_runner.ci_home_chrome, "exercise_case", side_effect=exercise):
+            if name != "aah-home-plan-ci" or packages:
+                with self.assertRaises(SystemExit):
+                    plan_runner.main()
+            elif failure:
+                with self.assertRaisesRegex(RuntimeError, "fixture failed"):
+                    plan_runner.main()
+            else:
+                plan_runner.main()
+        return calls
+
+    def test_no_install_or_locale_change_on_wrong_device_or_existing_app(self):
+        for calls in (self.run_fixture(name="ordinary"), self.run_fixture(packages="package:dev.aah"),
+                      self.run_fixture(packages="package:dev.aah.test")):
+            self.assertFalse(any(c[0] in {"install", "exercise"} or "set-app-locales" in c for c in calls))
+
+    def test_exact_phone_tablet_locales_and_always_restore_locale(self):
+        calls = self.run_fixture()
+        self.assertEqual([("exercise", tag, profile) for tag in ("en-US", "zh-CN") for profile in ("phone", "tablet")],
+                         [c for c in calls if c[0] == "exercise"])
+        restore = ("cmd", "locale", "set-app-locales", "dev.aah", "--user", "0")
+        self.assertEqual(restore, calls[-1])
+        self.assertEqual(restore, self.run_fixture(failure=True)[-1])

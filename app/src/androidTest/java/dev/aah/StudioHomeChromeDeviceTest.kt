@@ -1,8 +1,12 @@
 package dev.aah
 
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -51,6 +55,57 @@ class StudioHomeChromeDeviceTest : StudioUiFixture() {
             capture("home-add-$code")
             back()
             find(hint)
+            val draft = "明天继续完善这个页面；原样保留这段中文。"
+            val editorLabel = if (english) "Task instructions" else "任务指令"
+            val editor = requireNotNull(find(editorLabel) { it.control()?.isEditable == true }.control())
+            assertTrue(editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, draft)
+            }))
+            find(draft)
+            click(if (english) "Add attachment" else "添加附件")
+            click(if (english) "Clear draft" else "清空草稿")
+            find(if (english) "Draft cleared" else "已清空草稿")
+            assertFalse(current().any { it.matches(draft) })
+            val undo = if (english) "Undo" else "撤销"
+            capture("home-clear-$code")
+            click(undo)
+            find(draft)
+            clearComposerDraft()
         }
+    }
+
+    @Test fun wideRecentChatsAndHistoryShowTheSameDraftBadge() {
+        assumeTrue(args.getString("studioHomeChrome") == "true")
+        check(args.getString("studioUi") == "true")
+        check(app.resources.configuration.screenWidthDp >= 940)
+        check(app.resources.configuration.locales[0].language == "en")
+        StudioHomeDraftFixture.seed(app).use {
+            withStudio {
+                awaitDraftBadge()
+                capture("home-wide-draft")
+                // The history icon is localized by the separate message-action PR.
+                // Here only the draft badge itself is under test.
+                val history = current().firstOrNull { it.matches("Chat history") || it.matches("历史对话") }
+                    ?: error("Conversation history entry missing")
+                click(history.contentDescription?.toString() ?: requireNotNull(history.text).toString())
+                find("本机对话")
+                awaitDraftBadge()
+                capture("home-wide-history-draft")
+            }
+        }
+    }
+
+    private fun awaitDraftBadge() {
+        val deadline = SystemClock.uptimeMillis() + 12_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            val labels = current().flatMap { listOfNotNull(it.text?.toString(), it.contentDescription?.toString()) }
+            if (labels.any { Regex("(^|[,，\\s])Draft($|[,，\\s])").containsMatchIn(it) }) {
+                // Do not confuse the badge with the synthetic user text (which contains no 草稿).
+                assertFalse(labels.any { Regex("(^|[,，\\s])草稿($|[,，\\s])").containsMatchIn(it) })
+                return
+            }
+            SystemClock.sleep(80)
+        }
+        error("Missing English Draft badge")
     }
 }

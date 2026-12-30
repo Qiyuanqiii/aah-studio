@@ -15,23 +15,33 @@ SIZE = "1080x2340"
 TAGS = ("en-US", "zh-CN")
 
 
-def exercise(tag):
+def exercise_case(tag, case, profile, size, density, width, shots, log_prefix, opt_in="studioHomeChrome"):
     lang = tag.split("-")[0]
-    token = "phone-" + secrets.token_hex(4)
-    log = ci_ui.OUTPUT / f"home-chrome-{lang}.log"
-    ci_ui.configure(SIZE, "440", 393, log)
+    token = f"{profile}-" + secrets.token_hex(4)
+    log = ci_ui.OUTPUT / f"{log_prefix}-{profile}-{lang}.log"
+    ci_ui.configure(size, density, width, log)
     ci_ui.await_launcher()
     with log.open("ab") as out:
-        result = subprocess.run(["adb", "-e", "shell", "am", "instrument", "-w", "-r", "-e", "class", CASE,
-            "-e", "studioUi", "true", "-e", "studioHomeChrome", "true", "-e", "studioHomeTag", tag,
+        result = subprocess.run(["adb", "-e", "shell", "am", "instrument", "-w", "-r", "-e", "class", case,
+            "-e", "studioUi", "true", "-e", opt_in, "true", "-e", "studioHomeTag", tag,
             "-e", "studioUiShots", "true", "-e", "studioCiProfile", token, ci_ui.RUNNER],
-            stdout=out, stderr=subprocess.STDOUT, timeout=100)
-    seen = ci_ui.screenshots(token, "phone", SIZE)
+            stdout=out, stderr=subprocess.STDOUT, timeout=160)
+    seen = ci_ui.screenshots(token, profile, size)
     result.check_returncode()
-    ci_ui.check_instrumentation(log.read_text(encoding="utf-8"), 1, [CASE])
-    if missing := {f"home-chrome-{lang}", f"home-add-{lang}"} - seen:
-        raise RuntimeError(f"Missing real {tag} home screenshots: {sorted(missing)}")
-    print(f"- {tag}: chat home and attachment menu passed, two 1080×2340 captures")
+    ci_ui.check_instrumentation(log.read_text(encoding="utf-8"), 1, [case])
+    if missing := shots - seen:
+        raise RuntimeError(f"Missing real {tag} {profile} screenshots: {sorted(missing)}")
+    print(f"- {tag}: {case} passed on {profile}, {len(shots)} {size} captures")
+
+
+def exercise(tag):
+    lang = tag.split("-")[0]
+    exercise_case(tag, CASE, "phone", SIZE, "440", 393,
+                  {f"home-chrome-{lang}", f"home-add-{lang}", f"home-clear-{lang}"}, "home-chrome")
+    if lang == "en":
+        exercise_case(tag, "dev.aah.StudioHomeChromeDeviceTest#wideRecentChatsAndHistoryShowTheSameDraftBadge",
+                      "tablet", "1920x1200", "240", 1280,
+                      {"home-wide-draft", "home-wide-history-draft"}, "home-draft")
 
 
 def main():

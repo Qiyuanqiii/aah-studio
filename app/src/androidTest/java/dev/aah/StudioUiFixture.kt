@@ -155,7 +155,7 @@ abstract class StudioUiFixture {
     protected fun clearComposerDraft() {
         click(app.getString(R.string.studio_home_add_attachment))
         click(app.getString(R.string.studio_home_clear_draft))
-        find("已清空草稿")
+        find(app.getString(R.string.studio_home_draft_cleared))
     }
 
     protected fun back() {

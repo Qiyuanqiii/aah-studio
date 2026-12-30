@@ -131,7 +131,7 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
         }
         clearComposerDraft()
         assertFalse(current().any { it.matches(draft) })
-        click("撤销")
+        click(app.getString(R.string.studio_home_draft_undo))
         find(draft)
         clearComposerDraft()
     }

@@ -58,11 +58,15 @@ internal class SelectedDocument private constructor(
             ), report)
         }
 
-        fun displayName(resolver: ContentResolver, uri: Uri): String {
-            return resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+        // Preserve the old stable fallback for non-UI consumers. Presentation can ask
+        // whether the provider actually supplied a name instead of guessing from its text.
+        fun displayName(resolver: ContentResolver, uri: Uri): String =
+            displayNameOrNull(resolver, uri) ?: "已选文件"
+
+        fun displayNameOrNull(resolver: ContentResolver, uri: Uri): String? =
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                 if (it.moveToFirst()) it.getString(0) else null
-            }?.takeIf { it.isNotBlank() } ?: "已选文件"
-        }
+            }?.takeIf { it.isNotBlank() }
     }
 }
 

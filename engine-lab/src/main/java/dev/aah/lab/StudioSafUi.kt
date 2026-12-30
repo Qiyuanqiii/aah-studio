@@ -14,6 +14,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -184,6 +185,7 @@ internal fun StudioSafChip(
     file: StudioProjectAttachment?, projectName: String, enabled: Boolean, choose: () -> Unit, remove: () -> Unit,
 ) {
     var details by remember(file) { mutableStateOf(false) }
+    val name = file?.let { if (it.synthesizedName) stringResource(R.string.studio_home_attachment_unnamed) else it.displayName }
     val label = when {
         file == null -> "附件已失效 · 重新选择"
         file.isZip -> "ZIP · 已复制 · 仅本次"
@@ -197,7 +199,7 @@ internal fun StudioSafChip(
             // In the shortest 320 dp window only the first 48 dp are visible. Keep them actionable.
             TextButton(onClick = { if (file == null) choose() else details = true }, enabled = enabled,
                 modifier = Modifier.weight(1f, fill = false).heightIn(min = 48.dp).semantics {
-                    if (file != null) stateDescription = file.displayName
+                    if (name != null) stateDescription = name
                 },
                 contentPadding = PaddingValues(horizontal = 8.dp)) {
                 StudioMark(symbol, Modifier.size(18.dp))
@@ -222,7 +224,8 @@ private fun StudioSafDetails(
     ToolDialogFrame(if (accept != null) "确认附件" else "本次附件", StudioSymbol.Files, dismiss) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(file.displayName, style = MaterialTheme.typography.titleMedium)
+            Text(if (file.synthesizedName) stringResource(R.string.studio_home_attachment_unnamed) else file.displayName,
+                style = MaterialTheme.typography.titleMedium)
             val svg = file.displayName.endsWith(".svg", ignoreCase = true)
             val type = when {
                 file.isZip -> "ZIP · ${file.entryCount} 项可读文本"

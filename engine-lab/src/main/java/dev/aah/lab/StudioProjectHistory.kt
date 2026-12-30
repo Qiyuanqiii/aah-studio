@@ -205,7 +205,7 @@ internal fun StudioDraftBadge(selected: Boolean) {
     Surface(shape = MaterialTheme.shapes.small,
         color = if (selected) LocalStudioVisuals.current.onSelection.copy(alpha = .13f) else colors.secondaryContainer,
         contentColor = if (selected) LocalStudioVisuals.current.onSelection else colors.onSecondaryContainer) {
-        Text("草稿", Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+        Text(stringResource(R.string.studio_home_draft_badge), Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
             style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
     }
 }

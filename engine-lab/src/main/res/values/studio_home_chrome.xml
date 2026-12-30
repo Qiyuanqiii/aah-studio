@@ -99,4 +99,10 @@
     <string name="studio_home_period_yesterday">昨天</string>
     <string name="studio_home_period_week">近 7 天</string>
     <string name="studio_home_period_older">更早</string>
+    <string name="studio_home_attachment_unnamed">已选文件</string>
+    <string name="studio_home_attachment_file">所选文件</string>
+    <string name="studio_home_attachment_database">所选数据库</string>
+    <string name="studio_home_draft_cleared">已清空草稿</string>
+    <string name="studio_home_draft_undo">撤销</string>
+    <string name="studio_home_draft_badge">草稿</string>
 </resources>
