@@ -71,4 +71,5 @@ internal class AahRequestFailure(
     val localInputLimit: Int? = null,
     // Required history can itself be too large, with no smaller budget to try.
     val localInputTooLarge: Boolean = localInputLimit != null,
+    val projectedBudget: ProjectedInputBudget? = null,
 ) : IOException(detail)

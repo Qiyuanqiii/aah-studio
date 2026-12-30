@@ -30,18 +30,7 @@ internal fun chatGptRequest(request: JsonObject, model: String, allowed: Set<Str
         put("stream", true)
         put("input", JsonArray(requireNotNull(request["input"]).jsonArray.map { raw ->
             val item = raw.jsonObject
-            when (item.planText("type")) {
-                "function_call" -> {
-                    require(item.planText("name") in names && (item["namespace"] ?: JsonNull) == JsonNull)
-                    JsonObject(item + ("namespace" to JsonPrimitive(PLAN_TOOLS)))
-                }
-                "function_call_output", "reasoning" -> item
-                "message", null -> {
-                    require(item.planText("role") in setOf("developer", "user", "assistant", "system"))
-                    if (item.planText("role") == "system") JsonObject(item + ("role" to JsonPrimitive("developer"))) else item
-                }
-                else -> throw IllegalArgumentException()
-            }
+            planInput(item, names)
         }))
         if (functions.isNotEmpty()) put("tools", buildJsonArray {
             add(buildJsonObject {
@@ -66,6 +55,28 @@ internal fun chatGptRequest(request: JsonObject, model: String, allowed: Set<Str
         }
     }
     return payload.toString()
+}
+
+private fun planInput(item: JsonObject, names: Set<String>): JsonObject =
+    when (item.planText("type")) {
+        "function_call" -> {
+            require(item.planText("name") in names && (item["namespace"] ?: JsonNull) == JsonNull)
+            JsonObject(item + ("namespace" to JsonPrimitive(PLAN_TOOLS)))
+        }
+        "function_call_output", "reasoning" -> item
+        "message", null -> {
+            require(item.planText("role") in setOf("developer", "user", "assistant", "system"))
+            if (item.planText("role") == "system") JsonObject(item + ("role" to JsonPrimitive("developer"))) else item
+        }
+        else -> throw IllegalArgumentException()
+    }
+
+// Only transformed items need remeasuring on a local repack. In particular, leave large
+// unchanged user text, images and receipts alone. Reuse the actual wire conversion so
+// that replacing an existing JSON null is not mistaken for inserting a new field.
+internal fun planInputDelta(item: JsonObject, allowed: Set<String>): Int {
+    val projected = planInput(item, allowed)
+    return if (projected === item) 0 else projected.wireBytes() - item.wireBytes()
 }
 
 private fun normalizePlanEvent(event: JsonObject): JsonObject {

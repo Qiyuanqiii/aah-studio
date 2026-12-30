@@ -78,44 +78,69 @@ internal class AahRequestHistory(restored: List<JsonObject>) {
 
     // Measuring the mandatory envelope may take several passes. Only the final
     // window may be projected or acquire a pending developer checkpoint.
-    fun fit(limit: Int, log: (String) -> Unit, envelopeBytes: (String) -> Int): Window {
-        var extra = blocks.sumOf { if (it.required) 0 else it.bytes }
+    fun fit(
+        limit: Int, log: (String) -> Unit, projected: ProjectedInputBudget? = null,
+        envelopeBytes: (String) -> Int,
+    ): Window {
+        val deltas = HashMap<Block, Int>()
+        fun delta(block: Block): Int = if (projected == null) 0 else deltas.getOrPut(block) {
+            block.items.sumOf(projected.itemDelta)
+        }
+        var extra = 0L
+        var extraDelta = 0L
+        var required = 0L
+        var requiredDelta = 0L
+        for (block in blocks) {
+            if (block.required) {
+                required += block.bytes
+                requiredDelta += delta(block)
+            } else {
+                extra += block.bytes
+                extraDelta += delta(block)
+            }
+        }
         var hint = if (shortened) notice() else ""
         var fixed = envelopeBytes(hint)
-        fun available() = limit - fixed - blocks.sumOf { if (it.required) it.bytes else 0 }
-        var room = available()
-        if (extra > room) {
+        fun fits(optional: Long, optionalDelta: Long): Boolean {
+            val flat = fixed + required + optional
+            return flat <= limit && (projected == null || flat + requiredDelta + optionalDelta <= projected.limit)
+        }
+        if (!fits(extra, extraDelta)) {
             if (!shortened) {
                 hint = notice()
                 fixed = envelopeBytes(hint)
-                room = available()
             }
             // A single user decision can arrive alongside many large reads. Pin the actual
             // decision and all call arguments, not the full text of every unrelated result.
-            if (room < 0 && blocks.any { it.decisions.isNotEmpty() }) {
-                blocks.replaceAll { if (it.decisions.isEmpty()) it else it.excerptOutputs() }
-                room = available()
+            if (!fits(0, 0) && blocks.any { it.decisions.isNotEmpty() }) {
+                blocks.replaceAll { block ->
+                    if (block.decisions.isEmpty()) block else block.excerptOutputs().also { excerpt ->
+                        required += excerpt.bytes - block.bytes
+                        requiredDelta += delta(excerpt) - delta(block)
+                    }
+                }
             }
-            if (room < 0) throw AahRequestFailure(413,
+            if (!fits(0, 0)) throw AahRequestFailure(413,
                 "本地模型请求保留必要输入后仍超过 512 KiB，未发送。请缩短任务或减小附件。",
                 localInputTooLarge = true)
 
-            // Discard oldest complete exchanges first. Never splice arguments, reasoning or
-            // parallel calls. If even the newest batch is too large, try its receipts as excerpts.
-            val iterator = blocks.listIterator()
-            while (extra > room) {
-                val block = iterator.next()
-                if (block.required) continue
-                extra -= block.bytes
-                if (extra == 0) {
-                    val excerpts = block.excerptOutputs()
-                    if (excerpts.bytes <= room) {
-                        iterator.set(excerpts)
-                        break
+            // Compact in a single forward pass. Once a block leaves, neither its bytes nor
+            // its provider namespace counts. Keep newer complete exchanges in order.
+            val keep = ArrayList<Block>(blocks.size)
+            for (block in blocks) {
+                if (block.required || fits(extra, extraDelta)) {
+                    keep += block
+                } else {
+                    extra -= block.bytes
+                    extraDelta -= delta(block)
+                    if (extra == 0L) {
+                        val excerpt = block.excerptOutputs()
+                        if (fits(excerpt.bytes.toLong(), delta(excerpt).toLong())) keep += excerpt
                     }
                 }
-                iterator.remove()
             }
+            blocks.clear()
+            blocks.addAll(keep)
             if (!shortened) log("已在本地精简模型上下文，保留任务和工具执行记录")
             shortened = true
         }

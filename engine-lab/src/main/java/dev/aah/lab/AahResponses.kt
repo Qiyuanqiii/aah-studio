@@ -64,14 +64,17 @@ internal class AahResponses(private val turn: AgentTurn) {
 
     fun request(limit: Int = MAX_MODEL_REQUEST_BYTES) = measuredRequest(limit).body
 
-    fun measuredRequest(limit: Int = MAX_MODEL_REQUEST_BYTES): ModelRequest {
+    fun measuredRequest(limit: Int = MAX_MODEL_REQUEST_BYTES): ModelRequest = measuredRequest(limit, null)
+
+    fun measuredRequest(limit: Int, projectedBudget: ProjectedInputBudget?): ModelRequest {
         // Read the shared budget only once, even when the outgoing history needs shortening.
         val requests = if (progress != null) turn.remainingRequests?.invoke() else null
         val snapshot = progress?.summary(requests)
         var header = envelope
         var tail: JsonObject? = null
         var fixedBytes = envelopeBytes
-        val (input, notice, itemBytes) = history.fit(limit, turn.log) { hint ->
+        // The fixed developer prefix/tail pass through both providers unchanged.
+        val (input, notice, itemBytes) = history.fit(limit, turn.log, projectedBudget) { hint ->
             if (snapshot != null) {
                 val current = message("developer", snapshot + hint)
                 tail = current
@@ -85,7 +88,7 @@ internal class AahResponses(private val turn: AgentTurn) {
 
         // Never displace a real receipt or suppress a shortening notice for a cache hint.
         // A local repack also invalidates the pending checkpoint of the unsent attempt.
-        if (notice.isNotEmpty() || limit != MAX_MODEL_REQUEST_BYTES) checkpoints = null
+        if (notice.isNotEmpty() || limit != MAX_MODEL_REQUEST_BYTES || projectedBudget != null) checkpoints = null
         if (progress != null && rules != null && checkpoints != null) {
             val replay = checkpoints?.project(rules, input, envelopeBytes + itemBytes) { first ->
                 message("developer", progress.checkpoint(requests, first))
