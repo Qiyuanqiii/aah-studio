@@ -141,6 +141,10 @@ kotlinx-serialization-json-jvm 1.10.0、kotlinx-serialization-core-jvm 1.10.0 JA
 仅有 commit SHA 不保证部分克隆中的内容可用。每次 Git 读取均设置 GIT_NO_LAZY_FETCH=1、
 GIT_ALLOW_PROTOCOL 为空；即使旧版 Git 忽略第一项，也禁止所有 Git 传输（包括 file://）。
 缺少对象会明确报错，不自动从 promisor remote 拉取，也不会修改检出目录或 Git 对象库。
+Git 子进程显式以目标检出目录为 cwd 与 -C；若该目录没有 .git，拒绝向父级寻找仓库。
+清除所有继承的 GIT_* 变量后仅设置受控环境（不继承仓库/index/对象库选择、
+配置、外部辅助程序或身份），禁用系统/全局 Git 配置及属性配置，
+命令级覆盖本地 hooks、fsmonitor、凭据助手与提交/标签签名设置。
 以下命令在候选版干净检出目录执行；
 默认 HEAD 就是候选，可通过 --after 指定精确提交：
 
@@ -154,8 +158,10 @@ python3 docs/benchmarks/run_aah_excerpt_assembly.py \
 其中 KOTLIN_HOME 指解压的 kotlinc 目录（含 bin/kotlinc），
 JSON_JAR 与 CORE_JAR 是上述两个 JVM JAR 的本地路径；输出目录须不存在。
 可用不同输出目录并加 --smoke 仅校验两进程各一对。
-离线 Git 保护本身可单独运行回归（仅用临时合成 file:// 完整/部分克隆；
-验证缺失 blob 不被自动取回、协议兜底与允许本地取回的独立正控，不连接真实仓库）：
+离线 Git 保护本身可单独运行回归（仅用临时合成 file:// 完整/部分克隆与两个隔离测试仓库；
+验证缺失 blob 不被自动取回、协议兜底与允许本地取回的独立正控，
+以及继承的仓库/index/对象库/配置变量不能重定向读写，本地 hooks、monitor、签名助手不执行；
+对比无关合成仓库的 HEAD、状态、配置与全部文件摘要，不连接真实仓库）：
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 docs/benchmarks/test_aah_excerpt_offline_git.py -v

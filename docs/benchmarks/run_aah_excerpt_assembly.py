@@ -25,13 +25,35 @@ class OfflineGitError(RuntimeError):
     pass
 
 
+def isolated_git_environment():
+    # A caller may be in a hook, a different worktree, or using an alternate
+    # index/object database. Do not inherit any Git selectors, config injection,
+    # transport permissions, signing identities, executable overrides or hooks.
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    env.update(
+        GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_SYSTEM=os.devnull, GIT_CONFIG_GLOBAL=os.devnull,
+        GIT_ATTR_NOSYSTEM="1", GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0",
+        GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
+    )
+    return env
+
+
+def isolated_git_command(directory, *args):
+    # Even repository-local settings must not launch hooks, a filesystem
+    # monitor, credential helpers or signing. The tests reuse these restrictions.
+    return ["git", "-C", str(directory),
+            "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false",
+            "-c", f"core.attributesFile={os.devnull}", "-c", "credential.helper=",
+            "-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", *args]
+
+
 def git(*args):
-    # A partial/promisor clone may have the commit locally but auto-fetch the
-    # missing tree/blob on an ostensibly read-only show or ls-tree. Prevent both
-    # lazy fetch and *all* transport protocols, including on older Git versions.
-    env = os.environ.copy()
-    env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
-    result = subprocess.run(["git", *args], cwd=ROOT, env=env,
+    # Do not discover an enclosing repository if the expected checkout is absent.
+    if not (ROOT / ".git").exists():
+        raise OfflineGitError("Expected the repository's checkout at the runner root; no enclosing repository will be read.")
+    # Partial/promisor clones can otherwise auto-fetch even on a read-only show.
+    # Deny all protocols as a fallback for Git versions without the lazy guard.
+    result = subprocess.run(isolated_git_command(ROOT, *args), cwd=ROOT, env=isolated_git_environment(),
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
     if result.returncode:
         operation = " ".join(args)
