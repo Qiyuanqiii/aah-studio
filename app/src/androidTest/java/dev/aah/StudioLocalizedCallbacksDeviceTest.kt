@@ -1,7 +1,10 @@
 package dev.aah
 
 import android.content.Context
+import android.os.Bundle
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import dev.aah.StudioPublicWorkRecordFixture.ISOLATED_REPLY
 import dev.aah.lab.R
 import org.json.JSONArray
@@ -9,6 +12,9 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
+import org.junit.Assume.assumeTrue
+import org.junit.AssumptionViolatedException
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -19,8 +25,32 @@ import java.io.File
  */
 @RunWith(AndroidJUnit4::class)
 class StudioLocalizedCallbacksDeviceTest : StudioUiFixture() {
+    private fun requireCallbackFixture(flags: Bundle) {
+        assumeTrue(flags.getString("studioCallbackFixture") == "true")
+    }
+
+    // Ordinary instrumentation discovery must never enter the destructive isolated fixture.
+    @Test fun callbackFixtureRequiresExplicitOptIn() {
+        assertThrows(AssumptionViolatedException::class.java) { requireCallbackFixture(Bundle()) }
+        assertThrows(AssumptionViolatedException::class.java) {
+            requireCallbackFixture(Bundle().apply { putString("studioCallbackFixture", "false") })
+        }
+        requireCallbackFixture(Bundle().apply { putString("studioCallbackFixture", "true") })
+    }
+
+    private fun resumedActivityError(): String? {
+        var error: String? = null
+        instrumentation.runOnMainSync {
+            error = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                .filterIsInstance<MainActivity>().singleOrNull()?.getString(R.string.studio_template_read_error)
+        }
+        return error
+    }
+
     @Test fun templateLoadErrorFollowsPresentationLanguageNotActivityResources() {
-        // Selected only by the runner after the isolated history seeder passed.
+        // Normal Android test discovery is read-only and skips the opt-in fixture before any access.
+        // A dedicated CI invocation must pass this gate and all hard prerequisites below.
+        requireCallbackFixture(args)
         check(args.getString("studioUi") == "true" && args.getString("studioSaveFixture") == "true")
         check(app.resources.configuration.screenWidthDp in 320..599)
         val hostTag = args.getString("studioSurfaceLocale")
@@ -47,6 +77,7 @@ class StudioLocalizedCallbacksDeviceTest : StudioUiFixture() {
             assertTrue(prefs.edit().putString("choice", if (hostEnglish) "zh-Hans" else "en").commit())
             file.writeBytes(malformed)
             withStudio(phone = true) {
+                assertEquals("The resumed Activity must retain the host language", expectedHostError, resumedActivityError())
                 // The composer library and message-template editor use the same asynchronous loader.
                 // The compact phone composer has a direct prompt-library icon.
                 click("提示词收藏夹")
@@ -54,6 +85,7 @@ class StudioLocalizedCallbacksDeviceTest : StudioUiFixture() {
                 assertFalse(current().any { it.matches(expectedHostError) })
                 // Switching the presentation language must not mutate the real Activity resources.
                 assertEquals(expectedHostError, app.getString(R.string.studio_template_read_error))
+                assertEquals("The resumed Activity must retain the host language", expectedHostError, resumedActivityError())
                 capture("callback-locale-${if (hostEnglish) "zh" else "en"}")
                 assertArrayEquals(malformed, file.readBytes())
             }

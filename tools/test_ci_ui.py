@@ -164,6 +164,40 @@ class SelectionGateTest(unittest.TestCase):
                 "1080x2340", "440", 393, {f"callback-locale-{opposite}"},
                 save_fixture=True, surface_locale=tag, callback_fixture=True))
 
+    def test_callback_opt_in_is_not_sent_to_other_journeys_and_skip_cannot_pass(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(ci_ui, "OUTPUT", directory))
+        self.enterContext(patch.object(ci_ui, "configure", side_effect=lambda s, d, w, log: log.write_bytes(b"")))
+        self.enterContext(patch.object(ci_ui, "await_launcher"))
+        self.enterContext(redirect_stdout(StringIO()))
+        case = "StudioLocalizedCallbacksDeviceTest#templateLoadErrorFollowsPresentationLanguageNotActivityResources"
+        expected_shots = {"callback-locale-zh"}
+        self.enterContext(patch.object(ci_ui, "screenshots", return_value=expected_shots))
+        is_callback = False
+        skipped = False
+        def instrument(command, *, stdout, **kwargs):
+            self.assertEqual(command[command.index("class") + 1], "dev.aah." + case)
+            self.assertEqual("studioCallbackFixture" in command, is_callback)
+            if is_callback:
+                flag = command.index("studioCallbackFixture")
+                self.assertEqual(command[flag - 1:flag + 2], ["-e", "studioCallbackFixture", "true"])
+            cls, method = ("dev.aah." + case).split("#")
+            for code in (1, -4 if skipped else 0):
+                stdout.write((f"INSTRUMENTATION_STATUS: class={cls}\nINSTRUMENTATION_STATUS: test={method}\n"
+                              f"INSTRUMENTATION_STATUS_CODE: {code}\n").encode())
+            stdout.write(b"OK (1 test)\nINSTRUMENTATION_CODE: -1\n")
+            return CompletedProcess(command, 0)
+        self.enterContext(patch.object(ci_ui.subprocess, "run", side_effect=instrument))
+        ci_ui.exercise("phone", [case], "1080x2340", "440", 393, expected_shots,
+                       save_fixture=True, surface_locale="en-US")
+        is_callback = True
+        ci_ui.exercise("phone", [case], "1080x2340", "440", 393, expected_shots,
+                       save_fixture=True, surface_locale="en-US", callback_fixture=True)
+        skipped = True
+        with self.assertRaisesRegex(ValueError, "Incomplete, skipped or failed"):
+            ci_ui.exercise("phone", [case], "1080x2340", "440", 393, expected_shots,
+                           save_fixture=True, surface_locale="en-US", callback_fixture=True)
+
     def test_isolated_locale_is_cleared_on_failed_journey(self):
         def shell(*args):
             return {("getprop", "ro.kernel.qemu"): "1", ("getprop", "ro.product.cpu.abi"): "x86_64"}.get(args, "")

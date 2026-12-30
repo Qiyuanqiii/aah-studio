@@ -129,7 +129,8 @@ def exercise(profile, cases, size, density, width, extra_shots, *, save_fixture=
             "adb", "-e", "shell", "am", "instrument", "-w", "-r", "-e", "class", selection,
             "-e", "studioUi", "true", "-e", "studioUiEmpty", "true", "-e", "studioUiShots", "true",
             "-e", "studioCiProfile", token, *(["-e", "studioSaveFixture", "true"] if save_fixture else []),
-            *(["-e", "studioSurfaceLocale", surface_locale] if surface_locale else []), RUNNER,
+            *(["-e", "studioSurfaceLocale", surface_locale] if surface_locale else []),
+            *(["-e", "studioCallbackFixture", "true"] if callback_fixture else []), RUNNER,
         ], stdout=out, stderr=subprocess.STDOUT, timeout=480)
     seen = screenshots(token, profile, size)
     result.check_returncode()
