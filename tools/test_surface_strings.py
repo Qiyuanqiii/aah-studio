@@ -46,6 +46,11 @@ class StudioSurfaceStringsTest(unittest.TestCase):
         for key in ("copied", "copy_error", "share_error", "share_title"):
             self.assertIn(f"stringResource(R.string.studio_message_{key})", actions)
         self.assertIn("stringResource(R.string.studio_message_quote_selection)", selectable)
+        for key in ("selection_copy", "selection_select_all", "share"):
+            self.assertIn(f"stringResource(R.string.studio_message_{key})", selectable)
+        for action in ("copy", "shareText", "selectAll"):
+            self.assertIn(f"relabel(android.R.id.{action},", selectable)
+
         self.assertIn("stringResource(R.string.studio_message_selection_limit, QUOTE_LIMIT)", selectable)
         self.assertIn("rememberUpdatedState(LocalResources.current)", editor)
         self.assertIn("resources.getString(R.string.studio_message_template_saved)", editor)
