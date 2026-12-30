@@ -81,6 +81,8 @@ internal data class StudioRun(
     // Assigned by the task store when a turn joins the queue, not by the wall clock.
     val queueOrder: Long? = null,
     val receiptFormat: StudioReceiptFormat = StudioReceiptFormat.CANONICAL,
+    // Snapshot at queue admission, never read the mutable preference during execution.
+    val deviceAssistant: Boolean = false,
 ) {
     init { require(!releaseBuild || kind == RunKind.BUILD) { "仅手动构建可选择自有签名" } }
 
@@ -109,7 +111,10 @@ internal data class StudioRun(
     fun json() = buildJsonObject {
         put("kind", kind.name)
         put("receiptFormat", receiptFormat.name)
-        if (kind == RunKind.MODEL) put("engine", engine.name)
+        if (kind == RunKind.MODEL) {
+            put("engine", engine.name)
+            put("deviceAssistant", deviceAssistant)
+        }
         put("project", project)
         put("approval", approval.name)
         put("limit", limit)
@@ -151,6 +156,10 @@ internal data class StudioRun(
                 ?: StudioReceiptFormat.LEGACY,
             // Only legacy runs lack an engine. Never resume an unknown engine as another one.
             engine = value["engine"]?.let { AgentEngineKind.valueOf(it.jsonPrimitive.content) } ?: AgentEngineKind.CODEX,
+            // Every pre-mode model task had these tools. Preserve its catalogue on restore, not the new default.
+            // Only a missing field is legacy; a malformed present value never enables personal tools.
+            deviceAssistant = value["kind"] == JsonPrimitive(RunKind.MODEL.name) &&
+                ("deviceAssistant" !in value || value["deviceAssistant"] == JsonPrimitive(true)),
             project = value.getValue("project").jsonPrimitive.content,
             approval = ApprovalMode.valueOf(value.getValue("approval").jsonPrimitive.content),
             limit = value.getValue("limit").jsonPrimitive.int,
@@ -186,6 +195,12 @@ internal data class StudioRun(
         )
     }
 }
+
+/** Old pending records can predate the entire run envelope as well as the device-mode field. */
+internal fun StudioTaskRecord.runForRestore() = run ?: StudioRun(
+    RunKind.MODEL, target?.substringAfterLast("%2F") ?: "本机", ApprovalMode.REQUEST,
+    phase = RunPhase.ACTIVE, attempt = 1, deviceAssistant = true,
+)
 
 internal val StudioTaskRecord.target get() = run?.child?.ifBlank { null } ?: scope.target
 internal val StudioTaskRecord.phase get() = when (status) {
@@ -234,7 +249,8 @@ internal fun StudioTaskRecord.retryRecord(): StudioTaskRecord {
     val retry = StudioRun(former.kind, former.project, ApprovalMode.REQUEST,
         former.limit, former.minutes, former.rounds, attempt = former.attempt, child = former.child,
         executed = former.executed, receiptFormat = former.receiptFormat, log = former.log.takeLast(1800), engine = former.engine,
-        testsOnly = former.testsOnly, projectInstallStarted = former.projectInstallStarted, releaseBuild = former.releaseBuild,
+        deviceAssistant = former.deviceAssistant, testsOnly = former.testsOnly,
+        projectInstallStarted = former.projectInstallStarted, releaseBuild = former.releaseBuild,
         // Carry only duplicate guards, never a previous task's test or delivery evidence.
         evidence = JsonObject(former.evidence.filterKeys {
             it == "lastJobBeforeConfirmedEdit" || it.startsWith("gradleLaunch:") || it in crossDuplicateFacts

@@ -1362,6 +1362,7 @@ open class CodingActivity : ComponentActivity() {
             val limits = getSharedPreferences("studio-budget", MODE_PRIVATE)
             val run = StudioRun(kind, name, approvalMode, limits.getInt("requests", 48),
                 limits.getInt("minutes", 30), limits.getInt("repairs", 3),
+                deviceAssistant = kind == RunKind.MODEL && readNewTaskDeviceAssistant(this),
                 engine = if (kind == RunKind.MODEL) defaultEngine else AgentEngineKind.CODEX, releaseBuild = releaseBuild)
             try {
                 queue.submit(record.copy(run = run, hasTurnAttachments = !attachments.isEmpty), attachments, primaryOnly = primaryOnly)

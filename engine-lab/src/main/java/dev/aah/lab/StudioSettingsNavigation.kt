@@ -39,6 +39,8 @@ internal enum class SettingsPage(
         R.string.studio_settings_plan_description),
     CONNECTIONS(R.string.studio_settings_connections, StudioSymbol.Link, SettingsGroup.MODEL_TOOLS,
         R.string.studio_settings_connections_description),
+    DEVICE_ASSISTANT(R.string.studio_device_assistant_title, StudioSymbol.Device, SettingsGroup.MODEL_TOOLS,
+        R.string.studio_device_assistant_summary),
     ENGINE(R.string.studio_settings_engine, StudioSymbol.Terminal, SettingsGroup.TASKS,
         R.string.studio_settings_engine_description),
     APPROVALS(R.string.studio_settings_approvals, StudioSymbol.Shield, SettingsGroup.TASKS,

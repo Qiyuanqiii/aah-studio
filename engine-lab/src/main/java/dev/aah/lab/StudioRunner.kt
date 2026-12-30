@@ -484,11 +484,11 @@ internal class StudioRunner(
             val work = if (mode == TaskMode.CODE) directory else File(filesDir, "device-session").apply { mkdirs() }
             val modelTask = if (interrupted == null) task else execution.record.resumeInstructions(::safe)
             val scripts = approvals == ApprovalMode.FULL
-            val deviceScreen = DeviceScreenTools(queue.host())
-            val deviceTools = TabletTools(queue.host(), ::line).tools() +
-                DeviceAlarmTools(queue.host()).tools() +
-                DeviceCalendarTools(queue.host(), { queue.foreground().requestCalendarPermissions() }).tools() +
-                DeviceBrowserTools(queue.host()).tool() + deviceScreen.tools()
+            val host = queue.host()
+            val deviceScreen = DeviceScreenTools(host)
+            val deviceTools = studioMainDeviceTools(host, deviceScreen, state.deviceAssistant, ::line) {
+                queue.foreground().requestCalendarPermissions()
+            }
             val deviceNames = deviceTools.map(AgentExtensionTool::name).toSet()
             // The approval is consumed once under the coordinator gate; it is never persisted.
             var approvedInstall: ProjectReleaseTarget? = null

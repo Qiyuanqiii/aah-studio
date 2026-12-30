@@ -13,6 +13,7 @@ else:
 
 
 SHARED = [
+    "StudioDeviceAssistantDeviceTest#newTaskPreferenceChangesOnlyPersonalDeviceSchemas",
     "StudioInteractionPolishDeviceTest#longDraftSurvivesBothMenusAndTheSendActionFollowsInput",
     "StudioSelectorsDeviceTest#modelChoicesAreExclusiveAndCancellingApprovalRestoresTheSavedMode",
     "StudioTaskListDeviceTest#completedTasksKeepTheirSelectionAndPosition",
