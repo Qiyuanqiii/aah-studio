@@ -54,7 +54,13 @@ final class StudioCalendarConfirmationFixture {
             StudioCalendarRecoveryKt.proposeCalendar(refuses.getRecord().getRun(), new JsonObject(badArgs), clock, known);
             throw new AssertionError("Expected sensitive calendar rejection");
         } catch (CalendarCredentialRejected denied) {
-            StudioCalendarResultsKt.recordRunnerLine(refuses, StudioCalendarResultsKt.CALENDAR_SENSITIVE_LOG);
+            var observer = new StudioMainToolResults(line -> {
+                StudioCalendarResultsKt.recordRunnerLine(refuses, line);
+                return Unit.INSTANCE;
+            }, (name, fields, result) -> {
+                throw new AssertionError("Rejected input must not settle a dispatched result");
+            });
+            observer.calendarRejectedBeforeDispatch();
         }
         StudioTaskStore reopened = new StudioTaskStore(new File(dir, "tasks.json"));
         StudioTaskRecord waiting = Objects.requireNonNull(reopened.load(waits.getRecord().getScope(), waits.getRecord().getSessionId()));

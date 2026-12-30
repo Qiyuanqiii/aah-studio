@@ -11,4 +11,5 @@
     <string name="studio_calendar_decline">不创建</string>
     <string name="studio_calendar_sensitive_text">日程标题或地点含疑似凭证，请改为普通描述后再确认；未创建日程。</string>
     <string name="studio_calendar_waiting_status">等待确认这条日程</string>
+    <string name="studio_calendar_blocked_completion">至少一项日程提议因疑似凭证在写入前被拒绝。</string>
 </resources>

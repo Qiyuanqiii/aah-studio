@@ -62,17 +62,34 @@ class CalendarCreateRecoveryTest {
             assertTrue(saved.pending.isEmpty() && saved.executed.isEmpty())
             val rejecting = StudioTaskExecution(store, store.start(StudioTaskRecord(scope, "calendar rejected", run = run)))
             val bad = JsonObject(args + ("title" to JsonPrimitive("sk-synthetic-secret")))
+            var actionCalls = 0
+            var ledgerReceipts = 0
+            var mode = "created"
+            val ledger = StudioToolLedger(rejecting, StudioDevelopment(rejecting), {}, { it }) { null }
+            val outcomes = StudioMainToolResults(rejecting::recordRunnerLine) { name, fields, result ->
+                ledgerReceipts++
+                ledger.after(name, fields, result)
+            }
             val fixture = extensionTool(CREATE_CALENDAR, "Offline fixture",
                 properties = mapOf("title" to extensionType("string"), "location" to extensionType("string"),
                     "date" to extensionType("string"), "time" to extensionType("string"),
                     "duration_minutes" to extensionType("integer"))) {
-                error("Approval rejection must happen before any provider access")
+                actionCalls++
+                // Neither dispatched extension text nor the same exception after action entry
+                // may acquire the trusted pre-dispatch classification.
+                when (mode) {
+                    "throws-after-dispatch" -> throw CalendarCredentialRejected()
+                    "same-text-after-dispatch" -> throw java.io.IOException(CALENDAR_SENSITIVE_MODEL_MESSAGE)
+                    else -> """{"status":"$mode"}"""
+                }
             }
             val dispatch = EngineSession.projectWorkflowDispatch(TaskMode.CODE, object : SampleTools {},
                 false, false, listOf(fixture), ProjectToolCoordinator().actor(), rejecting::recordRunnerLine,
-                onToolResult = { _, _, _ -> }, restrictedTools = setOf(CREATE_CALENDAR),
+                onToolResult = outcomes::report, restrictedTools = setOf(CREATE_CALENDAR),
+                onCalendarRejectedBeforeDispatch = outcomes::calendarRejectedBeforeDispatch,
                 authorize = { _, fields -> rejecting.record.run!!.proposeCalendar(fields, now, emptyList()) })
             val response = dispatch(CREATE_CALENDAR, bad)
+            assertEquals(setOf("success", "contentItems"), response.keys)
             assertEquals(JsonPrimitive(false), response["success"])
             val receipt = (response.getValue("contentItems") as kotlinx.serialization.json.JsonArray)
                 .single().jsonObject.getValue("text")
@@ -82,6 +99,40 @@ class CalendarCreateRecoveryTest {
             assertEquals("$CALENDAR_SENSITIVE_LOG\n", reopened.log)
             assertFalse(reopened.json().toString().contains("sk-synthetic-secret"))
             assertTrue(reopened.pending.isEmpty() && reopened.executed.isEmpty())
+            assertEquals(0, actionCalls)
+            assertEquals(0, ledgerReceipts)
+            assertEquals(CALENDAR_BLOCKED_COMPLETION, outcomes.completion(null) { null })
+
+            // Verified action followed by another blocked proposal is not an uncertain action.
+            assertEquals(JsonPrimitive(true), dispatch(CREATE_CALENDAR, args)["success"])
+            assertEquals(response, dispatch(CREATE_CALENDAR, bad))
+            assertEquals(1, actionCalls)
+            assertEquals(1, ledgerReceipts)
+            assertEquals(CALENDAR_BLOCKED_COMPLETION, outcomes.completion(null) { null })
+
+            // A genuine uncertain result followed by a rejection remains uncertain.
+            mode = "unknown"
+            dispatch(CREATE_CALENDAR, args)
+            assertEquals("部分设备操作待核验", outcomes.completion(null) { null })
+            assertEquals(response, dispatch(CREATE_CALENDAR, bad))
+            assertEquals(2, actionCalls)
+            assertEquals(2, ledgerReceipts)
+            assertEquals("部分设备操作待核验", outcomes.completion(null) { null })
+            assertEquals(CALENDAR_SENSITIVE_LOG, rejecting.record.run!!.step)
+
+            // A dispatch that returned the same exception or text still reports normally.
+            mode = "created"
+            dispatch(CREATE_CALENDAR, args)
+            assertEquals(CALENDAR_BLOCKED_COMPLETION, outcomes.completion(null) { null })
+            mode = "throws-after-dispatch"
+            assertEquals(response, dispatch(CREATE_CALENDAR, args))
+            assertEquals("部分设备操作待核验", outcomes.completion(null) { null })
+            mode = "same-text-after-dispatch"
+            dispatch(CREATE_CALENDAR, args)
+            assertEquals(5, actionCalls)
+            assertEquals(5, ledgerReceipts)
+            assertEquals("部分设备操作待核验", outcomes.completion(null) { null })
+            assertTrue(rejecting.record.run!!.pending.isEmpty() && rejecting.record.run!!.executed.isEmpty())
         } finally { folder.deleteRecursively() }
     }
 

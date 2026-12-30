@@ -21,6 +21,7 @@ internal const val CALENDAR_APPROVAL_TITLE = "@aah/calendar/approval-title/v1"
 internal const val CALENDAR_APPROVAL_WAIT = "@aah/calendar/approval-wait/v1"
 internal const val CALENDAR_APPROVAL_SCOPE = "@aah/calendar/approval-scope/v1"
 internal const val CALENDAR_SENSITIVE_LOG = "@aah/calendar/rejected-sensitive/v1"
+internal const val CALENDAR_BLOCKED_COMPLETION = "@aah/calendar/completion-blocked/v1"
 
 internal fun calendarCreatePrompt(plan: CalendarApprovalPlan) =
     StudioApprovalPrompt(CALENDAR_APPROVAL_TITLE, CALENDAR_APPROVAL_SCOPE,
@@ -35,6 +36,7 @@ internal fun calendarStatusText(resources: Resources, text: String): String {
             CALENDAR_APPROVAL_TITLE -> R.string.studio_calendar_create_title
             CALENDAR_APPROVAL_WAIT -> R.string.studio_calendar_waiting_status
             CALENDAR_SENSITIVE_LOG -> R.string.studio_calendar_sensitive_text
+            CALENDAR_BLOCKED_COMPLETION -> R.string.studio_calendar_blocked_completion
             else -> null
         }
         if (id == null) line else resources.getString(id)

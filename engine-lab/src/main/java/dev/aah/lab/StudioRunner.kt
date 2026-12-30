@@ -9,7 +9,6 @@ import android.provider.DocumentsContract
 import java.io.File
 import java.util.Collections
 import java.util.IdentityHashMap
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
@@ -190,15 +189,6 @@ internal class StudioRunner(
 
     private suspend fun awaitApprovalWindowFocus() = queue.foreground().awaitApprovalWindowFocus()
 
-    private val verifiedDeviceOutcomes = mapOf(
-            "set_alarm" to setOf("scheduled"),
-            "cancel_alarm" to setOf("cancelled", "already_inactive"),
-            "create_calendar_event" to setOf("created", "already_exists"),
-            "cancel_calendar_event" to setOf("cancelled", "already_absent"),
-            "search_browser" to setOf("results_observed"),
-            "launch_app" to setOf("OPENED"),
-            "click_screen" to setOf("VERIFIED"),
-        )
 
     private var input: SourceInput? = null
     private var compiler: AndroidProjectTools? = null
@@ -562,21 +552,8 @@ internal class StudioRunner(
                 if (approved != null) (baseTools as AndroidProjectTools).approveGitCommit(approved)
                 if (push != null) (baseTools as AndroidProjectTools).approveGitPush(push)
             }
-            val toolOutcomes = ConcurrentHashMap<String, Boolean>()
-            val reportToolResult: (String, JsonObject, JsonObject) -> Unit = { name, args, result ->
-                if (result["scopeChanged"] != JsonPrimitive(true) &&
-                    name in setOf("apply_project_patch", "install_project_apk", "verify_project_ui")) {
-                    toolOutcomes[name] = result["success"] == JsonPrimitive(true)
-                }
-                verifiedDeviceOutcomes[name]?.let { expected ->
-                    val content = (result["contentItems"] as? JsonArray)?.singleOrNull() as? JsonObject
-                    val text = content?.approvalString("text").orEmpty()
-                    val status = runCatching { (Json.parseToJsonElement(text) as? JsonObject)?.approvalString("status") }.getOrNull()
-                    toolOutcomes[name] = result["success"] == JsonPrimitive(true) && status in expected
-                    line("$name · ${status ?: "未核验"}")
-                }
-                ledger.after(name, args, result)
-            }
+            val toolOutcomes = StudioMainToolResults(::line, ledger::after)
+            val reportToolResult = toolOutcomes::report
             val scopedExtensions = buildList {
                 addAll(interactions.tools(execution))
                 if (mode.androidProject) add(development.plan())
@@ -611,7 +588,8 @@ internal class StudioRunner(
                 val childCount = AtomicInteger()
                 val dispatch = EngineSession.workflowDispatch(mode, tools, scripts, gradleTools != null,
                     scopedExtensions, parentGate, ::line, reportToolResult, admitTool = execution::enforceLiveToolScope,
-                    toolStarted = ::startToolTimeline, authorize = authorize)
+                    toolStarted = ::startToolTimeline,
+                    onCalendarRejectedBeforeDispatch = toolOutcomes::calendarRejectedBeforeDispatch, authorize = authorize)
                 StudioWorkflowTools(this@StudioRunner, delegated, runProjectTool = dispatch, runChildTask = { instruction ->
                     check(childCount.incrementAndGet() <= 4) { "本次任务的并行子任务额度已用完" }
                     runInterruptible {
@@ -633,7 +611,8 @@ internal class StudioRunner(
                             currentUserAdjustment = { TEST_ONLY_MODEL_UPDATE.takeIf { state.testsOnly } },
                             admitTool = execution::enforceLiveToolScope,
                             toolStarted = ::startToolTimeline,
-                            onToolResult = reportToolResult, authorizeTool = authorize)
+                            onToolResult = reportToolResult,
+                            onCalendarRejectedBeforeDispatch = toolOutcomes::calendarRejectedBeforeDispatch, authorizeTool = authorize)
                     }
                 }).tools()
             } else emptyList()
@@ -666,6 +645,7 @@ internal class StudioRunner(
                     // Bind presentation to this turn's actual built-in registration, never a model or MCP name.
                     toolStarted = { name -> observeToolTimeline(name, null, StudioDeviceAction.registered(name, deviceNames)) },
                     onToolResult = reportToolResult,
+                    onCalendarRejectedBeforeDispatch = toolOutcomes::calendarRejectedBeforeDispatch,
                     authorizeTool = authorize)
                 if (state.testsOnly) {
                     val uri = externalProject.uri ?: throw TaskHold(RunPhase.REVIEW, "要求已更改，但还没有可以测试的工程。")
@@ -683,14 +663,12 @@ internal class StudioRunner(
                     }
                 }
                 if (state.pending.isNotEmpty()) throw TaskHold(RunPhase.REVIEW, "仍有未核对的操作，请检查回执")
-                val outcome = when {
-                    verifiedDeviceOutcomes.keys.any { toolOutcomes[it] == false } -> "部分设备操作待核验"
-                    toolOutcomes["install_project_apk"] == false || toolOutcomes["verify_project_ui"] == false ||
-                        state.fact("installOutcome") in setOf("unknown", "unverified") -> "安装或界面验收未核验"
-                    toolOutcomes["apply_project_patch"] == false -> "补丁未完整应用"
-                    else -> gradleTools?.currentJobsOutcome(::safe) ?: "任务完成"
-                }
-                line("$outcome · 主任务模型请求 " + provider.requestCount + " 次")
+                val outcome = toolOutcomes.completion(state.fact("installOutcome")) { gradleTools?.currentJobsOutcome(::safe) }
+                // Calendar outcome codes must remain whole lines for display-time localization.
+                if (outcome == CALENDAR_BLOCKED_COMPLETION) {
+                    line("主任务模型请求 " + provider.requestCount + " 次")
+                    line(outcome)
+                } else line("$outcome · 主任务模型请求 " + provider.requestCount + " 次")
                 return StudioRunCompletion(safe(result.message), outcome)
             }
         } finally { connectors?.close(); attachmentTools.close() }

@@ -403,6 +403,7 @@ private fun StudioExecutionRecord(trace: String, running: Boolean, record: Studi
     val detail = when {
         running -> record?.run?.step?.takeIf { it.isNotBlank() } ?: recent
         phase != null && phase != RunPhase.DONE -> record.displayTaskNote(recent)
+        phase == RunPhase.DONE && record?.run?.reason == CALENDAR_BLOCKED_COMPLETION -> CALENDAR_BLOCKED_COMPLETION
         else -> ""
     }
     val action = if (trace.isBlank()) Modifier else Modifier.studioControl(
