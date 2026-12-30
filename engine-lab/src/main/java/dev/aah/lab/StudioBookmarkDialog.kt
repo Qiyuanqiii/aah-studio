@@ -14,6 +14,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -66,7 +67,7 @@ internal fun StudioBookmarkDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 when {
-                    bookmarks.items.isEmpty() -> Text("长按当前对话中的提问或回复，选择「添加书签」，下次就能从这里定位原文。")
+                    bookmarks.items.isEmpty() -> Text(stringResource(R.string.studio_message_bookmarks_empty))
                     failed -> TextButton(onClick = { retry++ }) { Text("读取失败，点击重试") }
                     rows == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     else -> {

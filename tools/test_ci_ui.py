@@ -93,3 +93,32 @@ class SelectionGateTest(unittest.TestCase):
         wrong_class = True
         with self.assertRaises(ValueError):
             ci_ui.exercise("fixture", cases, "1080x2400", 420, 400, set())
+
+
+    def test_seeded_save_case_keeps_separate_log_and_requires_both_artifacts(self):
+        path = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(ci_ui, "OUTPUT", path))
+        self.enterContext(patch.object(ci_ui, "configure", side_effect=lambda s, d, w, log: log.write_bytes(b"")))
+        self.enterContext(patch.object(ci_ui, "await_launcher"))
+        self.enterContext(redirect_stdout(StringIO()))
+        required = {"message-actions-save", "message-save-choices"}
+        shots = self.enterContext(patch.object(ci_ui, "screenshots", return_value=set(required)))
+        case = "StudioMessageSaveDeviceTest#bookmarkAndTemplateAreSeparateDestinationsForTheSameMessage"
+        def instrument(command, *, stdout, **kwargs):
+            self.assertEqual(command[command.index("class") + 1], "dev.aah." + case)
+            flag = command.index("studioSaveFixture")
+            self.assertEqual(command[flag - 1:flag + 2], ["-e", "studioSaveFixture", "true"])
+            cls, method = ("dev.aah." + case).split("#")
+            for code in (1, 0):
+                stdout.write((f"INSTRUMENTATION_STATUS: class={cls}\nINSTRUMENTATION_STATUS: test={method}\n"
+                              f"INSTRUMENTATION_STATUS_CODE: {code}\n").encode())
+            stdout.write(b"OK (1 test)\nINSTRUMENTATION_CODE: -1\n")
+            return CompletedProcess(command, 0)
+        self.enterContext(patch.object(ci_ui.subprocess, "run", side_effect=instrument))
+        (path / "phone.log").write_text("original phone evidence")
+        ci_ui.exercise("phone", [case], "1080x2340", "440", 393, required, save_fixture=True)
+        self.assertEqual((path / "phone.log").read_text(), "original phone evidence")
+        self.assertIn(case.split("#")[1], (path / "message-save.log").read_text())
+        shots.return_value = {"message-save-choices"}
+        with self.assertRaisesRegex(ValueError, "message-actions-save"):
+            ci_ui.exercise("phone", [case], "1080x2340", "440", 393, required, save_fixture=True)

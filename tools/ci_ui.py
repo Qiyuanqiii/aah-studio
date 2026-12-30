@@ -106,9 +106,12 @@ def screenshots(token, profile, size):
     return names
 
 
-def exercise(profile, cases, size, density, width, extra_shots):
+SHARED_SHOTS = {"draft", "tools", "approval-draft", "reasoning", "task-list", "settings-current-theme"}
+
+
+def exercise(profile, cases, size, density, width, extra_shots, *, save_fixture=False):
     token = f"{profile}-{secrets.token_hex(4)}"
-    log = OUTPUT / f"{profile}.log"
+    log = OUTPUT / ("message-save.log" if save_fixture else f"{profile}.log")
     configure(size, density, width, log)
     await_launcher()
     selection = ",".join("dev.aah." + case for case in cases)
@@ -116,12 +119,12 @@ def exercise(profile, cases, size, density, width, extra_shots):
         result = subprocess.run([
             "adb", "-e", "shell", "am", "instrument", "-w", "-r", "-e", "class", selection,
             "-e", "studioUi", "true", "-e", "studioUiEmpty", "true", "-e", "studioUiShots", "true",
-            "-e", "studioCiProfile", token, RUNNER,
+            "-e", "studioCiProfile", token, *(["-e", "studioSaveFixture", "true"] if save_fixture else []), RUNNER,
         ], stdout=out, stderr=subprocess.STDOUT, timeout=480)
     seen = screenshots(token, profile, size)
     result.check_returncode()
     check_instrumentation(log.read_text(encoding="utf-8"), len(cases), selection.split(","))
-    required = {"draft", "tools", "approval-draft", "reasoning", "task-list", "settings-current-theme"}
+    required = set() if save_fixture else SHARED_SHOTS
     if missing := (required | extra_shots) - seen:
         raise ValueError(f"Missing {profile} screenshots: {sorted(missing)}")
     print(f"- {profile} · {size} · {len(cases)} interaction tests passed · {len(seen)} screenshots")
@@ -144,3 +147,8 @@ if __name__ == "__main__":
             failures.append(f"{args[0]}: {error}")
     if failures:
         raise SystemExit("\n".join(failures))
+
+    # Only after the empty-state tests: this case creates synthetic local history
+    # and refuses existing credentials/data. Never clear an installation to run it.
+    exercise("phone", ["StudioMessageSaveDeviceTest#bookmarkAndTemplateAreSeparateDestinationsForTheSameMessage"],
+             "1080x2340", "440", 393, {"message-actions-save", "message-save-choices"}, save_fixture=True)
