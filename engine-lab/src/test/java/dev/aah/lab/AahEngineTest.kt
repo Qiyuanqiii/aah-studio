@@ -18,9 +18,10 @@ internal fun aahTestTurn(
     log: (String) -> Unit = {},
     toolNames: Set<String> = setOf("read_file", "write_file"),
     remainingRequests: (() -> Int)? = null,
+    model: String = "fixture",
     dispatch: suspend (String, JsonObject) -> JsonObject = { _, _ -> error("Unexpected tool call") },
 ) = AgentTurn(
-    model = "fixture", mode = mode, instructions = "rules", prompt = "task",
+    model = model, mode = mode, instructions = "rules", prompt = "task",
     tools = toolNames.map {
         val fields = if (it == "build_apk") emptyMap() else mapOf("path" to extensionType("string"))
         extensionTool(it, "description", fields) { error("unused") }.spec()
