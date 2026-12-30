@@ -32,14 +32,13 @@ internal class StudioExtensionTools(
     private val projectTree: AndroidProjectTree?,
     mcpHttp: OkHttpClient = studioToolHttp,
     webHttp: OkHttpClient = studioToolHttp,
-    reserveHosted: () -> Boolean = { true },
-    recordHosted: (ResponsesUsage) -> Unit = {},
+    reserveHosted: () -> StudioHostedUsageRecorder? = { null },
 ) {
     private val web = when {
         settings.webMode == StudioWebMode.DIRECT && provider.supportsStudioWebTools() ->
             StudioWebTools(provider.key, webHttp).tools()
         settings.webMode == StudioWebMode.HOSTED && provider.supportsHostedStudioSearch() ->
-            listOf(StudioDeepSeekHostedSearch(provider.key, webHttp, reserveHosted, recordHosted).tool())
+            listOf(StudioDeepSeekHostedSearch(provider.key, webHttp, reserveHosted).tool())
         else -> emptyList()
     }
     private val mcp = settings.mcpUrl?.let { StudioMcpClient(it, settings.mcpToken, mcpHttp) }

@@ -2,6 +2,8 @@ package dev.aah.lab
 
 import kotlinx.serialization.json.*
 
+internal typealias StudioHostedUsageRecorder = (ResponsesUsage) -> Unit
+
 // Keep at most one aggregate per purpose. Never persist request bodies or per-call traces.
 internal enum class ModelRequestKind(val title: String) {
     MAIN("主对话"), SUMMARY("摘要"), CHILD("子任务"), VISION("视觉"), WEB_SEARCH("原生搜索")

@@ -41,7 +41,7 @@ class StudioDeepSeekHostedSearchTest {
         base: String = "https://api.deepseek.com/v1", reserve: () -> Boolean = { true },
         record: (ResponsesUsage) -> Unit = {}) =
         StudioExtensionTools(StudioExtensionSettings(mode), ProviderSettings(base, "deepseek-v4-pro", key),
-            null, webHttp = t.http, reserveHosted = reserve, recordHosted = record)
+            null, webHttp = t.http, reserveHosted = { if (reserve()) record else null })
             .tools().filter { it.name.startsWith("web_") }
 
     private fun fixture(content: String = "[]", resultId: String = "search_1") = """
