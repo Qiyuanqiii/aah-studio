@@ -120,7 +120,7 @@ def exercise(profile, cases, size, density, width, extra_shots):
         ], stdout=out, stderr=subprocess.STDOUT, timeout=480)
     seen = screenshots(token, profile, size)
     result.check_returncode()
-    check_instrumentation(log.read_text(encoding="utf-8"), len(cases), cases)
+    check_instrumentation(log.read_text(encoding="utf-8"), len(cases), selection.split(","))
     required = {"draft", "tools", "approval-draft", "reasoning", "task-list", "settings-current-theme"}
     if missing := (required | extra_shots) - seen:
         raise ValueError(f"Missing {profile} screenshots: {sorted(missing)}")
