@@ -1,8 +1,9 @@
 """Launcher readiness checks for the disposable Android 15 runner."""
 from contextlib import redirect_stdout
 from io import StringIO
+import os
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, run
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import call, patch
@@ -122,3 +123,79 @@ class SelectionGateTest(unittest.TestCase):
         shots.return_value = {"message-save-choices"}
         with self.assertRaisesRegex(ValueError, "message-actions-save"):
             ci_ui.exercise("phone", [case], "1080x2340", "440", 393, required, save_fixture=True)
+
+
+    def test_main_keeps_seeded_history_out_of_regular_journeys(self):
+        def shell(*args):
+            return {("getprop", "ro.kernel.qemu"): "1",
+                    ("getprop", "ro.product.cpu.abi"): "x86_64"}.get(args, "")
+        self.enterContext(patch.object(ci_ui, "shell", side_effect=shell))
+        self.enterContext(patch.object(ci_ui, "OUTPUT", Path(self.enterContext(TemporaryDirectory()))))
+        exercise = self.enterContext(patch.object(ci_ui, "exercise"))
+        ci_ui.main()
+        self.assertEqual([call.args[0] for call in exercise.call_args_list], ["phone", "tablet"])
+        self.assertTrue(all(not call.kwargs.get("save_fixture") for call in exercise.call_args_list))
+        exercise.reset_mock()
+        ci_ui.main(save_fixture=True)
+        exercise.assert_called_once_with(
+            "phone", ["StudioMessageSaveDeviceTest#bookmarkAndTemplateAreSeparateDestinationsForTheSameMessage"],
+            "1080x2340", "440", 393, {"message-actions-save", "message-save-choices"}, save_fixture=True)
+
+class IsolatedSaveRunnerTest(unittest.TestCase):
+    """Exercise the shell guard without an attached device or installing anything."""
+    def setUp(self):
+        self.path = Path(self.enterContext(TemporaryDirectory()))
+        self.log = self.path / "invocations"
+        self.script = Path(ci_ui.__file__).with_name("ci_emulator.sh").resolve()
+        bin_dir = self.path / "bin"
+        bin_dir.mkdir()
+        adb = bin_dir / "adb"
+        adb.write_text('''#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$*" >> "$CALL_LOG"
+case "$*" in
+  '-e shell getprop ro.kernel.qemu') echo 1 ;;
+  '-e shell getprop ro.product.cpu.abi') echo x86_64 ;;
+  '-e shell am wait-for-broadcast-idle') ;;
+  '-e emu avd name') printf '%s\r\nOK\r\n' "$AVD" ;;
+  '-e shell pm list packages') printf '%s\r\n' "$PACKAGES" ;;
+  '-e install app/build/outputs/apk/debug/app-debug.apk') ;;
+  '-e install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk') ;;
+  *) exit 3 ;;
+esac
+''')
+        python = bin_dir / "python"
+        python.write_text('''#!/usr/bin/env bash
+printf 'python %s\n' "$*" >> "$CALL_LOG"
+[[ "$*" == 'tools/ci_ui.py --message-save' ]]
+''')
+        for script in (adb, python):
+            script.chmod(0o700)
+        self.env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
+                        CALL_LOG=str(self.log), GITHUB_STEP_SUMMARY=str(self.path / "summary"))
+
+    def invoke(self, avd="aah-message-save-ci", packages="package:android"):
+        return run(["bash", str(self.script), "--message-save"], cwd=self.path,
+                   env=dict(self.env, AVD=avd, PACKAGES=packages), capture_output=True, text=True)
+
+    def test_fresh_named_avd_runs_only_save_test(self):
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log.read_text().splitlines(), [
+            "-e shell getprop ro.kernel.qemu", "-e shell getprop ro.product.cpu.abi",
+            "-e shell am wait-for-broadcast-idle", "-e emu avd name", "-e shell pm list packages",
+            "-e install app/build/outputs/apk/debug/app-debug.apk",
+            "-e install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk",
+            "python tools/ci_ui.py --message-save",
+        ])
+
+    def test_other_avd_or_existing_installation_is_refused_before_install(self):
+        cases = [("test", "package:android"), ("aah-message-save-ci", "package:dev.aah"),
+                 ("aah-message-save-ci", "package:dev.aah.test")]
+        for avd, packages in cases:
+            with self.subTest(avd=avd, packages=packages):
+                self.log.write_text("")
+                self.assertNotEqual(self.invoke(avd, packages).returncode, 0)
+                log = self.log.read_text()
+                self.assertNotIn("install", log)
+                self.assertNotIn("python", log)
