@@ -1,5 +1,6 @@
 package dev.aah.lab
 
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -51,40 +52,40 @@ internal fun StudioPromptBodyEditor(
     val count = remember(body) { StudioPromptTemplate(body).defaults.size }
     val limit = EngineSession.MAX_TASK_TEXT
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        StudioToolAction(StudioSymbol.Brackets, "添加变量", enabled) { adding = true }
+        StudioToolAction(StudioSymbol.Brackets, stringResource(R.string.studio_template_add_variable), enabled) { adding = true }
         Spacer(Modifier.weight(1f))
-        if (body.isEmpty()) TextButton(onClick = onExample, enabled = enabled) { Text("填入模板示例") }
-        else if (count > 0) Text("$count 个变量", style = MaterialTheme.typography.labelLarge)
+        if (body.isEmpty()) TextButton(onClick = onExample, enabled = enabled) { Text(stringResource(R.string.studio_template_example)) }
+        else if (count > 0) Text(stringResource(R.string.studio_template_variable_count, count), style = MaterialTheme.typography.labelLarge)
     }
     OutlinedTextField(current, {
         field = it
         if (it.text != body) onChange(it.text)
-    }, Modifier.fillMaxWidth(), enabled = enabled, label = { Text("提示词内容") },
-        placeholder = { Text("例如：请用 {{编程语言}} 实现 {{功能名称}}") },
+    }, Modifier.fillMaxWidth(), enabled = enabled, label = { Text(stringResource(R.string.studio_template_body)) },
+        placeholder = { Text(stringResource(R.string.studio_template_placeholder)) },
         minLines = 4, maxLines = 10, isError = body.length > limit,
-        supportingText = { Text("仅保存在本机 · " + body.length + " / $limit") })
+        supportingText = { Text(stringResource(R.string.studio_template_length, body.length, limit)) })
     if (adding) {
         var name by rememberSaveable { mutableStateOf("") }
         var initial by rememberSaveable { mutableStateOf("") }
         val token = studioPromptToken(name, initial)
         AlertDialog(
             onDismissRequest = { adding = false },
-            title = { Text("添加变量") },
+            title = { Text(stringResource(R.string.studio_template_add_variable)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), singleLine = true,
-                        label = { Text("变量名") }, placeholder = { Text("例如：编程语言") })
+                        label = { Text(stringResource(R.string.studio_template_variable)) }, placeholder = { Text(stringResource(R.string.studio_template_variable_example)) })
                     OutlinedTextField(initial, { initial = it }, Modifier.fillMaxWidth(), singleLine = true,
-                        label = { Text("默认值（选填）") }, placeholder = { Text("例如：Kotlin") })
+                        label = { Text(stringResource(R.string.studio_template_default)) }, placeholder = { Text(stringResource(R.string.studio_template_default_example)) })
                     when {
-                        name.isBlank() -> Text("同名变量只需填写一次。")
-                        studioPromptToken(name, "") == null -> Text("变量名最多 40 字，以文字、数字或下划线开头，可包含空格、点和短横线。")
-                        token == null -> Text("默认值最多 128 字，不能包含竖线和花括号。")
+                        name.isBlank() -> Text(stringResource(R.string.studio_template_repeat_hint))
+                        studioPromptToken(name, "") == null -> Text(stringResource(R.string.studio_template_name_hint))
+                        token == null -> Text(stringResource(R.string.studio_template_default_hint))
                         else -> Text(token, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             },
-            dismissButton = { TextButton(onClick = { adding = false }) { Text("取消") } },
+            dismissButton = { TextButton(onClick = { adding = false }) { Text(stringResource(R.string.studio_cancel)) } },
             confirmButton = {
                 TextButton(enabled = token != null, onClick = {
                     val value = token ?: return@TextButton
@@ -93,7 +94,7 @@ internal fun StudioPromptBodyEditor(
                     field = TextFieldValue(next, TextRange(at + value.length))
                     onChange(next)
                     adding = false
-                }) { Text("插入变量") }
+                }) { Text(stringResource(R.string.studio_template_insert_variable)) }
             },
         )
     }

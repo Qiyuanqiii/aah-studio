@@ -18,11 +18,11 @@ import java.nio.file.Files
 class StudioInteractionPolishDeviceTest : StudioUiFixture() {
     @Test fun taskGroupsExposeOnlyTheActiveTabAndKeepItAfterCancellingBudget() = withStudio(phone = true) {
         assumeTrue(args.getString("studioUiEmpty") == "true")
-        target("对话", selected = true)
-        click("任务")
+        target(app.getString(R.string.studio_home_chat), selected = true)
+        click(app.getString(R.string.studio_home_tasks))
         find("暂无执行中的任务")
-        target("任务", selected = true)
-        val heading = find("任务") { it.isHeading }.bounds()
+        target(app.getString(R.string.studio_home_tasks), selected = true)
+        val heading = find(app.getString(R.string.studio_home_tasks)) { it.isHeading }.bounds()
         val budget = target("预算")
         assertFalse(heading.isEmpty || Rect.intersects(heading, budget))
         if (current().any { it.matches("开启通知") }) {
@@ -45,36 +45,36 @@ class StudioInteractionPolishDeviceTest : StudioUiFixture() {
 
     @Test fun longDraftSurvivesBothMenusAndTheSendActionFollowsInput() = withStudio {
         assumeTrue(args.getString("studioUiEmpty") == "true")
-        val send = "连接模型后发送"
+        val send = app.getString(R.string.studio_home_connect_send)
         val draft = "为日程列表添加离线筛选功能，保留原有数据和已选择的日期。".repeat(5)
         fun edit(value: String) {
-            val field = requireNotNull(find("任务指令") { it.control()?.isEditable == true }.control())
+            val field = requireNotNull(find(app.getString(R.string.studio_home_task_input)) { it.control()?.isEditable == true }.control())
             assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
             }))
         }
         find(send) { it.control()?.isEnabled == false }
-        click("任务指令")
-        find("任务指令") { it.control()?.isFocused == true }
+        click(app.getString(R.string.studio_home_task_input))
+        find(app.getString(R.string.studio_home_task_input)) { it.control()?.isFocused == true }
         edit(draft)
         find(draft)
         find(send) { it.control()?.isEnabled == true }
-        val add = target("添加附件")
-        val tools = target("工具")
+        val add = target(app.getString(R.string.studio_home_add_attachment))
+        val tools = target(app.getString(R.string.studio_home_tools))
         val submit = target(send)
         assertFalse(Rect.intersects(add, tools) || Rect.intersects(tools, submit) || Rect.intersects(add, submit))
         capture("draft")
-        tap("工具")
-        find("工作区文件")
-        find("编译测试")
+        tap(app.getString(R.string.studio_home_tools))
+        find(app.getString(R.string.studio_home_workspace_files))
+        find(app.getString(R.string.studio_home_compile_test))
         capture("tools")
         back()
         find(draft)
-        click("任务指令")
+        click(app.getString(R.string.studio_home_task_input))
         find(draft) { it.isFocused }
-        tap("添加附件")
-        find("添加文件")
-        find("添加 SQLite 数据库")
+        tap(app.getString(R.string.studio_home_add_attachment))
+        find(app.getString(R.string.studio_home_add_file))
+        find(app.getString(R.string.studio_home_add_database))
         back()
         find(draft)
         edit("   ")
@@ -93,9 +93,9 @@ class StudioInteractionPolishDeviceTest : StudioUiFixture() {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
             }))
         }
-        edit("任务指令", draft)
+        edit(app.getString(R.string.studio_home_task_input), draft)
         find(draft)
-        click("连接模型后发送")
+        click(app.getString(R.string.studio_home_connect_send))
         find(app.getString(R.string.studio_settings_model))
         edit("Base URL", "not-an-https-endpoint")
         // Changing the destination intentionally replaces the key state. Wait for the new form.
@@ -112,7 +112,7 @@ class StudioInteractionPolishDeviceTest : StudioUiFixture() {
         assertTrue(vault.load() == null)
         click(app.getString(R.string.studio_settings_close))
         find(draft)
-        click("连接模型后发送")
+        click(app.getString(R.string.studio_home_connect_send))
         find("Base URL")
         scrollTo(saveAndSend)
         click(app.getString(R.string.studio_settings_close))
@@ -123,7 +123,7 @@ class StudioInteractionPolishDeviceTest : StudioUiFixture() {
     @Test fun backgroundTaskDisablesApprovalChangesUntilIdle() = withStudio(phone = true) {
         val directory = Files.createTempDirectory(app.cacheDir.toPath(), "studio-polish-").toFile()
         try {
-            click("设置")
+            click(app.getString(R.string.studio_settings_title))
             scrollTo(app.getString(R.string.studio_settings_approvals))
             click(app.getString(R.string.studio_settings_approvals))
             find("请求审批") { it.control()?.isEnabled == true }
@@ -134,7 +134,7 @@ class StudioInteractionPolishDeviceTest : StudioUiFixture() {
             find("请求审批") { it.control()?.isEnabled == true }
             back()
             click(app.getString(R.string.studio_settings_close))
-            find("任务指令")
+            find(app.getString(R.string.studio_home_task_input))
         } finally {
             directory.deleteRecursively()
         }

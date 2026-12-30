@@ -24,8 +24,8 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class StudioSelectorsDeviceTest : StudioUiFixture() {
     private fun openSettings() {
-        if (current().any { it.matches("打开导航") }) click("打开导航")
-        click("设置")
+        if (current().any { it.matches(app.getString(R.string.studio_open_navigation)) }) click(app.getString(R.string.studio_open_navigation))
+        click(app.getString(R.string.studio_settings_title))
         find(app.getString(R.string.studio_settings_title))
     }
 
@@ -46,11 +46,11 @@ class StudioSelectorsDeviceTest : StudioUiFixture() {
             assertFalse(current().any { it.matches(plan) })
         }
         activate(app.getString(R.string.studio_settings_theme))
-        scrollTo("原生")
+        scrollTo(app.getString(R.string.studio_settings_theme_native))
         click(app.getString(R.string.studio_settings_back))
         scrollTo(app.getString(R.string.studio_settings_model))
         click(app.getString(R.string.studio_settings_close))
-        find("任务指令")
+        find(app.getString(R.string.studio_home_task_input))
     }
 
     @Test fun modelChoicesAreExclusiveAndCancellingApprovalRestoresTheSavedMode() = withStudio {
@@ -132,7 +132,7 @@ class StudioSelectorsDeviceTest : StudioUiFixture() {
                         val answer = Json.parseToJsonElement(question.await()).jsonObject.getValue("answer").jsonObject
                         assertEquals(if (restore) draft else preset, answer.getValue("text").jsonPrimitive.content)
                         assertEquals(if (restore) null else "0", answer["choice_index"]?.jsonPrimitive?.content)
-                        find("任务指令")
+                        find(app.getString(R.string.studio_home_task_input))
                     }
                 }
             }

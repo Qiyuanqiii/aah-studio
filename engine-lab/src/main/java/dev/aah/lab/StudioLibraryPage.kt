@@ -20,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -81,7 +82,7 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
         val wide = maxWidth >= 744.dp && entries.isNotEmpty()
         val detail = (!wide || partial) && version != null
         val current = version ?: filtered.firstOrNull()?.takeIf { wide && selected.isEmpty() }
-        StudioPageFrame(if (detail) "作品详情" else StudioPage.LIBRARY.title, { if (detail) selectVersion("") else close() }, detail = detail, actions = {
+        StudioPageFrame(if (detail) stringResource(R.string.studio_home_work_detail) else stringResource(StudioPage.LIBRARY.label), { if (detail) selectVersion("") else close() }, detail = detail, actions = {
             if (!partial && entries.isNotEmpty()) TextButton(onClick = { focus.clearFocus(); storage = true }, enabled = !busy) {
                 Text(if (detail) "存储" else "存储空间")
             }
@@ -103,8 +104,8 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
                         PartialLibraryBrowser(library, entries, version, selected, selectVersion)
                     } else if (listing != null && entries.isEmpty() && loadError.isEmpty()) {
                         if (selected.isEmpty()) {
-                            StudioEmptyState(StudioSymbol.Package, "暂无作品",
-                                if (queue.project.uri == null) "新建工程" else "前往构建", startWork, enabled = startWorkEnabled)
+                            StudioEmptyState(StudioSymbol.Package, stringResource(R.string.studio_home_no_works),
+                                if (queue.project.uri == null) stringResource(R.string.studio_home_new_project) else stringResource(R.string.studio_home_go_build), startWork, enabled = startWorkEnabled)
                         } else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("未找到原版本", color = colors.onSurfaceVariant)
                         }

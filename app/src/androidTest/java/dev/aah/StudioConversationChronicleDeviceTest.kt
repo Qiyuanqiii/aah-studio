@@ -69,7 +69,7 @@ class StudioConversationChronicleDeviceTest : StudioUiFixture() {
         visibleChronicle(newer)
         clickChronicle(newer)
         visibleChronicle(app.getString(R.string.studio_public_work_kind_build))
-        assertTrue(current().any { it.matches("任务指令") })
+        assertTrue(current().any { it.matches(app.getString(R.string.studio_home_task_input)) })
         if (capturePages) capture("chronicle-later-return")
     }
 
@@ -101,7 +101,7 @@ class StudioConversationChronicleDeviceTest : StudioUiFixture() {
         app.resources.getQuantityString(R.plurals.studio_public_work_junit_passed, tests, tests))
 
     private fun switchWithoutArchivedTextBleedingThrough() {
-        click("历史对话")
+        click(app.getString(R.string.studio_chat_history))
         visibleChronicle(ISOLATED)
         val running = AtomicBoolean(true)
         val newSurfaces = AtomicInteger(0)
@@ -170,9 +170,9 @@ class StudioConversationChronicleDeviceTest : StudioUiFixture() {
     }
 
     private fun openConversation(title: String) {
-        click("历史对话")
+        click(app.getString(R.string.studio_chat_history))
         visibleChronicle(title)
         clickChronicle(title)
-        find("任务指令")
+        find(app.getString(R.string.studio_home_task_input))
     }
 }

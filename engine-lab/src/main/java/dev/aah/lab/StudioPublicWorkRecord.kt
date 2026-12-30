@@ -30,7 +30,10 @@ internal enum class StudioPublicWorkKind(val title: String, private val hostTitl
     PROJECT_SCRIPT("执行工程脚本"), SKILL("查看技能"), ATTACHMENT("读取选定附件"),
     DATABASE("读取选定数据库"), WEB("查询网页"), MCP("调用 MCP"),
     APPROVAL("工具审批"), SCOPE_CHANGE("执行要求已收窄"), MODEL_REQUEST("模型请求"),
-    DIRECT_JUNIT("运行内置 JUnit"), GENERIC_TOOL("调用工具");
+    DIRECT_JUNIT("运行内置 JUnit"), GENERIC_TOOL("调用工具"),
+    DEVICE_OPEN("打开指定应用"), DEVICE_CLICK("点击指定应用的控件"),
+    DEVICE_SET_ALARM("设置系统时钟闹钟"), DEVICE_CANCEL_ALARM("取消系统时钟闹钟"),
+    DEVICE_ADD_EVENT("添加 AAH 日历日程"), DEVICE_CANCEL_EVENT("取消 AAH 日历日程");
 
     val acceptsJUnitCounts get() = this == JUNIT || this == DIRECT_JUNIT
 
@@ -42,7 +45,7 @@ internal enum class StudioPublicWorkKind(val title: String, private val hostTitl
 
 internal enum class StudioPublicWorkState(val title: String) {
     WAITING("等待"), RUNNING("进行中"), PASSED("已完成"), FAILED("失败"),
-    CANCELLED("已取消"), BLOCKED("待处理"), UNCONFIRMED("未确认结果"), OBSERVED("仅观察");
+    CANCELLED("已取消"), BLOCKED("待处理"), UNCONFIRMED("未确认结果"), OBSERVED("仅观察"), SUBMITTED("仅已提交");
 
     val pending get() = this == WAITING || this == RUNNING
 }
@@ -83,7 +86,8 @@ internal data class StudioPublicWorkAttempt(
             outcome: StudioPublicWorkState? = null,
             showPending: Boolean = false,
         ): StudioPublicWorkAttempt {
-            val steps = rows.takeLast(MAX_WORK_STEPS).mapNotNull { it.publicWorkStep(showPending) }
+            val steps = rows.retainLatestDeviceRow { StudioPublicWorkKind.forHostTitle(it.label)?.isDeviceAction == true }
+                .mapNotNull { it.publicWorkStep(showPending) }
             return StudioPublicWorkAttempt(number, steps, outcome)
         }
     }
@@ -99,6 +103,8 @@ internal fun StudioTimelineEntry.publicWorkStep(showPending: Boolean = false): S
         StudioTimelineState.CANCELLED -> StudioPublicWorkState.CANCELLED
         StudioTimelineState.UNCONFIRMED -> StudioPublicWorkState.UNCONFIRMED
         StudioTimelineState.OBSERVED -> StudioPublicWorkState.OBSERVED
+        StudioTimelineState.SUBMITTED -> StudioPublicWorkState.SUBMITTED
+        StudioTimelineState.NEEDS_ATTENTION -> StudioPublicWorkState.BLOCKED
     }
     // A persisted start is not proof that the work is still running after cold start.
     val settled = if (state.pending && !showPending) StudioPublicWorkState.UNCONFIRMED else state
@@ -143,7 +149,7 @@ internal fun List<StudioPublicWorkAttempt>.retainingWorkAttempt(attempt: StudioP
         // live snapshot must not turn a previously confirmed completion back into "running".
         if (old == null || old.pending || old == StudioPublicWorkState.UNCONFIRMED) byId[step.id] = step
     }
-    val rows = byId.values.sortedBy(StudioPublicWorkStep::id).takeLast(MAX_WORK_STEPS)
+    val rows = byId.values.sortedBy(StudioPublicWorkStep::id).retainLatestDeviceRow { it.kind.isDeviceAction }
     return (filterNot { it.number == attempt.number } + attempt.copy(steps = rows))
         .sortedBy(StudioPublicWorkAttempt::number).takeLast(MAX_WORK_ATTEMPTS)
 }
@@ -166,8 +172,8 @@ internal fun StudioTaskRecord?.publicWorkForConversation(live: StudioLiveSnapsho
 internal fun List<StudioPublicWorkAttempt>.publicWorkJson() = JsonArray(takeLast(MAX_WORK_ATTEMPTS).map { attempt ->
     buildJsonObject {
         put("attempt", attempt.number)
-        attempt.outcome?.takeUnless { it.pending || it == StudioPublicWorkState.OBSERVED }?.let { put("outcome", it.name) }
-        put("steps", JsonArray(attempt.steps.takeLast(MAX_WORK_STEPS).filterNot { it.state.pending }.map { step ->
+        attempt.outcome?.takeIf { it.isAttemptOutcome }?.let { put("outcome", it.name) }
+        put("steps", JsonArray(attempt.steps.retainLatestDeviceRow { it.kind.isDeviceAction }.filterNot { it.state.pending }.map { step ->
             buildJsonObject {
                 put("id", step.id)
                 put("kind", step.kind.name)
@@ -186,13 +192,13 @@ internal fun JsonElement?.readPublicWork(): List<StudioPublicWorkAttempt> =
     (this as? JsonArray).orEmpty().takeLast(MAX_WORK_ATTEMPTS).mapNotNull { item ->
         val attempt = item as? JsonObject ?: return@mapNotNull null
         val number = attempt.number("attempt")?.intOrNull?.takeIf { it > 0 } ?: return@mapNotNull null
-        val outcome = attempt.workEnum<StudioPublicWorkState>("outcome")?.takeUnless { it.pending || it == StudioPublicWorkState.OBSERVED }
+        val outcome = attempt.workEnum<StudioPublicWorkState>("outcome")?.takeIf { it.isAttemptOutcome }
         val steps = (attempt["steps"] as? JsonArray).orEmpty().takeLast(MAX_WORK_STEPS).mapNotNull step@{ raw ->
             val step = raw as? JsonObject ?: return@step null
             val id = step.number("id")?.longOrNull?.takeIf { it > 0 } ?: return@step null
             val kind = step.workEnum<StudioPublicWorkKind>("kind") ?: return@step null
             val state = step.workEnum<StudioPublicWorkState>("state")?.takeUnless { it.pending } ?: return@step null
-            if (state == StudioPublicWorkState.OBSERVED && kind != StudioPublicWorkKind.VERIFY_UI) return@step null
+            if (!state.isStoredStepFor(kind)) return@step null
             val tests = step.number("tests")?.intOrNull
             val failures = step.number("failures")?.intOrNull
             val junit = if (kind.acceptsJUnitCounts && tests != null && failures != null)
@@ -201,6 +207,23 @@ internal fun JsonElement?.readPublicWork(): List<StudioPublicWorkAttempt> =
         }.distinctBy(StudioPublicWorkStep::id)
         StudioPublicWorkAttempt(number, steps, outcome).takeIf { it.steps.isNotEmpty() || outcome != null }
     }.distinctBy(StudioPublicWorkAttempt::number).sortedBy(StudioPublicWorkAttempt::number)
+
+/**
+ * A bounded preview of the last 24 rows, reserving at most one slot for the most recent
+ * device result of that attempt. Ordering and row IDs are preserved; the full ledger
+ * still contains all rows. Neither a retained old row nor a new ordinary row is a new action.
+ */
+private inline fun <T> List<T>.retainLatestDeviceRow(isDevice: (T) -> Boolean): List<T> {
+    if (size <= MAX_WORK_STEPS) return this
+    val device = indexOfLast(isDevice)
+    return if (device >= 0 && device < size - MAX_WORK_STEPS)
+        listOf(this[device]) + takeLast(MAX_WORK_STEPS - 1)
+    else takeLast(MAX_WORK_STEPS)
+}
+
+/** The run's actual attempt may have no projected work yet, particularly after retry/restart. */
+internal fun List<StudioPublicWorkAttempt>.currentWorkAttempt(actualAttempt: Int?): StudioPublicWorkAttempt? =
+    if (actualAttempt == null) lastOrNull() else firstOrNull { it.number == actualAttempt }
 
 private fun JsonObject.number(key: String): JsonPrimitive? = (get(key) as? JsonPrimitive)?.takeUnless { it.isString }
 

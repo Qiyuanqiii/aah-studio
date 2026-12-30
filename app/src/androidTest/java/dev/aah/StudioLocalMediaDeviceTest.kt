@@ -1,5 +1,7 @@
 package dev.aah
 
+import dev.aah.lab.R
+
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
@@ -36,8 +38,8 @@ class StudioLocalMediaDeviceTest : StudioUiFixture() {
                 suspendCoroutineUninterceptedOrReturn<Unit> { StudioOfflinePreviewFixture.open(app, project, name, it) }
             }
             withStudio(phone = true) {
-                click("工程")
-                click("工程文件")
+                click(app.getString(R.string.studio_home_projects))
+                click(app.getString(R.string.studio_home_project_files))
                 click(VIDEO)
                 find("本地音视频")
                 awaitPausedStart()

@@ -1,5 +1,7 @@
 package dev.aah
 
+import dev.aah.lab.R
+
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -41,8 +43,8 @@ class StudioArchivePreviewDeviceTest : StudioUiFixture() {
                 suspendCoroutineUninterceptedOrReturn<Unit> { StudioOfflinePreviewFixture.open(app, project, name, it) }
             }
             withStudio(phone = true) {
-                click("工程")
-                click("工程文件")
+                click(app.getString(R.string.studio_home_projects))
+                click(app.getString(R.string.studio_home_project_files))
                 click(ZIP_NAME)
                 find("ZIP 预览")
                 find("根目录")
@@ -89,8 +91,8 @@ class StudioArchivePreviewDeviceTest : StudioUiFixture() {
         withStudio(phone = true) {
             val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
             val provider = picker.resolveActivity(app.packageManager)?.packageName
-            click("工具")
-            click("本地预览 ZIP（不发送）")
+            click(app.getString(R.string.studio_home_tools))
+            click(app.getString(R.string.studio_home_preview_zip))
             var owner: String? = null
             repeat(32) {
                 if (owner == null) {
@@ -110,7 +112,7 @@ class StudioArchivePreviewDeviceTest : StudioUiFixture() {
                 if (!window.refresh() || window.packageName?.toString() != owner) break
                 back()
             }
-            find("任务指令")
+            find(app.getString(R.string.studio_home_task_input))
             assertTrue(StudioOfflinePreviewFixture.project(app) == null)
             assertTrue(current().none { it.matches("ZIP 预览") || it.matches(ZIP_NAME) })
         }

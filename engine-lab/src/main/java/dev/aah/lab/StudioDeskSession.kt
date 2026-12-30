@@ -1,5 +1,6 @@
 package dev.aah.lab
 
+import androidx.compose.ui.res.stringResource
 import android.text.format.Formatter
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -20,6 +21,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
@@ -97,36 +99,18 @@ internal fun StudioSession(
         else null
     }
     val reader = rememberStudioReader(historySource, draftKey)
-    var selectedMessage by remember(mode, projectUri, record?.scope, record?.sessionId, record?.changeId, active) {
-        mutableStateOf<Pair<String?, StudioMessage>?>(null)
-    }
-    val showMessage: (String?, StudioMessage) -> Unit = { id, message ->
-        if (active) {
-            focus.clearFocus()
-            keyboard?.hide()
-            selectedMessage = id to message
+    val actionsFor: (String?, StudioMessage) -> StudioMessageUiActions? = { turn, source ->
+        if (!active) null else {
+            val mark = turn?.let { StudioBookmark(it, source.fromUser) }
+            StudioMessageUiActions(source.copy(sourceTurn = turn), hasDraft = task.isNotEmpty() || quote != null,
+                bookmarked = mark != null && reader?.bookmarks?.items?.contains(mark) == true,
+                onBookmark = if (reader == null || mark == null) null else { saved -> reader.bookmarks.set(mark, saved) },
+                onOpen = { focus.clearFocus(); keyboard?.hide() },
+                onQuote = if (!controlsEnabled) null else { fragment -> changeQuote(fragment); focusDraft() },
+                onEdit = if (!controlsEnabled || !source.fromUser) null else { original ->
+                    changeQuote(null); changeTask(original); focusDraft()
+                })
         }
-    }
-    selectedMessage?.let { (turn, message) ->
-        val mark = turn?.let { StudioBookmark(it, message.fromUser) }
-        StudioMessageActions(message, hasDraft = task.isNotEmpty() || quote != null, enabled = controlsEnabled,
-            bookmarked = mark != null && reader?.bookmarks?.items?.contains(mark) == true,
-            onBookmark = if (reader == null || mark == null) null else { saved ->
-                reader.bookmarks.set(mark, saved)
-                selectedMessage = null
-            },
-            dismiss = { selectedMessage = null },
-            onQuote = {
-                selectedMessage = null
-                changeQuote(it)
-                focusDraft()
-            },
-            onEdit = {
-                selectedMessage = null
-                changeQuote(null)
-                changeTask(it)
-                focusDraft()
-            })
     }
     var workExpanded by remember(record?.changeId) { mutableStateOf(false) }
     val workReader = remember(historySource) { historySource?.let { it.workReader(it.changeId) } }
@@ -183,7 +167,7 @@ internal fun StudioSession(
                             onCreate, onOpen, onFiles = { onSource(null) }, onBuild, onWorkspace)
                     }
                     if (!blank && historySource != null && reader != null) {
-                        StudioHistoricalConversation(historySource, reader, showMessage) { readingArchive = true }
+                        StudioHistoricalConversation(historySource, reader, actionsFor) { readingArchive = true }
                         if (reader.unreadTurn == reader.latest) StudioUnreadDivider()
                     }
                     if (title.isNotBlank()) key(title, record?.changeId) {
@@ -191,7 +175,7 @@ internal fun StudioSession(
                             studioActionMessage(title, fromUser = true, fullText = record?.task)
                         }
                         Box(reader?.anchor(reader.latest) ?: Modifier) {
-                            StudioPrompt(title, question, reader, record?.changeId) { showMessage(record?.changeId, it) }
+                            StudioPrompt(title, question?.let { actionsFor(record?.changeId, it) }, reader, record?.changeId)
                         }
                     }
                     StudioTestsOnlyStatus(record?.run)
@@ -200,7 +184,7 @@ internal fun StudioSession(
                         StudioTaskResult(title, output, reply, running, record, liveSnapshot, workExpanded,
                             { workExpanded = it }, workReader, savedReply = savedReply,
                             awaitingRecord = replyLoad != null, reader = reader,
-                            onMessage = { showMessage(record?.changeId, it) })
+                            actionsFor = { actionsFor(record?.changeId, it) })
                         if (replyLoad?.unavailable == true) {
                             TextButton(onClick = { retry++ }) { Text("完整回复读取失败，重试") }
                         } else if (replyLoad != null && savedReply == null) {
@@ -252,7 +236,7 @@ private fun StudioTaskResult(
     savedReply: String? = null,
     awaitingRecord: Boolean,
     reader: StudioConversationReader?,
-    onMessage: (StudioMessage) -> Unit,
+    actionsFor: (StudioMessage) -> StudioMessageUiActions?,
 ) {
     val trace = remember(output, title, reply) {
         val withoutPrompt = if (title.isBlank()) output else output.removePrefix("$title\n")
@@ -273,7 +257,7 @@ private fun StudioTaskResult(
         val saved = StudioSavedWorkExists(record.changeId, readWorkPage, work.isNotEmpty())
         if (work.isNotEmpty() || saved)
             StudioPublicWorkRecordCard(record.changeId, work, workExpanded, setWorkExpanded,
-                readPage = readWorkPage, knownSavedWork = saved)
+                readPage = readWorkPage, knownSavedWork = saved, actualAttempt = record.run?.attempt)
     }
     val incoming = live?.text?.takeIf { running && it.isNotBlank() }
     val isLiveReply = incoming != null
@@ -294,14 +278,16 @@ private fun StudioTaskResult(
             DeskBrandMark(24.dp)
             Column(Modifier.weight(1f).bookmarkTarget(reader, record?.changeId, false).studioPhotoBacking(12.dp, 10.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                StudioReplyAuthor(reader, record?.changeId)
                 if (isLiveReply) {
+                    StudioReplyAuthor(reader, record?.changeId)
                     key(record?.changeId, record?.run?.attempt, live?.requestId) { StudioLiveReply(visibleReply) }
                 } else {
                     val message = remember(response, savedReply, awaitingRecord) {
                         studioActionMessage(response, fromUser = false, fullText = savedReply, awaitingRecord = awaitingRecord)
                     }
-                    StudioArchivedReply(visibleReply, reader, record?.changeId, message?.let { { onMessage(it) } })
+                    val actions = message?.let(actionsFor)
+                    StudioReplyAuthor(reader, record?.changeId, actions)
+                    StudioArchivedReply(message?.text ?: visibleReply, reader, record?.changeId, actions)
                 }
             }
         }
@@ -481,6 +467,8 @@ private fun StudioComposer(
     bookmarkCount: Int,
     modifier: Modifier,
 ) {
+    val fieldDescription = stringResource(R.string.studio_home_task_input)
+    val changeDescription = stringResource(R.string.studio_home_edit_task)
     val colors = MaterialTheme.colorScheme
     val visual = LocalStudioVisuals.current
     val focus = LocalFocusManager.current
@@ -513,10 +501,10 @@ private fun StudioComposer(
     val sendButton: @Composable () -> Unit = {
         val haptics = rememberStudioActionHaptics(canSend && model != null, mode)
         val action = when {
-            running -> "取消任务"
-            model == null -> "连接模型后发送"
-            mode == TaskMode.NEW_PROJECT -> "创建工程"
-            else -> "发送"
+            running -> stringResource(R.string.studio_home_cancel_task)
+            model == null -> stringResource(R.string.studio_home_connect_send)
+            mode == TaskMode.NEW_PROJECT -> stringResource(R.string.studio_home_create_project)
+            else -> stringResource(R.string.studio_home_send)
         }
         StudioIconButton(
             if (running) StudioSymbol.Stop else StudioSymbol.Send, action,
@@ -550,7 +538,7 @@ private fun StudioComposer(
         BoxWithConstraints(Modifier.padding(horizontal = 6.dp, vertical = if (short) 2.dp else 5.dp)) {
             val directChange = onChangeRequirements?.takeIf { !short || directCompactRequirementsAction(maxWidth, tools.isNotEmpty()) }
             val actions = if (onChangeRequirements != null && directChange == null) {
-                listOf(StudioProjectAction(StudioSymbol.Edit, STUDIO_CHANGE_REQUIREMENTS, run = onChangeRequirements)) + tools
+                listOf(StudioProjectAction(StudioSymbol.Edit, changeDescription, run = onChangeRequirements)) + tools
             } else tools
             val inline = if (short) compactAttachmentWidth(
                 maxWidth, maxHeight, actions.isNotEmpty(), hasChangeRequirements = directChange != null,
@@ -558,10 +546,12 @@ private fun StudioComposer(
             val width = maxWidth / LocalDensity.current.fontScale
             val directPrompts = !short && width >= 300.dp && directChange == null
             // Keep this choice available if closing the keyboard expands the toolbar.
+            val promptLabel = stringResource(R.string.studio_home_prompts)
+            val bookmarkLabel = stringResource(R.string.studio_home_bookmarks)
             val additions = buildList {
                 addAll(resources)
-                add(StudioProjectAction(StudioSymbol.Bookmark, "提示词收藏夹", startsGroup = true, run = openPrompts))
-                if (openBookmarks != null) add(StudioProjectAction(StudioSymbol.Star, "消息书签", run = openBookmarks))
+                add(StudioProjectAction(StudioSymbol.Bookmark, promptLabel, startsGroup = true, run = openPrompts))
+                if (openBookmarks != null) add(StudioProjectAction(StudioSymbol.Star, bookmarkLabel, run = openBookmarks))
             }
             val toolbarHeight = if (short) 0.dp else 48.dp
             val attachmentScroll = rememberScrollState()
@@ -574,7 +564,7 @@ private fun StudioComposer(
                         if (short) Spacer(Modifier.width(48.dp))
                         if (inline != null) Row(Modifier.widthIn(max = inline).horizontalScroll(attachmentScroll)) {
                             if (quote != null && compactQuote) {
-                                StudioIconButton(StudioSymbol.Quote, "移除引用", tint = colors.primary,
+                                StudioIconButton(StudioSymbol.Quote, stringResource(R.string.studio_quote_remove), tint = colors.primary,
                                     fill = colors.primaryContainer, onClick = clearQuote)
                             }
                             attachments()
@@ -586,7 +576,7 @@ private fun StudioComposer(
                                 if (it.text != task) changeTask(it.text)
                             },
                             modifier = Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(inputFocus).onFocusChanged { focused = it.hasFocus }
-                                .semantics { contentDescription = "任务指令" },
+                                .semantics { contentDescription = fieldDescription },
                             enabled = controlsEnabled,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
                             maxLines = if (short) 2 else 5,
@@ -597,9 +587,9 @@ private fun StudioComposer(
                                     contentAlignment = Alignment.CenterStart) {
                                     if (task.isEmpty()) {
                                         Text(when (mode) {
-                                            TaskMode.NEW_PROJECT -> "描述你想做的 Android 应用"
-                                            TaskMode.PROJECT -> "描述要修改的功能"
-                                            else -> "输入开发需求"
+                                            TaskMode.NEW_PROJECT -> stringResource(R.string.studio_home_hint_android)
+                                            TaskMode.PROJECT -> stringResource(R.string.studio_home_hint_project)
+                                            else -> stringResource(R.string.studio_home_hint_code)
                                         }, style = MaterialTheme.typography.bodyLarge, color = visual.composerMuted,
                                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
@@ -616,19 +606,19 @@ private fun StudioComposer(
                     val anchor = if (short) Alignment.Center else Alignment.BottomCenter
                     Row(Modifier.fillMaxWidth().align(anchor), verticalAlignment = Alignment.CenterVertically) {
                         StudioActionMenu(additions, controlsEnabled) { state, open ->
-                            StudioIconButton(StudioSymbol.Plus, "添加附件", tint = visual.composerMuted,
+                            StudioIconButton(StudioSymbol.Plus, stringResource(R.string.studio_home_add_attachment), tint = visual.composerMuted,
                                 onClick = open, enabled = controlsEnabled, modifier = state)
                         }
                         if (short) Spacer(Modifier.weight(1f)) else Box(Modifier.weight(1f)) {
                             val label = when {
-                                model == null -> "连接模型"
+                                model == null -> stringResource(R.string.studio_home_connect)
                                 width < 376.dp -> engine.title
                                 else -> "${engine.title} · $model"
                             }
                             Row(
                                 Modifier.heightIn(min = 48.dp)
                                     .semantics { if (model != null && width < 376.dp) stateDescription = model }
-                                    .studioControl(MaterialTheme.shapes.medium, enabled = controlsEnabled, onClickLabel = "设置模型") {
+                                    .studioControl(MaterialTheme.shapes.medium, enabled = controlsEnabled, onClickLabel = stringResource(R.string.studio_home_model_settings)) {
                                         focus.clearFocus()
                                         keyboard?.hide()
                                         onSettings()
@@ -647,12 +637,12 @@ private fun StudioComposer(
                         }
                         if (directPrompts && openBookmarks != null && width >= 530.dp) {
                             StudioToolAction(if (bookmarkCount == 0) StudioSymbol.Star else StudioSymbol.StarFilled,
-                                if (bookmarkCount == 0) "书签" else "书签 $bookmarkCount", action = openBookmarks)
+                                if (bookmarkCount == 0) stringResource(R.string.studio_home_bookmarks_short) else stringResource(R.string.studio_home_bookmarks_count, bookmarkCount), action = openBookmarks)
                         }
                         if (directPrompts) {
-                            if (width >= 420.dp) StudioToolAction(StudioSymbol.Bookmark, "提示词",
+                            if (width >= 420.dp) StudioToolAction(StudioSymbol.Bookmark, stringResource(R.string.studio_home_prompts_short),
                                 enabled = promptEnabled, action = openPrompts)
-                            else StudioIconButton(StudioSymbol.Bookmark, "提示词收藏夹", tint = visual.composerMuted,
+                            else StudioIconButton(StudioSymbol.Bookmark, stringResource(R.string.studio_home_prompts), tint = visual.composerMuted,
                                 enabled = promptEnabled, onClick = openPrompts)
                         }
                         if (actions.isNotEmpty()) StudioActionMenu(actions, controlsEnabled) { state, open ->
@@ -663,23 +653,23 @@ private fun StudioComposer(
                                     val tint = if (controlsEnabled) visual.composerMuted else colors.onSurface.copy(alpha = .38f)
                                     StudioMark(StudioSymbol.Terminal, Modifier.size(18.dp), tint)
                                     Spacer(Modifier.width(6.dp))
-                                    Text("工具", color = tint, style = MaterialTheme.typography.labelLarge)
+                                    Text(stringResource(R.string.studio_home_tools), color = tint, style = MaterialTheme.typography.labelLarge)
                                 }
-                            } else StudioIconButton(StudioSymbol.Terminal, "工具", tint = visual.composerMuted,
+                            } else StudioIconButton(StudioSymbol.Terminal, stringResource(R.string.studio_home_tools), tint = visual.composerMuted,
                                 enabled = controlsEnabled, onClick = open, modifier = state)
                         }
                         if (directChange != null) {
                             if (!short && width >= 292.dp) {
                                 Row(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                    .semantics { contentDescription = STUDIO_CHANGE_REQUIREMENTS }
+                                    .semantics { contentDescription = changeDescription }
                                     .studioControl(MaterialTheme.shapes.medium, onClick = directChange)
                                     .padding(horizontal = 6.dp),
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     verticalAlignment = Alignment.CenterVertically) {
                                     StudioMark(StudioSymbol.Edit, Modifier.size(17.dp), colors.primary)
-                                    Text("改要求", color = colors.primary, style = MaterialTheme.typography.labelLarge)
+                                    Text(stringResource(R.string.studio_home_edit_task_short), color = colors.primary, style = MaterialTheme.typography.labelLarge)
                                 }
-                            } else StudioIconButton(StudioSymbol.Edit, STUDIO_CHANGE_REQUIREMENTS,
+                            } else StudioIconButton(StudioSymbol.Edit, changeDescription,
                                 tint = colors.primary, onClick = directChange)
                         }
                         sendButton()

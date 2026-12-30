@@ -1,5 +1,6 @@
 package dev.aah.lab
 
+import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -129,7 +130,7 @@ private fun DraftBoxCard(
                     Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         StudioMark(StudioSymbol.Quote, Modifier.size(16.dp), colors.onSurfaceVariant)
-                        Text("引用 · ${quote.author}", style = MaterialTheme.typography.labelMedium)
+                        Text(stringResource(R.string.studio_quote_header, quote.displayAuthor()), style = MaterialTheme.typography.labelMedium)
                         Text(preview(quote.text), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }

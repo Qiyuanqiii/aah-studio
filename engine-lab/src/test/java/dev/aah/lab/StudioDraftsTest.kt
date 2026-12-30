@@ -14,6 +14,16 @@ class StudioDraftsTest {
         if (value == null) saved.remove(key) else saved[key] = value
     }
 
+    @Test fun fragmentMetadataIsDraftLocalAndLegacyDraftsStillOpen() {
+        val quote = StudioMessage("first second", false, sourceTurn = "turn-local").selectedQuote("second")
+        val draft = StudioDraft("untouched", quote)
+        assertEquals(draft, StudioDraft.decode(draft.encode()))
+        assertEquals(StudioDraft("old", StudioMessage("body", true)),
+            StudioDraft.decode("""{"text":"old","quote":"body","fromUser":true}"""))
+        assertFalse("turn-local" in studioInstruction(draft.text, draft.quote))
+        assertFalse("first" in studioInstruction(draft.text, draft.quote))
+    }
+
     @Test fun isolatesConversationWorkspaceProviderAndAccount() {
         val otherScopes = listOf(scope.copy(mode = TaskMode.PROJECT, target = "a"),
             scope.copy(mode = TaskMode.PROJECT, target = "b"), scope.copy(mode = TaskMode.NEW_PROJECT, target = "b"),

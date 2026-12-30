@@ -7,18 +7,26 @@ import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
+internal enum class ConversationPeriod(@androidx.annotation.StringRes val label: Int) {
+    PINNED(R.string.studio_home_period_pinned),
+    TODAY(R.string.studio_home_period_today),
+    YESTERDAY(R.string.studio_home_period_yesterday),
+    WEEK(R.string.studio_home_period_week),
+    OLDER(R.string.studio_home_period_older),
+}
+
 internal fun conversationGroups(
     records: List<StudioTaskSummary>, today: LocalDate, zone: ZoneId,
-): Map<String, List<StudioTaskSummary>> = records
+): Map<ConversationPeriod, List<StudioTaskSummary>> = records
     .sortedWith(compareByDescending<StudioTaskSummary> { it.pinned }.thenByDescending { it.updatedAtMillis })
     .groupBy {
         val date = Instant.ofEpochMilli(it.updatedAtMillis).atZone(zone).toLocalDate()
         when {
-            it.pinned -> "已置顶"
-            date >= today -> "今天"
-            date == today.minusDays(1) -> "昨天"
-            ChronoUnit.DAYS.between(date, today) < 7 -> "近 7 天"
-            else -> "更早"
+            it.pinned -> ConversationPeriod.PINNED
+            date >= today -> ConversationPeriod.TODAY
+            date == today.minusDays(1) -> ConversationPeriod.YESTERDAY
+            ChronoUnit.DAYS.between(date, today) < 7 -> ConversationPeriod.WEEK
+            else -> ConversationPeriod.OLDER
         }
     }
 

@@ -22,6 +22,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -40,7 +42,6 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
@@ -110,7 +111,7 @@ internal fun TaskCenter(queue: StudioQueue, records: List<StudioTaskRecord>, id:
         val wide = maxWidth >= 744.dp && records.isNotEmpty()
         val detail = !wide && selected != null
         val current = selected ?: groups[group]?.firstOrNull()?.takeIf { wide && id.isEmpty() }
-        StudioPageFrame(if (detail) "任务详情" else StudioPage.TASKS.title, { if (detail) select("") else close() }, detail = detail, actions = {
+        StudioPageFrame(if (detail) stringResource(R.string.studio_home_task_detail) else stringResource(StudioPage.TASKS.label), { if (detail) select("") else close() }, detail = detail, actions = {
             if (!detail && Build.VERSION.SDK_INT >= 33 && !context.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
                 TextButton(onClick = notifications) { Text("开启通知") }
             TextButton(onClick = { budget = true }) { Text("预算") }
@@ -211,13 +212,10 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
     val id = item.changeId
     val active by queue.active.collectAsState()
     val attempt = run?.attempt
-    val publicProgress = remember(queue, id, attempt) {
-        queue.liveProgress.map { progress ->
-            progress?.takeIf { it.changeId == id && it.attempt == attempt }?.snapshot?.rows
-        }.distinctUntilChanged()
-    }
-    val rows by publicProgress.collectAsState(initial = null)
-    val live = rows?.takeIf { LocalStudioActive.current }?.let { StudioLiveSnapshot(rows = it) }
+    // Collect only work-row changes; still check tags in this frame before rendering.
+    val workProgress = remember(queue) { queue.liveProgress.distinctWorkRows() }
+    val progress by workProgress.collectAsState(initial = null)
+    val live = progress?.snapshotFor(id, attempt)?.takeIf { LocalStudioActive.current }
     val publicWork = item.publicWorkForConversation(live)
     var workExpanded by remember(id) { mutableStateOf(false) }
     var strict by rememberSaveable(id) { mutableStateOf(false) }
@@ -265,7 +263,7 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
             val saved = StudioSavedWorkExists(id, reader, publicWork.isNotEmpty())
             if (publicWork.isNotEmpty() || saved)
                 StudioPublicWorkRecordCard(id, publicWork, workExpanded, { workExpanded = it },
-                    readPage = reader, knownSavedWork = saved)
+                    readPage = reader, knownSavedWork = saved, actualAttempt = run?.attempt)
         }
         if (reason.isNotBlank() && !item.phase.ended) Text(reason)
         val resume = !missingAttachments && !needsReview && item.phase.group == 1 &&
@@ -329,7 +327,7 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
                     run.requestMetricLines().forEach { line ->
                         Text(line, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                     }
-                    Text(item.scope.contextWindowSummary(run.latestMainInputTokens),
+                    Text(item.scope.contextWindowSummary(run.latestMainInputTokens, LocalResources.current.usageText()),
                         style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 }
             }
