@@ -749,6 +749,10 @@ class EngineSession @JvmOverloads constructor(
             } catch (conflict: ProjectFileChanged) {
                 log(conflict.message.orEmpty())
                 observedResult(false, conflict.message.orEmpty())
+            } catch (error: CalendarCredentialRejected) {
+                // The model gets a stable safe explanation; the user gets a presentation code.
+                log(CALENDAR_SENSITIVE_LOG)
+                observedResult(false, CALENDAR_SENSITIVE_MODEL_MESSAGE)
             } catch (error: DocumentReadException) {
                 val message = error.message ?: "无法读取所选文件"
                 log(message)

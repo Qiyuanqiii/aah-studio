@@ -139,11 +139,7 @@ internal class StudioRunner(
 
     private fun line(text: String) {
         val detail = safe(text)
-        execution.checkpoint {
-            val logged = it.note(detail)
-            if (it.phase == RunPhase.WAITING) logged else logged.copy(step = detail.lineSequence().first().take(110),
-                stepProjectId = null)
-        }
+        execution.recordRunnerLine(detail)
     }
 
     private fun usage(report: ResponsesUsage, kind: ModelRequestKind) {
@@ -167,7 +163,7 @@ internal class StudioRunner(
     }
 
     private suspend fun requestApproval(prompt: StudioApprovalPrompt, checkScope: () -> Unit = {}): String? {
-        execution.checkpoint { it.copy(phase = RunPhase.WAITING, step = prompt.title, reason = "等待确认 · " + prompt.title) }
+        execution.waitForApproval(prompt)
         val approval = timeline?.begin("工具审批", StudioTimelineState.WAITING, prompt.projectId)
         try {
             return withContext(Dispatchers.Main.immediate) {
@@ -535,10 +531,9 @@ internal class StudioRunner(
                 val calendar = if (name == CREATE_CALENDAR && name in deviceNames) {
                     calendarApprovals.clear()
                     state.proposeCalendar(args, java.time.Clock.systemDefaultZone(),
-                        listOf(redactionKey, extensionSettings.mcpToken),
-                        host.getString(R.string.studio_calendar_sensitive_text))
+                        listOf(redactionKey, extensionSettings.mcpToken))
                 } else null
-                val prompt = calendar?.let { calendarCreatePrompt(host, it) }
+                val prompt = calendar?.let { calendarCreatePrompt(it) }
                     ?: commit?.approval(approvalDetail(toolScope), args, ::safe)
                     ?: push?.approval(approvalDetail(toolScope)) ?: if (target != null) {
                     StudioApprovalPrompt("允许安装此工程的 APK？",

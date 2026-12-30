@@ -23,9 +23,8 @@ class CalendarCreateRecoveryTest {
     private val base = StudioRun(RunKind.MODEL, "fixture", ApprovalMode.REQUEST, deviceAssistant = true,
         pending = mapOf(op to CREATE_CALENDAR)).withFacts(calendarProofKey(op) to CALENDAR_RESERVED)
 
-    private val rename = "Rename this synthetic event"
     private fun plan(fields: JsonObject = args, clock: Clock = now, known: List<String> = emptyList()) =
-        CalendarApprovalPlan.prepare(fields, clock, known, rename)
+        CalendarApprovalPlan.prepare(fields, clock, known)
 
     private class Provider {
         // A real UID need not be unique. Key by provider row number, not the opaque UID.
@@ -45,6 +44,60 @@ class CalendarCreateRecoveryTest {
         fun read(proof: CalendarEventProof) = proof.readVerified { uid -> rows.values.filter { it.eventId == uid } }
     }
 
+    @Test fun realToolRejectionKeepsStableModelResponseAndDurablePresentationCode() = runBlocking {
+        val folder = java.nio.file.Files.createTempDirectory("calendar-progress").toFile()
+        val file = java.io.File(folder, "tasks.json")
+        try {
+            val store = StudioTaskStore(file)
+            val scope = StudioTaskScope(TaskMode.CODE, null, "https://offline.invalid", "fixture")
+            val run = base.copy(pending = emptyMap(), phase = RunPhase.ACTIVE, attempt = 1)
+                .withFacts(calendarProofKey(op) to null)
+            val waiting = StudioTaskExecution(store, store.start(StudioTaskRecord(scope, "calendar waiting", run = run)))
+            waiting.waitForApproval(calendarCreatePrompt(run.proposeCalendar(args, now, emptyList())))
+            val saved = requireNotNull(StudioTaskStore(file).load(scope, waiting.record.sessionId)?.run)
+            assertEquals(RunPhase.WAITING, saved.phase)
+            assertEquals(CALENDAR_APPROVAL_TITLE, saved.step)
+            assertEquals(CALENDAR_APPROVAL_WAIT, saved.reason)
+            assertEquals(CALENDAR_APPROVAL_WAIT, waiting.record.recoverRun(saved).reason)
+            assertTrue(saved.pending.isEmpty() && saved.executed.isEmpty())
+            val rejecting = StudioTaskExecution(store, store.start(StudioTaskRecord(scope, "calendar rejected", run = run)))
+            val bad = JsonObject(args + ("title" to JsonPrimitive("sk-synthetic-secret")))
+            val fixture = extensionTool(CREATE_CALENDAR, "Offline fixture",
+                properties = mapOf("title" to extensionType("string"), "location" to extensionType("string"),
+                    "date" to extensionType("string"), "time" to extensionType("string"),
+                    "duration_minutes" to extensionType("integer"))) {
+                error("Approval rejection must happen before any provider access")
+            }
+            val dispatch = EngineSession.projectWorkflowDispatch(TaskMode.CODE, object : SampleTools {},
+                false, false, listOf(fixture), ProjectToolCoordinator().actor(), rejecting::recordRunnerLine,
+                onToolResult = { _, _, _ -> }, restrictedTools = setOf(CREATE_CALENDAR),
+                authorize = { _, fields -> rejecting.record.run!!.proposeCalendar(fields, now, emptyList()) })
+            val response = dispatch(CREATE_CALENDAR, bad)
+            assertEquals(JsonPrimitive(false), response["success"])
+            val receipt = (response.getValue("contentItems") as kotlinx.serialization.json.JsonArray)
+                .single().jsonObject.getValue("text")
+            assertEquals(JsonPrimitive(CALENDAR_SENSITIVE_MODEL_MESSAGE), receipt)
+            val reopened = requireNotNull(StudioTaskStore(file).load(scope, rejecting.record.sessionId)?.run)
+            assertEquals(CALENDAR_SENSITIVE_LOG, reopened.step)
+            assertEquals("$CALENDAR_SENSITIVE_LOG\n", reopened.log)
+            assertFalse(reopened.json().toString().contains("sk-synthetic-secret"))
+            assertTrue(reopened.pending.isEmpty() && reopened.executed.isEmpty())
+        } finally { folder.deleteRecursively() }
+    }
+
+    @Test fun ordinaryAgendaAllowsTentativeButProofStillRequiresConfirmed() {
+        val query = calendarAgendaQuery(42)
+        assertEquals("calendar_id=? AND uid2445 LIKE ? AND (deleted=0 AND eventStatus IN (?,?))", query.selection)
+        assertArrayEquals(arrayOf("42", "aah-calendar/%", "1", "0"), query.arguments)
+        val provider = Provider()
+        val event = plan().event
+        val row = provider.create(ApprovedCalendarCreate(plan()) {}).row
+        val tentative = row.copy(confirmed = false)
+        assertFalse(tentative.matchesPlanShape)
+        val proof = CalendarEventProof.of(row.eventId, event).withExpectedRow(row.rowId)
+        assertNull(proof.readVerified { listOf(tentative) })
+    }
+
     @Test fun lostReceiptAcrossShanghaiMidnightReconcilesOriginalOnceWithoutJanuaryWrite() = runBlocking {
         val plan = plan()
         val provider = Provider().apply { dropAcknowledgement = true }
@@ -62,7 +115,7 @@ class CalendarCreateRecoveryTest {
         run = run.settleCalendarRecovery(op, requireNotNull(found))
         assertTrue(run.pending.isEmpty())
         assertTrue(op in run.executed)
-        assertThrows(TaskHold::class.java) { run.proposeCalendar(args, afterMidnight, emptyList(), rename) }
+        assertThrows(TaskHold::class.java) { run.proposeCalendar(args, afterMidnight, emptyList()) }
         assertEquals(plan.event, provider.read(run.calendarViewProofs().single())?.details)
         assertEquals(Instant.parse("2026-12-31T01:00:00Z"), provider.rows.values.single().details.start)
         assertEquals(Instant.parse("2026-12-31T01:30:00Z"), provider.rows.values.single().details.end)
@@ -92,7 +145,7 @@ class CalendarCreateRecoveryTest {
         assertEquals(CalendarRecovery.NEVER_DISPATCHED, outcome)
         val cleared = recovered.settleCalendarRecovery(op, requireNotNull(outcome))
         assertTrue(cleared.pending.isEmpty() && cleared.executed.isEmpty() && cleared.calendarViewProofs().isEmpty())
-        assertEquals(parseDeviceCalendarEvent(args, newZone), cleared.proposeCalendar(args, newZone, emptyList(), rename).event)
+        assertEquals(parseDeviceCalendarEvent(args, newZone), cleared.proposeCalendar(args, newZone, emptyList()).event)
         assertThrows(ToolApprovalDenied::class.java) { CalendarCreateApprovals().take(args) }
         for (mode in ApprovalMode.entries) assertEquals(ApprovalDecision.ASK, ToolApprovalPolicy.evaluate(mode, CREATE_CALENDAR, args))
     }
@@ -144,7 +197,7 @@ class CalendarCreateRecoveryTest {
     @Test fun rejectsInvisiblePreviewReorderingAndStalePendingPlans() {
         val ambiguous = Json.parseToJsonElement("""{"title":"Study\u202e2027","date":"tomorrow","time":"09:00"}""").jsonObject
         assertThrows(IllegalArgumentException::class.java) { parseDeviceCalendarEvent(ambiguous, now) }
-        assertThrows(TaskHold::class.java) { base.proposeCalendar(args, afterMidnight, emptyList(), rename) }
+        assertThrows(TaskHold::class.java) { base.proposeCalendar(args, afterMidnight, emptyList()) }
     }
 
     @Test fun displayedAndWrittenTextAreIdenticalOrRejectedBeforeApproval() {
@@ -153,7 +206,7 @@ class CalendarCreateRecoveryTest {
             "location" to JsonPrimitive("desk-review"),
         ))
         val ready = base.copy(pending = emptyMap())
-        val prepared = ready.proposeCalendar(fields, now, listOf("fixture-local-key"), rename)
+        val prepared = ready.proposeCalendar(fields, now, listOf("fixture-local-key"))
         assertEquals(listOf("Task-42", "2026-12-31 09:00 +08:00 → 2026-12-31 09:30 +08:00 · Asia/Shanghai", "desk-review"),
             prepared.previewDetails())
         // The general log redactor is still conservative; only calendar validation distinguishes benign words.
@@ -169,12 +222,12 @@ class CalendarCreateRecoveryTest {
             "prefixsk-proj-fixtureA1B2C3D4E5F6G7H8I9J0K1L2M3", "中文sk-synthetic", "[credential]")
         for (field in listOf("title", "location")) for (value in suspicious) {
             val denied = JsonObject(fields + (field to JsonPrimitive(value)))
-            val failure = assertThrows(StudioExtensionToolException::class.java) {
-                val candidate = ready.proposeCalendar(denied, now, listOf("fixture-local-key"), rename)
+            val failure = assertThrows(CalendarCredentialRejected::class.java) {
+                val candidate = ready.proposeCalendar(denied, now, listOf("fixture-local-key"))
                 approvals.allow(denied, candidate) {}
                 provider.create(approvals.take(denied))
             }
-            assertEquals(rename, failure.message)
+            assertEquals(CALENDAR_SENSITIVE_MODEL_MESSAGE, failure.message)
             assertThrows(ToolApprovalDenied::class.java) { approvals.take(denied) }
         }
         assertEquals(1, provider.writes)
@@ -189,7 +242,7 @@ class CalendarCreateRecoveryTest {
         for ((index, title) in ordinary.withIndex()) {
             val location = ordinary[(index + 1) % ordinary.size]
             val fields = JsonObject(args + mapOf("title" to JsonPrimitive(title), "location" to JsonPrimitive(location)))
-            val plan = ready.proposeCalendar(fields, now, listOf("fixture-local-key"), rename)
+            val plan = ready.proposeCalendar(fields, now, listOf("fixture-local-key"))
             assertEquals(title, plan.previewDetails().first())
             assertEquals(location, plan.previewDetails().last())
             approvals.allow(fields, plan) {}

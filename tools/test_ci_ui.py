@@ -96,6 +96,35 @@ class SelectionGateTest(unittest.TestCase):
             ci_ui.exercise("fixture", cases, "1080x2400", 420, 400, set())
 
 
+    def test_calendar_modal_and_checkpoint_evidence_require_both_languages(self):
+        path = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(ci_ui, "OUTPUT", path))
+        self.enterContext(patch.object(ci_ui, "configure", side_effect=lambda s, d, w, log: log.write_bytes(b"")))
+        self.enterContext(patch.object(ci_ui, "await_launcher"))
+        self.enterContext(redirect_stdout(StringIO()))
+        case = "StudioCalendarConfirmationDeviceTest#absolutePreviewCanBeDeclinedWithoutTouchingTheProvider"
+        calendar_shots = {f"calendar-{part}-{lang}" for part in
+                          ("confirmation", "status-rejected", "status-waiting") for lang in ("en", "zh")}
+        required = ci_ui.SHARED_SHOTS | calendar_shots
+        shots = self.enterContext(patch.object(ci_ui, "screenshots", return_value=set(required)))
+
+        def instrument(command, *, stdout, **kwargs):
+            self.assertEqual(command[command.index("class") + 1], "dev.aah." + case)
+            cls, method = ("dev.aah." + case).split("#")
+            for code in (1, 0):
+                stdout.write((f"INSTRUMENTATION_STATUS: class={cls}\nINSTRUMENTATION_STATUS: test={method}\n"
+                              f"INSTRUMENTATION_STATUS_CODE: {code}\n").encode())
+            stdout.write(b"OK (1 test)\nINSTRUMENTATION_CODE: -1\n")
+            return CompletedProcess(command, 0)
+
+        self.enterContext(patch.object(ci_ui.subprocess, "run", side_effect=instrument))
+        ci_ui.exercise("fixture", [case], "1080x2400", "420", 400, set())
+        for omitted in sorted(calendar_shots):
+            shots.return_value = required - {omitted}
+            with self.assertRaisesRegex(ValueError, omitted):
+                ci_ui.exercise("fixture", [case], "1080x2400", "420", 400, set())
+
+
     def test_seeded_save_case_keeps_separate_log_and_requires_both_artifacts(self):
         path = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.object(ci_ui, "OUTPUT", path))

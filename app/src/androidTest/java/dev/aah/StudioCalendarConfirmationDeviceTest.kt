@@ -80,6 +80,25 @@ class StudioCalendarConfirmationDeviceTest : StudioUiFixture() {
                         assertTrue(answer.await().exceptionOrNull() is ToolApprovalDenied)
                     }
                     assertHostUnchanged()
+                    // Actual task details from reopened offline checkpoints, with opposite host locales.
+                    StudioCalendarConfirmationFixture.showTaskDetails(app, fields).use {
+                        click(expected.getString(R.string.studio_home_tasks))
+                        click(StudioCalendarConfirmationFixture.REJECTED)
+                        val sensitive = R.string.studio_calendar_sensitive_text
+                        scrollTo(expected.getString(sensitive))
+                        assertFalse(current().any { it.matches(other.getString(sensitive)) })
+                        capture("calendar-status-rejected-$shot")
+                        if (activity.resources.configuration.screenWidthDp < 600) click("返回")
+                        click("等我处理")
+                        click(StudioCalendarConfirmationFixture.WAITING)
+                        val waiting = R.string.studio_calendar_waiting_status
+                        scrollTo(expected.getString(waiting))
+                        assertFalse(current().any { it.matches(other.getString(waiting)) })
+                        scrollTo(expected.getString(R.string.studio_calendar_create_title))
+                        assertFalse(current().any { it.matches(other.getString(R.string.studio_calendar_create_title)) })
+                        capture("calendar-status-waiting-$shot")
+                    }
+                    assertHostUnchanged()
                 } finally {
                     instrumentation.runOnMainSync { activity.finish() }
                     instrumentation.waitForIdleSync()
@@ -93,6 +112,7 @@ class StudioCalendarConfirmationDeviceTest : StudioUiFixture() {
             locales.applicationLocales = formerLocales
             instrumentation.waitForIdleSync()
         }
+        StudioCalendarConfirmationFixture.verifyAgendaSelection()
         val intent = StudioCalendarConfirmationFixture.viewIntent(420001)
         assertEquals(Intent.ACTION_VIEW, intent.action)
         assertEquals("${CalendarContract.Events.CONTENT_URI}/420001", intent.dataString)

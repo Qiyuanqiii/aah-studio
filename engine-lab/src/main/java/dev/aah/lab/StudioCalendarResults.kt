@@ -3,7 +3,7 @@ package dev.aah.lab
 import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.ContentUris
-import android.content.Context
+import android.content.res.Resources
 import android.content.Intent
 import android.provider.CalendarContract
 import androidx.activity.ComponentActivity
@@ -16,10 +16,41 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.launch
-internal fun calendarCreatePrompt(context: Context, plan: CalendarApprovalPlan) =
-    StudioApprovalPrompt(context.getString(R.string.studio_calendar_create_title),
-        context.getString(R.string.studio_calendar_create_scope),
+// Exact host record lines are presentation codes, not model prompts or event fields.
+internal const val CALENDAR_APPROVAL_TITLE = "@aah/calendar/approval-title/v1"
+internal const val CALENDAR_APPROVAL_WAIT = "@aah/calendar/approval-wait/v1"
+internal const val CALENDAR_APPROVAL_SCOPE = "@aah/calendar/approval-scope/v1"
+internal const val CALENDAR_SENSITIVE_LOG = "@aah/calendar/rejected-sensitive/v1"
+
+internal fun calendarCreatePrompt(plan: CalendarApprovalPlan) =
+    StudioApprovalPrompt(CALENDAR_APPROVAL_TITLE, CALENDAR_APPROVAL_SCOPE,
         plan.previewDetails(), calendarCreate = true)
+
+// Translate only exact calendar host status/log lines at display time. Never transform user
+// messages, model replies, dates, calendar fields, tool schemas or the recorded tool response.
+internal fun calendarStatusText(resources: Resources, text: String): String {
+    if (!text.contains("@aah/calendar/")) return text
+    return text.splitToSequence('\n').joinToString("\n") { line ->
+        val id = when (line) {
+            CALENDAR_APPROVAL_TITLE -> R.string.studio_calendar_create_title
+            CALENDAR_APPROVAL_WAIT -> R.string.studio_calendar_waiting_status
+            CALENDAR_SENSITIVE_LOG -> R.string.studio_calendar_sensitive_text
+            else -> null
+        }
+        if (id == null) line else resources.getString(id)
+    }
+}
+
+internal fun StudioTaskExecution.waitForApproval(prompt: StudioApprovalPrompt) = checkpoint {
+    it.copy(phase = RunPhase.WAITING, step = prompt.title,
+        reason = if (prompt.calendarCreate) CALENDAR_APPROVAL_WAIT else "等待确认 · " + prompt.title)
+}
+
+internal fun StudioTaskExecution.recordRunnerLine(detail: String) = checkpoint {
+    val logged = it.note(detail)
+    if (it.phase == RunPhase.WAITING) logged else logged.copy(step = detail.lineSequence().first().take(110),
+        stepProjectId = null)
+}
 
 internal fun calendarEventViewIntent(rowId: Long): Intent =
     Intent(Intent.ACTION_VIEW, ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, rowId))

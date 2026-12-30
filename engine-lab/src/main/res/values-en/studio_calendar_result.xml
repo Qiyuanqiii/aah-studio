@@ -10,4 +10,5 @@
     <string name="studio_calendar_allow_once">Allow this event</string>
     <string name="studio_calendar_decline">Do not create</string>
     <string name="studio_calendar_sensitive_text">The event title or location appears to contain a credential. Rename it with ordinary text before confirming; no event was created.</string>
+    <string name="studio_calendar_waiting_status">Waiting for this calendar confirmation</string>
 </resources>

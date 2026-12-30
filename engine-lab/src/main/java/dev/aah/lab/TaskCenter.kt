@@ -265,7 +265,7 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
                 StudioPublicWorkRecordCard(id, publicWork, workExpanded, { workExpanded = it },
                     readPage = reader, knownSavedWork = saved, actualAttempt = run?.attempt)
         }
-        if (reason.isNotBlank() && !item.phase.ended) Text(reason)
+        if (reason.isNotBlank() && !item.phase.ended) Text(calendarStatusText(LocalResources.current, reason))
         val resume = !missingAttachments && !needsReview && item.phase.group == 1 &&
             item.status == StudioTaskStatus.RUNNING && active?.record?.changeId != id
         if (resume && run?.kind == RunKind.MODEL && run.approval != ApprovalMode.REQUEST) {
@@ -300,8 +300,8 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
         }
         if (run != null) key(id) { StudioCalendarResults(run) }
         if (linked?.isFailure == true) Text("无法读取关联作品", color = colors.error)
-        if (reason.isNotBlank() && item.phase.ended) SelectionContainer { Text(reason) }
-        if (!item.phase.ended) step?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        if (reason.isNotBlank() && item.phase.ended) SelectionContainer { Text(calendarStatusText(LocalResources.current, reason)) }
+        if (!item.phase.ended) step?.let { Text(calendarStatusText(LocalResources.current, it), style = MaterialTheme.typography.bodyMedium) }
         if (clipped || plan != null || criteria != null) {
             val title = if (plan != null) "开发计划" else "任务要求"
             ToolRow(title, StudioSymbol.Files, { viewer = title })
@@ -360,7 +360,7 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
                     } else if (log && run != null) {
                         run.fact("preflight")?.let { Text(it, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
                         run.executed.values.distinct().forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                        if (run.log.isNotBlank()) Text(item.displayTaskLog(), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                        if (run.log.isNotBlank()) Text(calendarStatusText(LocalResources.current, item.displayTaskLog()), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
                     } else {
                         Text(item.task)
                         if (criteria != null) {

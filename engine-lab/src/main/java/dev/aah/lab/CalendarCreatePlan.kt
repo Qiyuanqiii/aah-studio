@@ -83,13 +83,13 @@ internal class CalendarApprovalPlan private constructor(val event: DeviceCalenda
     fun previewDetails() = listOfNotNull(event.title, event.rangeText(), event.location)
 
     companion object {
-        fun prepare(args: JsonObject, clock: Clock, knownCredentials: List<String>, sensitiveMessage: String): CalendarApprovalPlan {
+        fun prepare(args: JsonObject, clock: Clock, knownCredentials: List<String>): CalendarApprovalPlan {
             val event = parseDeviceCalendarEvent(args, clock)
             if (listOfNotNull(event.title, event.location).any { value ->
                     hasCalendarCredential(value) ||
                         knownCredentials.any { it.isNotEmpty() && value.contains(it) } ||
                         value.contains("[credential]", ignoreCase = true)
-                }) throw StudioExtensionToolException(sensitiveMessage)
+                }) throw CalendarCredentialRejected()
             return CalendarApprovalPlan(event)
         }
     }
@@ -112,6 +112,10 @@ internal fun isCalendarEventId(value: String): Boolean = try {
 }
 
 internal const val CREATE_CALENDAR = "create_calendar_event"
+// The model-facing error is stable and actionable regardless of UI language.
+internal const val CALENDAR_SENSITIVE_MODEL_MESSAGE =
+    "The event title or location appears to contain a credential. Use an ordinary description; no event was created."
+internal class CalendarCredentialRejected : java.io.IOException(CALENDAR_SENSITIVE_MODEL_MESSAGE)
 internal const val CALENDAR_RESERVED = "reserved-v1" // No provider write could have started.
 internal fun calendarProofKey(operation: String) = "calendarCreate:$operation"
 

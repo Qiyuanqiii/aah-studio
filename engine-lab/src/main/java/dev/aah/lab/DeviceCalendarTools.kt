@@ -20,6 +20,20 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 internal const val AAH_LOCAL_CALENDAR_NAME = "AAH"
+private const val EVENT_UID_PREFIX = "aah-calendar/"
+
+internal data class CalendarQuery(val selection: String, val arguments: Array<String>)
+internal fun calendarEventQuery(calendarId: Long, criteria: String?, arguments: Array<String>): CalendarQuery {
+    val scope = "${Events.CALENDAR_ID}=? AND ${Events.UID_2445} LIKE ?"
+    return CalendarQuery(if (criteria == null) scope else "$scope AND ($criteria)",
+        arrayOf(calendarId.toString(), "$EVENT_UID_PREFIX%", *arguments))
+}
+
+// Agenda browsing includes tentative events, but independent proof checks still
+// demand a unique confirmed timed row before reuse, recovery, or external view.
+internal fun calendarAgendaQuery(calendarId: Long) = calendarEventQuery(calendarId,
+    "${Events.DELETED}=0 AND ${Events.STATUS} IN (?,?)",
+    arrayOf(Events.STATUS_CONFIRMED.toString(), Events.STATUS_TENTATIVE.toString()))
 
 internal class DeviceCalendarTools(
     context: Context,
@@ -147,8 +161,7 @@ internal class DeviceCalendarTools(
     }
 
     private fun list(): String {
-        val events = localCalendarId()?.let { queryEvents(it, criteria = "${Events.DELETED}=0 AND ${Events.STATUS}=?",
-            arguments = arrayOf(Events.STATUS_CONFIRMED.toString()), limit = LIST_LIMIT + 1) }.orEmpty()
+        val events = localCalendarId()?.let { queryEvents(calendarAgendaQuery(it), limit = LIST_LIMIT + 1) }.orEmpty()
         return buildJsonObject {
             put("status", "listed")
             put("calendar", AAH_LOCAL_CALENDAR_NAME)
@@ -192,12 +205,12 @@ internal class DeviceCalendarTools(
         criteria: String? = null,
         arguments: Array<String> = emptyArray(),
         limit: Int = Int.MAX_VALUE,
-    ): List<CalendarRow> {
-        val scope = "${Events.CALENDAR_ID}=? AND ${Events.UID_2445} LIKE ?"
+    ): List<CalendarRow> = queryEvents(calendarEventQuery(calendarId, criteria, arguments), limit)
+
+    private fun queryEvents(query: CalendarQuery, limit: Int): List<CalendarRow> {
         val cursor = resolver.query(
             Events.CONTENT_URI, EVENT_COLUMNS,
-            if (criteria == null) scope else "$scope AND ($criteria)",
-            arrayOf(calendarId.toString(), "$EVENT_UID_PREFIX%", *arguments),
+            query.selection, query.arguments,
             "${Events.DTSTART} DESC, ${Events._ID} DESC",
         ) ?: throw StudioExtensionToolException("Android 日历服务未返回日程")
         return cursor.use {
@@ -246,7 +259,6 @@ internal class DeviceCalendarTools(
 
     private companion object {
         val calendarMutex = Mutex()
-        const val EVENT_UID_PREFIX = "aah-calendar/"
         const val LIST_LIMIT = 20
         val EVENT_COLUMNS = arrayOf(
             Events._ID, Events.UID_2445, Events.TITLE, Events.EVENT_LOCATION,
