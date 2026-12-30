@@ -150,7 +150,7 @@ internal class StudioQueue(
         }
         // Recovery can finish after this activity has gone into the background.
         // Only the currently attached foreground host may wake the service.
-        activity.lifecycle.onStudioQueueResumed { if (screen.get() === activity) start() }
+        activity.lifecycle.onStudioQueueResumed { onForegroundOpportunity(activity) }
     }
 
     private suspend fun restoreTasks() {
@@ -178,11 +178,17 @@ internal class StudioQueue(
         }
     }
 
-    fun host(): CodingActivity = screen.get()?.takeUnless { it.isDestroyed || it.isFinishing }
-        ?: throw TaskHold(RunPhase.WAITING, "请返回 AAH 继续")
-    fun foreground(): CodingActivity = host().takeIf {
-        it.lifecycle.currentState == Lifecycle.State.RESUMED && !app.getSystemService(KeyguardManager::class.java).isKeyguardLocked
-    } ?: throw TaskHold(RunPhase.WAITING, "请在前台重新确认")
+    private fun attachedHost() = screen.get()?.takeUnless { it.isDestroyed || it.isFinishing }
+    private fun canUseForeground(host: CodingActivity) = host.lifecycle.currentState == Lifecycle.State.RESUMED &&
+        !app.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    fun host(): CodingActivity = attachedHost() ?: throw TaskHold(RunPhase.WAITING, "请返回 AAH 继续")
+    fun foreground(): CodingActivity = host().takeIf(::canUseForeground)
+        ?: throw TaskHold(RunPhase.WAITING, "请在前台重新确认")
+
+    fun onForegroundOpportunity(host: CodingActivity) {
+        if (screen.get() === host) start()
+    }
 
     @Volatile private var clock: RunClock? = null
     private fun publish(item: StudioTaskRecord) {
@@ -221,15 +227,12 @@ internal class StudioQueue(
     // A submission may arrive while attach is registering older on-disk jobs on the main thread.
     fun next() = if (startup.restoring) null else nextStudioQueued(jobs.values)
 
-    fun start() {
-        if (!startup.requestService { active.value == null && next() != null }) return
-        try {
-            foreground()
-            checkNotNull(app.startForegroundService(Intent(app, StudioTaskService::class.java)))
-        } catch (e: RuntimeException) {
-            stopForSystem("系统暂不允许后台执行，请返回前台继续")
-        }
-    }
+    fun start() = startup.startWithForeground(
+        workReady = { active.value == null && next() != null },
+        hostReady = { attachedHost()?.let(::canUseForeground) == true },
+        launch = { checkNotNull(app.startForegroundService(Intent(app, StudioTaskService::class.java))) },
+        onRejected = { stopForSystem("系统暂不允许后台执行，请返回前台继续") },
+    )
 
     fun stopForSystem(reason: String) {
         startup.clearRequest()

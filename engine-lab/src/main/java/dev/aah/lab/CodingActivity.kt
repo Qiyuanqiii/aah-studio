@@ -1279,6 +1279,8 @@ open class CodingActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         wallpaperController?.setFocused(hasFocus)
         super.onWindowFocusChanged(hasFocus)
+        // Unlocking or returning from a system overlay need not produce another ON_RESUME.
+        if (hasFocus) queue.onForegroundOpportunity(this)
     }
 
     override fun onWindowAttributesChanged(params: WindowManager.LayoutParams) {
