@@ -2,9 +2,11 @@ package dev.aah.lab
 
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -29,9 +31,11 @@ internal data class StudioConversationPage(
     val incomplete: Boolean = false,
 )
 internal data class StudioPublicWorkCursor(val attempt: Int, val rowId: Long?)
+internal data class StudioDeviceWorkHead(val attempt: Int, val step: StudioPublicWorkStep?)
 internal data class StudioPublicWorkPage(
     val attempts: List<StudioPublicWorkAttempt>,
     val before: StudioPublicWorkCursor?,
+    val deviceHead: StudioDeviceWorkHead? = null,
 )
 
 internal data class StudioDisplayScopeMove(
@@ -181,14 +185,17 @@ internal class StudioConversationLedger(private val root: File) {
             val nextFile = workRow(directory, attempt, successor)
             nextFile.readLedger()?.let { writes[nextFile] = it.relink(step.id) }
         }
-        if (former == null || step.id > lastRow) {
-            writeAttemptIndex(writes, directory, attempt, maxOf(step.id, lastRow), former, latestAttempt)
+        val oldDevice = former?.positiveLong("deviceRow")
+        val deviceRow = if (step.kind.isDeviceAction) maxOf(oldDevice ?: 0L, step.id) else oldDevice
+        if (former == null || step.id > lastRow || deviceRow != oldDevice) {
+            writeAttemptIndex(writes, directory, attempt, maxOf(step.id, lastRow), former, latestAttempt,
+                deviceRow = deviceRow)
         }
         directory.commitLedger(writes, sync = false)
     }
 
     fun finishAttempt(record: StudioTaskRecord, attempt: Int, outcome: StudioPublicWorkState) {
-        if (attempt <= 0 || outcome.pending || outcome == StudioPublicWorkState.OBSERVED) return
+        if (attempt <= 0 || !outcome.isAttemptOutcome) return
         val directory = workDirectory(session(record.scope, record.sessionId), record.changeId)
         val latestAttempt = workHead(directory)
         val former = readAttempt(directory, attempt)
@@ -264,11 +271,35 @@ internal class StudioConversationLedger(private val root: File) {
         val attempts = ArrayList<StudioPublicWorkAttempt>()
         var remaining = limit.coerceIn(1, 64)
         val seenAttempts = hashSetOf<Int>()
+        var deviceRow: Long? = null
+        fun page(next: StudioPublicWorkCursor?): StudioPublicWorkPage {
+            val visible = attempts.asReversed()
+            val device = if (before == null && latest != null) {
+                // At most one extra row read, using only a row ID committed with the row.
+                // This optional read is not part of the requested page's linked rows. A bad
+                // off-page receipt cannot make an otherwise readable page/cursor unavailable.
+                val indexed = deviceRow?.let { id ->
+                    try {
+                        workRow(directory, latest, id).readLedger()?.step()
+                    } catch (_: SerializationException) {
+                        null
+                    } catch (_: IOException) {
+                        null
+                    }
+                }?.takeIf { it.id == deviceRow && it.kind.isDeviceAction }
+                val onPage = visible.firstOrNull { it.number == latest }?.steps?.lastOrNull { it.kind.isDeviceAction }
+                StudioDeviceWorkHead(latest, listOfNotNull(indexed, onPage).maxByOrNull { it.id })
+            } else null
+            return StudioPublicWorkPage(visible, next, device)
+        }
         while (attempt != null && remaining > 0 && attempt > 0 && seenAttempts.add(attempt)) {
             val currentAttempt = attempt
             val meta = readAttempt(directory, currentAttempt) ?: break
+            if (before == null && latest == currentAttempt) {
+                deviceRow = meta.positiveLong("deviceRow")?.takeIf { it <= (meta.positiveLong("row") ?: 0L) }
+            }
             val outcome = meta.ledgerText("outcome")?.let { safeEnum<StudioPublicWorkState>(it) }
-                ?.takeUnless { it.pending || it == StudioPublicWorkState.OBSERVED }
+                ?.takeIf { it.isAttemptOutcome }
             var rowId = rowCursor ?: meta.positiveLong("row")
             val steps = ArrayList<StudioPublicWorkStep>()
             while (rowId != null && remaining > 0) {
@@ -285,14 +316,13 @@ internal class StudioConversationLedger(private val root: File) {
             }
             if (steps.isNotEmpty() || outcome != null) attempts += StudioPublicWorkAttempt(currentAttempt, steps.asReversed(), outcome)
             if (remaining == 0 && rowId != null)
-                return StudioPublicWorkPage(attempts.asReversed(), StudioPublicWorkCursor(currentAttempt, rowId))
+                return page(StudioPublicWorkCursor(currentAttempt, rowId))
             if (steps.isEmpty()) remaining--
             val previous = meta.positiveInt("previous")?.takeIf { it < currentAttempt }
             attempt = previous
             rowCursor = null
         }
-        return StudioPublicWorkPage(attempts.asReversed(),
-            attempt?.takeIf { remaining == 0 && it !in seenAttempts }?.let { StudioPublicWorkCursor(it, null) })
+        return page(attempt?.takeIf { remaining == 0 && it !in seenAttempts }?.let { StudioPublicWorkCursor(it, null) })
     }
 
     /** The pre-ledger store retains some authentic safe rows and complete user/assistant pairs. */
@@ -340,7 +370,7 @@ internal class StudioConversationLedger(private val root: File) {
             val meta = readAttempt(directory, number) ?: continue
             val previousAttempt = previous
             attemptMeta(directory, number).writeLedger(attemptIndex(meta.positiveLong("row"),
-                meta.ledgerText("outcome"), previousAttempt), sync = false)
+                meta.ledgerText("outcome"), previousAttempt, meta.positiveLong("deviceRow")), sync = false)
             previous = number
         }
         val latest = previous ?: return null
@@ -361,14 +391,16 @@ internal class StudioConversationLedger(private val root: File) {
         // Older writers could leave an authentic row unlinked even with a readable meta file.
         // The marker is written last, so a crash during this one-time repair can be retried.
         var priorRow: Long? = null
+        var deviceRow: Long? = null
         for (id in rows) {
             val file = workRow(directory, number, id)
             val data = file.readLedger() ?: continue
+            if (data.step()?.let { it.id == id && it.kind.isDeviceAction } == true) deviceRow = id
             if (data.positiveLong("previous") != priorRow) file.writeLedger(data.relink(priorRow), sync = false)
             priorRow = id
         }
         val previous = existing?.positiveInt("previous") ?: storedAttemptIds(directory).lastOrNull { it < number }
-        val rebuilt = attemptIndex(priorRow, existing?.ledgerText("outcome"), previous)
+        val rebuilt = attemptIndex(priorRow, existing?.ledgerText("outcome"), previous, deviceRow)
         path.writeLedger(rebuilt)
         return rebuilt
     }
@@ -392,18 +424,19 @@ internal class StudioConversationLedger(private val root: File) {
         old: JsonObject?,
         latest: Int?,
         outcome: String? = old?.ledgerText("outcome"),
+        deviceRow: Long? = old?.positiveLong("deviceRow"),
     ) {
         val meta = attemptMeta(directory, attempt)
         val peers = if (old == null && latest != null && attempt < latest) storedAttemptIds(directory) else emptyList()
         val previous = old?.positiveInt("previous") ?: latest?.takeIf { it < attempt }
             ?: peers.lastOrNull { it < attempt }
-        writes[meta] = attemptIndex(row, outcome, previous)
+        writes[meta] = attemptIndex(row, outcome, previous, deviceRow)
         if (latest == null || attempt > latest) {
             writes[File(directory, "head.json")] = workIndex(attempt)
         } else peers.firstOrNull { it > attempt }?.let { successor ->
             val nextFile = attemptMeta(directory, successor)
             readAttempt(directory, successor)?.let {
-                writes[nextFile] = attemptIndex(it.positiveLong("row"), it.ledgerText("outcome"), attempt)
+                writes[nextFile] = attemptIndex(it.positiveLong("row"), it.ledgerText("outcome"), attempt, it.positiveLong("deviceRow"))
             }
         }
     }
@@ -418,9 +451,10 @@ internal class StudioConversationLedger(private val root: File) {
         put("attempt", attempt)
     }
 
-    private fun attemptIndex(row: Long?, outcome: String?, previous: Int?) = buildJsonObject {
+    private fun attemptIndex(row: Long?, outcome: String?, previous: Int?, deviceRow: Long? = null) = buildJsonObject {
         put("links", LEDGER_LINK_VERSION)
         row?.let { put("row", it) }
+        deviceRow?.let { if (row != null && it <= row) put("deviceRow", it) }
         outcome?.let { put("outcome", it) }
         previous?.let { put("previous", it) }
     }
@@ -523,7 +557,7 @@ private fun JsonObject.step(): StudioPublicWorkStep? {
     val id = positiveLong("id") ?: return null
     val kind = ledgerText("kind")?.let { safeEnum<StudioPublicWorkKind>(it) } ?: return null
     val state = ledgerText("state")?.let { safeEnum<StudioPublicWorkState>(it) } ?: return null
-    if (state.pending || state == StudioPublicWorkState.OBSERVED && kind != StudioPublicWorkKind.VERIFY_UI) return null
+    if (!state.isStoredStepFor(kind)) return null
     val tests = positiveInt("tests")
     val failures = (get("failures") as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
     val junit = if (kind.acceptsJUnitCounts && tests != null && failures != null)

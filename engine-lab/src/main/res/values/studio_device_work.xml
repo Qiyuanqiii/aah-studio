@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="studio_device_work_open">打开指定应用</string>
+  <string name="studio_device_work_click">操作指定应用中的控件</string>
+  <string name="studio_device_work_set_alarm">在系统时钟中设置闹钟</string>
+  <string name="studio_device_work_cancel_alarm">在系统时钟中取消闹钟</string>
+  <string name="studio_device_work_add_event">在 AAH 本地日历中添加日程</string>
+  <string name="studio_device_work_cancel_event">从 AAH 本地日历移除日程</string>
+  <string name="studio_device_work_submitted">仅已提交</string>
+  <string name="studio_device_work_heading">执行时回执 · %1$s</string>
+  <string name="studio_device_work_opened">执行时已核实：指定应用的窗口已在前台出现。</string>
+  <string name="studio_device_work_clicked">执行时已核实：点击后出现了预期文字。</string>
+  <string name="studio_device_work_alarm_on">执行时已核实：时钟已在指定时间启用闹钟。</string>
+  <string name="studio_device_work_alarm_off">执行时已核实：指定闹钟已取消或已关闭。</string>
+  <string name="studio_device_work_event_present">执行时已核实：AAH 本地日历中已有这项日程。</string>
+  <string name="studio_device_work_event_absent">执行时已核实：AAH 本地日历中已没有这项日程。</string>
+  <string name="studio_device_work_open_handoff">已交给系统打开，未确认应用是否出现在前台。</string>
+  <string name="studio_device_work_tap_submitted">点击已提交，未观察到预期变化。</string>
+  <string name="studio_device_work_unknown">结果未核实；不能据此判断操作是否生效。</string>
+  <string name="studio_device_work_check_alarm">需要你查看系统时钟，确认闹钟状态。</string>
+  <string name="studio_device_work_waiting">等待确认，尚无设备结果。</string>
+  <string name="studio_device_work_running">正在执行，尚无设备结果。</string>
+  <string name="studio_device_work_failed">工具报告执行失败，设备状态未确认。</string>
+  <string name="studio_device_work_stopped">步骤已停止，设备状态未确认。</string>
+</resources>

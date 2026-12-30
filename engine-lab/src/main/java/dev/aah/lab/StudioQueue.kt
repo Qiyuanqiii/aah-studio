@@ -18,7 +18,11 @@ import kotlinx.coroutines.flow.update
 private const val PUBLIC_WORK_CHECKPOINT_MILLIS = 1_500L
 private const val TIME_BUDGET_EXHAUSTED = "有效运行时间已用完"
 
-internal data class StudioLiveProgress(val changeId: String, val attempt: Int, val snapshot: StudioLiveSnapshot)
+internal data class StudioLiveProgress(val changeId: String, val attempt: Int, val snapshot: StudioLiveSnapshot) {
+    // Check the tags on the consuming frame, including before the next flow emission.
+    fun snapshotFor(changeId: String, attempt: Int?): StudioLiveSnapshot? =
+        snapshot.takeIf { this.changeId == changeId && this.attempt == attempt }
+}
 
 /** Holds the live presentation for one attempt; only the typed public projection can be saved. */
 private class StudioLiveAttempt(val task: StudioTaskExecution, val attempt: Int, val timeline: StudioTaskTimeline) {

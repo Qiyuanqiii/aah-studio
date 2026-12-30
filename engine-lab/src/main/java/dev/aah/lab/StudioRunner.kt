@@ -124,11 +124,15 @@ internal class StudioRunner(
         }
     }
 
-    private fun startToolTimeline(name: String, projectId: String? = null): (JsonObject?) -> Unit {
+    private fun startToolTimeline(name: String, projectId: String? = null): (JsonObject?) -> Unit =
+        observeToolTimeline(name, projectId, null)
+
+    private fun observeToolTimeline(name: String, projectId: String?, device: StudioDeviceAction?): (JsonObject?) -> Unit {
         val live = timeline ?: return {}
-        val id = live.begin(studioToolTimelineLabel(name), StudioTimelineState.RUNNING, projectId)
+        val id = live.begin(device?.kind?.title ?: studioToolTimelineLabel(name), StudioTimelineState.RUNNING, projectId)
         return { result ->
-            val (status, detail, junit) = studioToolTimelineOutcome(name, result)
+            val (status, detail, junit) = if (device == null) studioToolTimelineOutcome(name, result)
+                else StudioTimelineOutcome(device.hostOutcome(result))
             live.finish(id, status, detail, junit)
         }
     }
@@ -650,7 +654,8 @@ internal class StudioRunner(
                     continueRepair = development::continueRepair,
                     currentUserAdjustment = { TEST_ONLY_MODEL_UPDATE.takeIf { state.testsOnly } },
                     admitTool = execution::enforceLiveToolScope,
-                    toolStarted = ::startToolTimeline,
+                    // Bind presentation to this turn's actual built-in registration, never a model or MCP name.
+                    toolStarted = { name -> observeToolTimeline(name, null, StudioDeviceAction.registered(name, deviceNames)) },
                     onToolResult = reportToolResult,
                     authorizeTool = authorize)
                 if (state.testsOnly) {

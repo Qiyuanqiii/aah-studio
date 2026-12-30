@@ -40,7 +40,6 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
@@ -211,13 +210,10 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
     val id = item.changeId
     val active by queue.active.collectAsState()
     val attempt = run?.attempt
-    val publicProgress = remember(queue, id, attempt) {
-        queue.liveProgress.map { progress ->
-            progress?.takeIf { it.changeId == id && it.attempt == attempt }?.snapshot?.rows
-        }.distinctUntilChanged()
-    }
-    val rows by publicProgress.collectAsState(initial = null)
-    val live = rows?.takeIf { LocalStudioActive.current }?.let { StudioLiveSnapshot(rows = it) }
+    // Collect only work-row changes; still check tags in this frame before rendering.
+    val workProgress = remember(queue) { queue.liveProgress.distinctWorkRows() }
+    val progress by workProgress.collectAsState(initial = null)
+    val live = progress?.snapshotFor(id, attempt)?.takeIf { LocalStudioActive.current }
     val publicWork = item.publicWorkForConversation(live)
     var workExpanded by remember(id) { mutableStateOf(false) }
     var strict by rememberSaveable(id) { mutableStateOf(false) }
@@ -265,7 +261,7 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
             val saved = StudioSavedWorkExists(id, reader, publicWork.isNotEmpty())
             if (publicWork.isNotEmpty() || saved)
                 StudioPublicWorkRecordCard(id, publicWork, workExpanded, { workExpanded = it },
-                    readPage = reader, knownSavedWork = saved)
+                    readPage = reader, knownSavedWork = saved, actualAttempt = run?.attempt)
         }
         if (reason.isNotBlank() && !item.phase.ended) Text(reason)
         val resume = !missingAttachments && !needsReview && item.phase.group == 1 &&

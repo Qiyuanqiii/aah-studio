@@ -3,6 +3,7 @@ package dev.aah;
 import android.content.Context;
 import dev.aah.lab.ModelReasoningEffort;
 import dev.aah.lab.ModelVault;
+import dev.aah.lab.StudioDeviceAction;
 import dev.aah.lab.StudioLiveProgress;
 import dev.aah.lab.StudioQueue;
 import dev.aah.lab.ProviderSettings;
@@ -188,6 +189,42 @@ final class StudioPublicWorkRecordFixture {
         finish(isolated, isolatedSteps, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED, isolatedReply);
         vault.save(new ProviderSettings(ENDPOINT, MODEL, "synthetic-no-real-key", ModelReasoningEffort.DEFAULT, null));
         return file;
+    }
+
+    static final String DEVICE_RECEIPT_TITLE = "设备回执离线示例";
+
+    /** Add only to the exact disposable profile already seeded by the dedicated message fixture. */
+    static void addDeviceReceiptExample(Context context, boolean seed) throws Exception {
+        var profile = new ModelVault(context).load();
+        var file = new File(context.getFilesDir(), "studio-task.json");
+        if (profile == null || !ENDPOINT.equals(profile.getBase()) || !MODEL.equals(profile.getModel())
+                || !"synthetic-no-real-key".equals(profile.getKey()) || !file.isFile()) {
+            throw new IllegalStateException("Existing isolated offline fixture required");
+        }
+        String before = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+        if (!before.contains(ISOLATED) || before.contains(DEVICE_RECEIPT_TITLE) == seed) {
+            throw new IllegalStateException("Not the isolated device-receipt fixture for this pass");
+        }
+        if (!seed) return; // read the existing isolated record, never dispatch or create it again
+        var store = new StudioTaskStore(file);
+        var execution = start(context, store, DEVICE_RECEIPT_TITLE);
+        var timeline = new StudioTaskTimeline(entry -> {
+            store.recordDisplayWork(execution.getRecord(), 1, entry);
+            return Unit.INSTANCE;
+        });
+        String pkg = "org.example.syntheticprivate";
+        for (String status : new String[] {"OPENED", "OPEN_NOT_VERIFIED", "HANDED_OFF"}) {
+            var action = StudioDeviceAction.OPEN;
+            long row = timeline.begin(action.getKind().getTitle(), StudioTimelineState.RUNNING);
+            String payload = new JSONObject().put("status", status).put("app", pkg)
+                    .put("returned_to_aah", false).toString();
+            String wire = new JSONObject().put("success", true).put("contentItems", new org.json.JSONArray()
+                    .put(new JSONObject().put("type", "inputText").put("text", payload))).toString();
+            var state = action.hostOutcome((JsonObject) Json.Default.parseToJsonElement(wire));
+            if (!timeline.finish(row, state)) throw new IllegalStateException("Missing device receipt");
+        }
+        finish(execution, timeline, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED, "离线示例已保存。");
+        if (new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).contains(pkg)) throw new IllegalStateException("Private target leaked");
     }
 
     static LiveChronicle workWhileOpen(Context context) throws Exception {

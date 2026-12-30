@@ -5,7 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal enum class StudioTimelineState { WAITING, RUNNING, PASSED, FAILED, CANCELLED, UNCONFIRMED, OBSERVED }
+internal enum class StudioTimelineState { WAITING, RUNNING, PASSED, FAILED, CANCELLED, UNCONFIRMED, OBSERVED, SUBMITTED, NEEDS_ATTENTION }
 
 internal data class StudioTimelineEntry(
     val id: Long,
@@ -82,7 +82,11 @@ internal class StudioTaskTimeline @JvmOverloads constructor(
         val id = ++lastRow
         val existing = current.value.rows
         val retained = if (existing.size >= MAX_ROWS) {
-            val drop = existing.indexOfFirst { it.state.terminal }.takeIf { it >= 0 } ?: 0
+            // Keep one latest device receipt even when ordinary steps rotate the live preview.
+            // Its row ID is unchanged and older rows remain available in the existing paged ledger.
+            val protected = existing.indexOfLast { StudioPublicWorkKind.forHostTitle(it.label)?.isDeviceAction == true }
+            val drop = existing.indices.firstOrNull { it != protected && existing[it].state.terminal }
+                ?: existing.indices.first { it != protected }
             existing.filterIndexed { index, _ -> index != drop }
         } else existing
         val row = StudioTimelineEntry(id, label.oneLine(MAX_LABEL_CHARS), status,
@@ -159,7 +163,8 @@ internal class StudioTaskTimeline @JvmOverloads constructor(
 
 private val StudioTimelineState.terminal: Boolean
     get() = this == StudioTimelineState.PASSED || this == StudioTimelineState.FAILED ||
-        this == StudioTimelineState.CANCELLED || this == StudioTimelineState.UNCONFIRMED || this == StudioTimelineState.OBSERVED
+        this == StudioTimelineState.CANCELLED || this == StudioTimelineState.UNCONFIRMED || this == StudioTimelineState.OBSERVED ||
+        this == StudioTimelineState.SUBMITTED || this == StudioTimelineState.NEEDS_ATTENTION
 
 private fun String.boundedText(limit: Int): String {
     val end = minOf(length, limit)
