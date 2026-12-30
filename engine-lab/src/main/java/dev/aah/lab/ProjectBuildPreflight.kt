@@ -13,6 +13,7 @@ internal data class ProjectBuildPreflight(
     val showSetup: Boolean = false,
     val checkedGradle: String? = null,
     val unindexed: List<String> = emptyList(), // Local dialog only. Never include coordinates in summary.
+    val workerMissing: Boolean = false, // An absent worker package, not a wrapper or cache failure.
 ) {
     val summary get() = "$title。$nextStep"
 
@@ -59,7 +60,7 @@ internal fun checkGradleBuild(
 ): ProjectBuildPreflight {
     when (install) {
         WorkerInstall.MISSING -> return ProjectBuildPreflight("未安装 Gradle 构建器",
-            "请安装与 AAH 同签名、包含工具链的「AAH Gradle 构建」，并在其中导入本工程的离线依赖 ZIP。")
+            "请安装与 AAH 同签名、包含工具链的「AAH Gradle 构建」，并在其中导入本工程的离线依赖 ZIP。", workerMissing = true)
         WorkerInstall.SIGNATURE_MISMATCH -> return ProjectBuildPreflight("Gradle 构建器与 AAH 签名不一致",
             "请使用与当前 AAH 配套且同签名的构建器。不会把工程交给此安装包。")
         WorkerInstall.UNKNOWN -> return ProjectBuildPreflight.unknown
@@ -133,7 +134,30 @@ private val englishAction = Regex(
 internal fun buildRequestText(part: String): String = part.trim().replace(spaces, " ")
     .replace(quotedLabel, "").replace(documentedExample, "").replace("`", "")
 
-internal fun StudioTaskRecord.needsProjectBuild(): Boolean {
+// Only the missing-worker gate needs this extra case. A build selector in the user's text is
+// not evidence for any particular Gradle project directory or offline dependency.
+private val instructionBoundary = Regex("""(?:\.(?=\s)|;|\r?\n)\s*""")
+private val fileEditRestriction = Regex(
+    """(?:do not|don't) (?:edit|change|modify) (?:the )?(?:[\w-]+/)*(?:(?:build|settings)\.gradle(?:\.kts)?|gradle\.properties|README(?:\.md)?)""",
+    RegexOption.IGNORE_CASE,
+)
+private val plainBuildAction = Regex(
+    """(?i:run) (?:(?i:(?:the )?tests)|(?:\./gradlew )?:[A-Za-z][A-Za-z0-9_-]{0,63}:(?:test|build))|""" +
+        """(?i:build (?:the |this )?(?:app|project))""",
+)
+
+private fun buildWithFileRestriction(task: String): Boolean {
+    if (task.length > 512) return false
+    val parts = instructionBoundary.split(task.trim().removeSuffix("."), limit = 3)
+    if (parts.size != 2) return false
+    val (first, second) = parts.map(String::trim)
+    return fileEditRestriction.matches(first) && plainBuildAction.matches(second) ||
+        plainBuildAction.matches(first) && fileEditRestriction.matches(second)
+}
+
+internal fun StudioTaskRecord.needsProjectBuild(): Boolean = hasBuildIntent(workerMissing = false)
+
+private fun StudioTaskRecord.hasBuildIntent(workerMissing: Boolean): Boolean {
     val current = run ?: return false
     if (current.kind == RunKind.BUILD) return true
     if (current.kind != RunKind.MODEL) return false
@@ -143,6 +167,7 @@ internal fun StudioTaskRecord.needsProjectBuild(): Boolean {
         "apk", "install", "verify" -> return true
         "source", "files" -> return false
     }
+    if (workerMissing && buildWithFileRestriction(task)) return true
     return clauses.split(task).any { part ->
         val text = buildRequestText(part)
         !noExecution.containsMatchIn(text) && (buildDelivery.containsMatchIn(text) || runTests.containsMatchIn(text) ||
@@ -152,5 +177,5 @@ internal fun StudioTaskRecord.needsProjectBuild(): Boolean {
 
 internal fun StudioTaskRecord.checkBuildPrerequisites(result: ProjectBuildPreflight, report: (String) -> Unit) {
     if (result.blocked || result.unindexed.isNotEmpty() || run?.kind == RunKind.BUILD) report("构建预检 · ${result.summary}")
-    if (result.blocked && needsProjectBuild()) result.requireBuild()
+    if (result.blocked && hasBuildIntent(workerMissing = result.workerMissing)) result.requireBuild()
 }
