@@ -227,18 +227,45 @@ internal fun StudioSavedWorkExists(id: String, readPage: StudioWorkPageReader?, 
     return exists
 }
 
+/** One bounded read shared by the folded receipt and expanded latest page. */
+@Composable
+internal fun StudioReadWorkHead(
+    changeId: String,
+    actualAttempt: Int?,
+    preview: StudioPublicWorkAttempt?,
+    readPage: StudioWorkPageReader,
+): StudioArchiveLoad<StudioPublicWorkPage> {
+    val newestPreview by rememberUpdatedState(preview)
+    val request by key(changeId, actualAttempt, readPage) {
+        produceState(StudioArchiveLoad<StudioPublicWorkPage>()) {
+            snapshotFlow { newestPreview }.conflate().collect {
+                value = try {
+                    StudioArchiveLoad(page = readPage(null))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    StudioArchiveLoad(unavailable = true)
+                }
+                delay(120)
+            }
+        }
+    }
+    return request
+}
+
 @Composable
 internal fun StudioInlineWorkHistory(
     changeId: String,
     preview: List<StudioPublicWorkAttempt>,
     readPage: StudioWorkPageReader,
+    actualAttempt: Int?,
+    head: StudioArchiveLoad<StudioPublicWorkPage>,
 ) {
-    var cursors by remember(changeId, readPage) { mutableStateOf(listOf<StudioPublicWorkCursor?>(null)) }
+    var cursors by remember(changeId, readPage, actualAttempt) { mutableStateOf(listOf<StudioPublicWorkCursor?>(null)) }
     val cursor = cursors.last()
-    val newestPreview by rememberUpdatedState(preview.lastOrNull())
-    val request by key(changeId, readPage, cursor) {
-        produceState(StudioArchiveLoad<StudioPublicWorkPage>()) {
-            suspend fun reload() {
+    val request = if (cursor == null) head else {
+        val older by key(changeId, readPage, actualAttempt, cursor) {
+            produceState(StudioArchiveLoad<StudioPublicWorkPage>()) {
                 value = try {
                     StudioArchiveLoad(page = readPage(cursor))
                 } catch (cancelled: CancellationException) {
@@ -247,28 +274,12 @@ internal fun StudioInlineWorkHistory(
                     StudioArchiveLoad(unavailable = true)
                 }
             }
-            if (cursor == null) {
-                // Only the head moves while new steps land. Read the real index after changes,
-                // not just the last four ephemeral rows; older pages keep their original cursor.
-                snapshotFlow { newestPreview }.conflate().collect {
-                    reload()
-                    delay(120)
-                }
-            } else reload()
         }
+        older
     }
     val page = request.page
-    val archived = page?.attempts.orEmpty()
-    // The durable projection renders in-flight steps as unconfirmed after process death.
-    // Merge the newest bounded live preview only in the newest page of this matching turn.
-    val latestPreview = preview.lastOrNull()?.takeIf { cursor == null }
-    val work = if (latestPreview == null) archived else {
-        val same = archived.firstOrNull { it.number == latestPreview.number }
-        val steps = (same?.steps.orEmpty() + latestPreview.steps.takeLast(4))
-            .associateBy(StudioPublicWorkStep::id).values.sortedBy(StudioPublicWorkStep::id)
-        (archived.filterNot { it.number == latestPreview.number } +
-            latestPreview.copy(steps = steps, outcome = latestPreview.outcome ?: same?.outcome)).sortedBy { it.number }
-    }
+    val work = if (cursor == null) reconcileWorkHead(page, preview.currentWorkAttempt(actualAttempt))
+        else page?.attempts.orEmpty()
     if (request.unavailable) {
         Text(stringResource(R.string.studio_public_work_work_unavailable), style = MaterialTheme.typography.bodySmall)
     } else if (page == null && work.isEmpty()) {

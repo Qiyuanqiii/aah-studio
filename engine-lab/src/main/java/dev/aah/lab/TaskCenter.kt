@@ -40,7 +40,6 @@ import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
@@ -211,13 +210,8 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
     val id = item.changeId
     val active by queue.active.collectAsState()
     val attempt = run?.attempt
-    val publicProgress = remember(queue, id, attempt) {
-        queue.liveProgress.map { progress ->
-            progress?.takeIf { it.changeId == id && it.attempt == attempt }?.snapshot?.rows
-        }.distinctUntilChanged()
-    }
-    val rows by publicProgress.collectAsState(initial = null)
-    val live = rows?.takeIf { LocalStudioActive.current }?.let { StudioLiveSnapshot(rows = it) }
+    val progress by queue.liveProgress.collectAsState()
+    val live = progress?.snapshotFor(id, attempt)?.takeIf { LocalStudioActive.current }
     val publicWork = item.publicWorkForConversation(live)
     var workExpanded by remember(id) { mutableStateOf(false) }
     var strict by rememberSaveable(id) { mutableStateOf(false) }

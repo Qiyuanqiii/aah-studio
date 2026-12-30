@@ -99,10 +99,12 @@ internal fun StudioPublicWorkRecordCard(
 ) {
     val latest = attempts.currentWorkAttempt(actualAttempt)
     if (latest == null && !knownSavedWork && attempts.isEmpty()) return
-    val recent = latest?.steps?.lastOrNull()
-    // Do not carry a prior attempt's device receipt into a retry. A later model step does
-    // not erase the last device result; it is explicitly labelled as a receipt, not a task outcome.
-    val device = latest?.steps?.lastOrNull { it.kind.isDeviceAction }
+    // Archived turns stay lazy when folded. Current cards share a read with expanded history.
+    val head = if (readPage != null && (actualAttempt != null || expanded))
+        StudioReadWorkHead(changeId, actualAttempt, latest, readPage) else StudioArchiveLoad<StudioPublicWorkPage>()
+    val device = currentDeviceReceipt(attempts, actualAttempt, head.page, expectsDurablePage = readPage != null)
+    val recent = latest?.steps?.lastOrNull()?.takeUnless { it.kind.isDeviceAction }
+    val summaryAttempt = latest ?: head.page?.attempts?.currentWorkAttempt(actualAttempt)
     var reviewing by remember(changeId) { mutableStateOf(false) }
     val toggleLabel = stringResource(if (expanded) R.string.studio_public_work_collapse else R.string.studio_public_work_expand)
     val visual = LocalStudioVisuals.current
@@ -119,9 +121,9 @@ internal fun StudioPublicWorkRecordCard(
                 StudioMark(StudioSymbol.Layers, Modifier.size(17.dp), MaterialTheme.colorScheme.primary)
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.studio_public_work_title), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-                    val summary = if (recent == null) latest?.attemptOutcomeTitle() else
+                    val summary = if (recent == null) summaryAttempt?.attemptOutcomeTitle()?.takeIf { device == null } else
                         stringResource(R.string.studio_public_work_status_pair, recent.displayTitle(), recent.state.displayTitle())
-                    if (summary != null && (expanded || recent != device || device == null)) Text(summary, style = MaterialTheme.typography.bodySmall,
+                    if (summary != null) Text(summary, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 StudioMark(StudioSymbol.Down, Modifier.size(14.dp).graphicsLayer { rotationZ = if (expanded) 180f else 0f },
@@ -135,7 +137,7 @@ internal fun StudioPublicWorkRecordCard(
                 Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
                     .testTag("studio-task-inline-work"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (readPage != null) {
-                        StudioInlineWorkHistory(changeId, attempts, readPage)
+                        StudioInlineWorkHistory(changeId, attempts, readPage, actualAttempt, head)
                     } else if (attempts.isNotEmpty()) {
                         val visible = latest ?: attempts.last()
                         StudioWorkAttemptHeading(visible)
