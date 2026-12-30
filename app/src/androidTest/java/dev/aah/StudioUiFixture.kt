@@ -170,10 +170,21 @@ abstract class StudioUiFixture {
         error("Quote removal did not settle in the visible composer: $remove / $title")
     }
 
-    /** Tap the actual 48dp close control once after its layout settles; never retry a missed tap. */
-    protected fun removeQuote(composer: String, remove: String, title: String) {
+    /**
+     * Exercise exactly one removal through the chosen input mode on the same visible button.
+     * The accessibility path must never fall back to touch if dispatch or removal fails.
+     */
+    protected fun removeQuote(composer: String, remove: String, title: String, viaAccessibility: Boolean = false) {
         find(title)
-        tap(remove)
+        if (viaAccessibility) {
+            // Require the same reachable 48dp close control as the touch test before
+            // dispatching ACTION_CLICK. Then verify the actual outcome independently.
+            assertEquals("Quote close button moved before accessibility action",
+                settledBounds(remove) { it.isEnabled }, target(remove))
+            click(remove)
+        } else {
+            tap(remove)
+        }
         awaitQuoteRemoved(composer, remove, title)
     }
 

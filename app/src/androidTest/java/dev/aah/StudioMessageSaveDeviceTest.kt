@@ -171,7 +171,10 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             assertFalse(current().any { it.matches(copy) })
             find(draft)
             assertEquals(originalTasks, StudioPublicWorkRecordFixture.taskIdentitySnapshot(app))
-            removeQuote(composerLabel, removeLabel, selectedReplyTitle)
+            // Preserve the exact original English accessibility path. A successful
+            // ACTION_CLICK must actually remove the quote; never retry via touch.
+            // The Chinese case and remaining removals still exercise physical taps.
+            removeQuote(composerLabel, removeLabel, selectedReplyTitle, viaAccessibility = !zh)
             find(draft)
             assertEquals(originalTasks, StudioPublicWorkRecordFixture.taskIdentitySnapshot(app))
             find(ISOLATED_REPLY) // The source was neither edited nor sent.
