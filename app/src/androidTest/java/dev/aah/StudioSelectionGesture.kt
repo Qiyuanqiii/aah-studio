@@ -63,7 +63,7 @@ internal class StudioSelectionGesture(private val instrumentation: Instrumentati
         finally { event.recycle() }
     }
 
-    fun selectAndDrag(text: String): String {
+    private fun beginSelection(text: String): Pair<Int, Int> {
         // Returning from a focusable Compose DropdownMenu can leave its outgoing popup
         // alive for a frame even when the underlying TextView is already discoverable.
         // Wait for the actual Activity window focus, stable layout and visible text.
@@ -111,7 +111,21 @@ internal class StudioSelectionGesture(private val instrumentation: Instrumentati
         } finally {
             main { target.setOnTouchListener(null); target.setOnLongClickListener(null) }
         }
-        val initial = waitFor(::diagnostics) { body(text)?.let(::selection) }
+        return waitFor(::diagnostics) { body(text)?.let(::selection) }
+    }
+
+    fun selectAllByTouch(text: String, platformLabel: String) {
+        beginSelection(text)
+        tapVisibleTextToolbarAction(platformLabel) {}
+        // Confirm the real platform command expanded the native range, including any clipped
+        // characters. Do not substitute a programmatic selection.
+        waitFor({ "Native Select all did not cover the complete backing text" }) {
+            body(text)?.let(::selection)?.takeIf { it == (0 to text.length) }
+        }
+    }
+
+    fun selectAndDrag(text: String): String {
+        val initial = beginSelection(text)
         val movement = waitFor({ "Native selection existed ($initial), but system drag handles were not visible" }) {
             val v = body(text) ?: return@waitFor null
             handle("selection_start_handle") ?: return@waitFor null
@@ -122,7 +136,7 @@ internal class StudioSelectionGesture(private val instrumentation: Instrumentati
             check(destination != initial.second) { "No distinct end-handle target in $initial" }
             from to (glyph(v, destination).x - glyph(v, initial.second).x)
         }
-        down = SystemClock.uptimeMillis()
+        val down = SystemClock.uptimeMillis()
         val (from, delta) = movement
         pointer(down, MotionEvent.ACTION_DOWN, from)
         var to = from
@@ -160,7 +174,10 @@ internal class StudioSelectionGesture(private val instrumentation: Instrumentati
     }
 
     /** Exercise the actual platform floating toolbar (including its overflow), not our custom action. */
-    fun quoteThroughVisibleToolbar(label: String, beforeTap: () -> Unit) {
+    fun quoteThroughVisibleToolbar(label: String, beforeTap: () -> Unit) =
+        tapVisibleTextToolbarAction(label, beforeTap)
+
+    private fun tapVisibleTextToolbarAction(label: String, beforeTap: () -> Unit) {
         val ui = instrumentation.uiAutomation
         val info = ui.serviceInfo
         val previous = info.flags
@@ -181,7 +198,7 @@ internal class StudioSelectionGesture(private val instrumentation: Instrumentati
                 }
             }.firstOrNull()
         }
-        fun quote(): Rect? = target { it.text?.toString() == label || it.contentDescription?.toString() == label }
+        fun actionTarget(): Rect? = target { it.text?.toString() == label || it.contentDescription?.toString() == label }
             ?: localButton { (it is TextView && it.text?.toString() == label) || it.contentDescription?.toString() == label }
         val resources = instrumentation.targetContext.resources
         val overflowId = resources.getIdentifier("floating_toolbar_open_overflow_description", "string", "android")
@@ -200,11 +217,11 @@ internal class StudioSelectionGesture(private val instrumentation: Instrumentati
             var openedOverflow = false
             val deadline = SystemClock.uptimeMillis() + 10_000
             while (SystemClock.uptimeMillis() < deadline) {
-                val direct = quote()
+                val direct = actionTarget()
                 if (direct != null) {
                     beforeTap()
                     // Reacquire the control after the screenshot; never tap stale popup geometry.
-                    val current = quote() ?: error("Quote action disappeared before touch")
+                    val current = actionTarget() ?: error("Native toolbar action disappeared before touch: $label")
                     tap(current)
                     return
                 }
@@ -214,7 +231,7 @@ internal class StudioSelectionGesture(private val instrumentation: Instrumentati
             val seen = windows().filter { it.isVisibleToUser }.mapNotNull {
                 it.text?.toString()?.takeIf(String::isNotEmpty) ?: it.contentDescription?.toString()
             }.distinct().toList()
-            error("No visible native quote toolbar action: $label, overflowOpened=$openedOverflow, visible labels=$seen")
+            error("No visible native toolbar action: $label, overflowOpened=$openedOverflow, visible labels=$seen")
         } finally {
             info.flags = previous
             ui.setServiceInfo(info)

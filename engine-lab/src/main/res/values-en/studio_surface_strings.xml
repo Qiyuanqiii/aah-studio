@@ -68,4 +68,6 @@
     <string name="studio_message_source">View message source</string>
     <string name="studio_template_size_error">Inserting this prompt would exceed %1$d characters. Shorten the draft or prompt first.</string>
     <string name="studio_template_imported">Imported %1$d prompts</string>
+    <string name="studio_message_selection_clipped_title">Selection includes hidden text</string>
+    <string name="studio_message_selection_clipped_hint">Open the full prompt and select the text again. Your draft and quote are unchanged.</string>
 </resources>

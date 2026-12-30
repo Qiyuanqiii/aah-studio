@@ -25,7 +25,7 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
         val marks = app.getSharedPreferences("studio-message-bookmarks", Context.MODE_PRIVATE)
         val promptFile = File(app.noBackupFilesDir, "studio-prompts.json")
         check(marks.all.isEmpty() && !promptFile.exists()) { "Refusing to change existing bookmarks or prompts" }
-        StudioPublicWorkRecordFixture.createChronicle(app)
+        StudioPublicWorkRecordFixture.createMessageSelectionFixture(app)
         val old = """[{"id":"fixture-old","title":"Existing","category":"demo","body":"Keep this","starred":false}]"""
         check(promptFile.createNewFile())
         promptFile.writeText(old)
@@ -199,6 +199,46 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             editDraft("")
             find("输入开发需求")
 
+            // A genuinely short (<100 characters), six-line question is rendered with a five-line
+            // bubble limit. Native Select all can still address the invisible backing characters.
+            val clippedPrompt = StudioPublicWorkRecordFixture.CLIPPED_PROMPT
+            check(clippedPrompt.length < 100 && clippedPrompt.lines().size > 5)
+            if (gesture.keyboardVisible(ISOLATED)) back()
+            click(label("历史对话", "Conversation history"))
+            click(StudioPublicWorkRecordFixture.CLIPPED_TITLE)
+            val full = label("查看完整指令", "View full prompt")
+            find(full)
+            editDraft(draft)
+            find(draft)
+            if (gesture.keyboardVisible(clippedPrompt)) back()
+            val selectAll = app.getString(android.R.string.selectAll) // system's actual native menu label
+            val clippedTitle = label("选区包含折叠内容", "Selection includes hidden text")
+            val clippedHint = label("请先查看完整指令，再选择需要引用的文字。当前草稿和引用保持不变。",
+                "Open the full prompt and select the text again. Your draft and quote are unchanged.")
+            gesture.selectAllByTouch(clippedPrompt, selectAll)
+            gesture.quoteThroughVisibleToolbar(label("引用所选文字", "Quote selection")) {}
+            find(clippedTitle)
+            find(clippedHint)
+            shot("clipped-selection-feedback")
+            click(label("取消", "Cancel"))
+            find(draft)
+            assertFalse(current().any { it.matches(app.getString(R.string.studio_quote_remove)) })
+            assertEquals(originalTasks, StudioPublicWorkRecordFixture.taskIdentitySnapshot(app))
+
+            // Accessibility follows the same rejection path. Opening the full reader is explicit;
+            // neither rejecting the selection nor opening the full reader implicitly stages a quote.
+            gesture.selectAllByTouch(clippedPrompt, selectAll)
+            gesture.quoteThroughAccessibility(clippedPrompt)
+            find(clippedTitle)
+            click(full)
+            find(label("任务指令", "Task prompt"))
+            find(clippedPrompt)
+            click(label("关闭", "Close"))
+            find(draft)
+            assertFalse(current().any { it.matches(app.getString(R.string.studio_quote_remove)) })
+            assertEquals(originalTasks, StudioPublicWorkRecordFixture.taskIdentitySnapshot(app))
+            editDraft("")
+            find("输入开发需求")
         }
     }
 

@@ -50,6 +50,7 @@ private fun AnnotatedString.androidProse(): CharSequence =
 internal fun StudioSelectableMessageText(
     body: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier,
     maxLines: Int = Int.MAX_VALUE, onClipped: ((Boolean) -> Unit)? = null,
+    onClippedSelection: (() -> Unit)? = null,
     onSelection: ((String) -> Unit)?,
 ) {
     val displayed = remember(body) { body.androidProse() }
@@ -65,9 +66,12 @@ internal fun StudioSelectableMessageText(
     val ink = LocalContentColor.current.toArgb()
     val quoteLabel = stringResource(R.string.studio_message_quote_selection)
     val limitLabel = stringResource(R.string.studio_message_selection_limit, QUOTE_LIMIT)
+    val clippedLabel = stringResource(R.string.studio_message_selection_clipped_hint)
     AndroidView(factory = ::MessageSelectionView, modifier = modifier, update = { view ->
         view.quoteLabel = quoteLabel
         view.limitLabel = limitLabel
+        view.clippedLabel = clippedLabel
+        view.onClippedSelection = onClippedSelection
         view.quote = onSelection
         view.clipping = onClipped
         if (view.typeface != font) view.typeface = font
@@ -99,6 +103,8 @@ private class MessageSelectionView(context: Context) : TextView(context) {
             mode?.invalidate()
         }
     var limitLabel: String = ""
+    var clippedLabel: String = ""
+    var onClippedSelection: (() -> Unit)? = null
     var quote: ((String) -> Unit)? = null
         set(value) {
             val change = (field == null) != (value == null)
@@ -160,7 +166,14 @@ private class MessageSelectionView(context: Context) : TextView(context) {
         val submit = quote ?: return false
         val start = minOf(selectionStart, selectionEnd)
         val end = maxOf(selectionStart, selectionEnd)
-        if (start < 0 || end > visibleEnd() || end <= start) return false
+        if (start < 0 || end > text.length || end <= start) return false
+        // Native Select all addresses the full backing buffer even when the bubble has only
+        // five visible lines. Reject that range before touching the draft for both menu paths.
+        if (end > visibleEnd() || (maxLines != Int.MAX_VALUE && layout == null)) {
+            mode?.finish()
+            onClippedSelection?.invoke() ?: Toast.makeText(context, clippedLabel, Toast.LENGTH_LONG).show()
+            return true
+        }
         if (end - start > QUOTE_LIMIT) {
             Toast.makeText(context, limitLabel, Toast.LENGTH_SHORT).show()
             return true

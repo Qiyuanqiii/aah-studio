@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -35,6 +36,7 @@ internal fun StudioPrompt(
     val visible = remember(text) { AnnotatedString(redactTaskText(text)) }
     var reading by rememberSaveable(text) { mutableStateOf(false) }
     var clipped by remember(text) { mutableStateOf(false) }
+    var hiddenQuote by remember(text, actions?.message?.sourceTurn) { mutableStateOf(false) }
     val marked = reader != null && turn != null && StudioBookmark(turn, true) in reader.bookmarks.items
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
         if (marked) {
@@ -51,13 +53,23 @@ internal fun StudioPrompt(
         ) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 11.dp)) {
                 StudioSelectableMessageText(visible, MaterialTheme.typography.bodyLarge, maxLines = 5,
-                    onClipped = { clipped = it }, onSelection = actions?.selectionHandler())
+                    onClipped = { clipped = it },
+                    onClippedSelection = { hiddenQuote = true }, onSelection = actions?.selectionHandler())
                 if (clipped) TextButton(
                     onClick = { reading = true }, modifier = Modifier.align(Alignment.End),
                 ) { Text(if (actions == null) stringResource(R.string.studio_message_prompt_preview) else stringResource(R.string.studio_message_prompt_full)) }
             }
         }
     }
+    if (hiddenQuote) AlertDialog(
+        onDismissRequest = { hiddenQuote = false },
+        title = { Text(stringResource(R.string.studio_message_selection_clipped_title)) },
+        text = { Text(stringResource(R.string.studio_message_selection_clipped_hint)) },
+        dismissButton = { TextButton(onClick = { hiddenQuote = false }) { Text(stringResource(R.string.studio_cancel)) } },
+        confirmButton = { TextButton(onClick = { hiddenQuote = false; reading = true }) {
+            Text(stringResource(R.string.studio_message_prompt_full))
+        } },
+    )
     if (reading) StudioTextDialog(stringResource(R.string.studio_message_prompt_title), StudioSymbol.Chat,
         actions?.message?.text ?: visible.text, onSelection = actions?.selectionHandler { reading = false }) { reading = false }
 }

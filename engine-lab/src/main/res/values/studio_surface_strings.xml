@@ -68,4 +68,6 @@
     <string name="studio_message_source">查看消息原文</string>
     <string name="studio_template_size_error">插入后超过 %1$d 字，请先缩短草稿或提示词。</string>
     <string name="studio_template_imported">已导入 %1$d 条提示词</string>
+    <string name="studio_message_selection_clipped_title">选区包含折叠内容</string>
+    <string name="studio_message_selection_clipped_hint">请先查看完整指令，再选择需要引用的文字。当前草稿和引用保持不变。</string>
 </resources>

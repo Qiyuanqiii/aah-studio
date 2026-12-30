@@ -47,6 +47,8 @@ final class StudioPublicWorkRecordFixture {
     static final String LIVE = "实时长工作记录夹具";
     static final String FOURTH_REPLY = "第四轮合成答复";
     static final String ISOLATED_REPLY = "独立会话合成答复";
+    static final String CLIPPED_TITLE = "Clipped quote fixture";
+    static final String CLIPPED_PROMPT = CLIPPED_TITLE + "\nline two\nline three\nline four\nline five\nsix hidden";
     private static final String ENDPOINT = "https://fixture.invalid";
     private static final String MODEL = "work-record-fixture";
 
@@ -123,6 +125,14 @@ final class StudioPublicWorkRecordFixture {
     }
 
     static File createChronicle(Context context, String isolatedReply) throws Exception {
+        return createChronicle(context, isolatedReply, false);
+    }
+
+    static File createMessageSelectionFixture(Context context) throws Exception {
+        return createChronicle(context, ISOLATED_REPLY, true);
+    }
+
+    private static File createChronicle(Context context, String isolatedReply, boolean withClippedPrompt) throws Exception {
         File file = new File(context.getFilesDir(), "studio-task.json");
         ModelVault vault = new ModelVault(context);
         if (file.exists() || new File(context.getFilesDir(), "task-history").exists()
@@ -165,6 +175,12 @@ final class StudioPublicWorkRecordFixture {
             observed(work, tools[round], true, SECRET);
             finish(execution, work, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED, answers[round]);
             previous = execution.getRecord();
+        }
+        if (withClippedPrompt) {
+            StudioTaskExecution clipped = start(context, store, CLIPPED_PROMPT);
+            StudioTaskTimeline clippedSteps = new StudioTaskTimeline();
+            observed(clippedSteps, "read_skill", true, SECRET);
+            finish(clipped, clippedSteps, StudioTaskStatus.COMPLETED, StudioPublicWorkState.PASSED, "Offline fixture reply");
         }
         StudioTaskExecution isolated = start(context, store, ISOLATED);
         StudioTaskTimeline isolatedSteps = new StudioTaskTimeline();
@@ -245,12 +261,12 @@ final class StudioPublicWorkRecordFixture {
     private static StudioTaskExecution start(Context context, StudioTaskStore store, String title) throws IOException {
         Path seed = Files.createTempFile(context.getCacheDir().toPath(), "public-work-", ".json");
         String checkpoint = String.format(Locale.ROOT, """
-            {"mode":"CODE","endpoint":"%s/responses","model":"%s","task":"%s","status":"RUNNING","restarted":false,
+            {"mode":"CODE","endpoint":"%s/responses","model":"%s","task":%s,"status":"RUNNING","restarted":false,
             "history":[],"receipts":[],"run":{"kind":"MODEL","project":"fixture","approval":"REQUEST",
             "engine":"KOTLIN","limit":48,"minutes":30,"rounds":3,"queued":0,"phase":"ACTIVE","attempt":1,
             "elapsed":0,"requests":0,"tokens":0,"repairs":0,"reason":"","step":"","log":"",
             "pending":{},"executed":{},"child":"","evidence":{}}}
-            """, ENDPOINT, MODEL, title);
+            """, ENDPOINT, MODEL, JSONObject.quote(title));
         Files.write(seed, checkpoint.getBytes(StandardCharsets.UTF_8));
         StudioTaskRecord record = Objects.requireNonNull(new StudioTaskStore(seed.toFile()).load());
         StudioTaskExecution execution = new StudioTaskExecution(store, record, saved -> Unit.INSTANCE);
