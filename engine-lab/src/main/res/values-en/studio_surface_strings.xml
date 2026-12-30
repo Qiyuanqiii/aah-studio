@@ -66,4 +66,6 @@
     <string name="studio_message_selection_limit">Shorten the selection (maximum %1$d UTF-16 units)</string>
     <string name="studio_quote_header_selection">Quoted selection · %1$s</string>
     <string name="studio_message_source">View message source</string>
+    <string name="studio_template_size_error">Inserting this prompt would exceed %1$d characters. Shorten the draft or prompt first.</string>
+    <string name="studio_template_imported">Imported %1$d prompts</string>
 </resources>

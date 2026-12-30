@@ -41,7 +41,12 @@ internal fun StudioMessageMore(actions: StudioMessageUiActions) {
     var panel by remember(message) { mutableStateOf<MessagePanel?>(null) }
     val context = LocalContext.current
     val author = message.displayAuthor()
-    fun toast(@androidx.annotation.StringRes text: Int) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+    // Resolve labels in the active composition, not via the real device-context resources.
+    val copied = stringResource(R.string.studio_message_copied)
+    val copyError = stringResource(R.string.studio_message_copy_error)
+    val shareError = stringResource(R.string.studio_message_share_error)
+    val shareTitle = stringResource(R.string.studio_message_share_title)
+    fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
     // Code blocks render line numbers, collapse/wrap and paging separately. The source reader offers
     // precise selection of their source (and selections spanning adjacent prose/code in the same page).
     val offerSource = remember(message) { !message.fromUser && ("```" in message.text || "~~~" in message.text) }
@@ -54,9 +59,9 @@ internal fun StudioMessageMore(actions: StudioMessageUiActions) {
                 try {
                     context.getSystemService(ClipboardManager::class.java)
                         .setPrimaryClip(ClipData.newPlainText(author, checkNotNull(message.transferText)))
-                    if (Build.VERSION.SDK_INT < 33) toast(R.string.studio_message_copied)
+                    if (Build.VERSION.SDK_INT < 33) toast(copied)
                     panel = null
-                } catch (_: RuntimeException) { toast(R.string.studio_message_copy_error) }
+                } catch (_: RuntimeException) { toast(copyError) }
             }
             WholeMessageItem(StudioSymbol.Quote, R.string.studio_message_quote, actions.onQuote != null) {
                 panel = null; actions.onQuote?.invoke(message.asQuote())
@@ -73,9 +78,9 @@ internal fun StudioMessageMore(actions: StudioMessageUiActions) {
                 try {
                     val intent = Intent(Intent.ACTION_SEND).setType("text/plain")
                         .putExtra(Intent.EXTRA_TEXT, checkNotNull(message.transferText))
-                    context.startActivity(Intent.createChooser(intent, context.getString(R.string.studio_message_share_title)))
+                    context.startActivity(Intent.createChooser(intent, shareTitle))
                     panel = null
-                } catch (_: RuntimeException) { toast(R.string.studio_message_share_error) }
+                } catch (_: RuntimeException) { toast(shareError) }
             }
         }
     }

@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -38,7 +39,15 @@ internal fun StudioPromptLibraryDialog(
     val scope = rememberCoroutineScope()
     var prompts by remember { mutableStateOf<List<StudioSavedPrompt>?>(null) }
     var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
+    // Stored resource IDs keep an already-visible error localized after a UI-locale change.
+    // Toast callbacks always resolve against the latest composition; LocalContext remains real.
+    val resources by rememberUpdatedState(LocalResources.current)
+    var errorRes by remember { mutableIntStateOf(0) }
+    val error = when (errorRes) {
+        0 -> ""
+        R.string.studio_template_size_error -> stringResource(errorRes, EngineSession.MAX_TASK_TEXT)
+        else -> stringResource(errorRes)
+    }
     var query by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf<String?>(null) }
     var starsOnly by rememberSaveable { mutableStateOf(false) }
@@ -51,7 +60,7 @@ internal fun StudioPromptLibraryDialog(
         try {
             prompts = withContext(Dispatchers.IO) { store.load() }
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { error = context.getString(R.string.studio_template_read_error) }
+        catch (_: Exception) { errorRes = R.string.studio_template_read_error }
     }
 
     fun back() {
@@ -59,7 +68,7 @@ internal fun StudioPromptLibraryDialog(
         if (editing == null) (onSourceBack ?: onDismiss)()
         else {
             editing = null
-            error = ""
+            errorRes = 0
         }
     }
 
@@ -67,19 +76,19 @@ internal fun StudioPromptLibraryDialog(
         val previous = prompts ?: return
         if (busy) return
         busy = true
-        error = ""
+        errorRes = 0
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { store.save(previous, next) }
                 if (sourceMessage != null) {
-                    android.widget.Toast.makeText(context, R.string.studio_message_template_saved, android.widget.Toast.LENGTH_SHORT).show()
+                    android.widget.Toast.makeText(context, resources.getString(R.string.studio_message_template_saved), android.widget.Toast.LENGTH_SHORT).show()
                     onDismiss()
                     return@launch
                 }
                 prompts = next
                 editing = null
                 if (transferring) {
-                    android.widget.Toast.makeText(context, "已导入 ${next.size - previous.size} 条提示词", android.widget.Toast.LENGTH_SHORT).show()
+                    android.widget.Toast.makeText(context, resources.getString(R.string.studio_template_imported, next.size - previous.size), android.widget.Toast.LENGTH_SHORT).show()
                     transferring = false
                 }
                 if (reveal) {
@@ -88,14 +97,14 @@ internal fun StudioPromptLibraryDialog(
                 }
                 if (reveal || next.none { it.category == category }) category = null
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { error = context.getString(R.string.studio_template_save_error) }
+            catch (_: Exception) { errorRes = R.string.studio_template_save_error }
             finally { busy = false }
         }
     }
 
     val current = prompts.orEmpty()
     if (transferring && prompts != null) {
-        StudioPromptTransferDialog(current, busy, error, onBack = { transferring = false; error = "" },
+        StudioPromptTransferDialog(current, busy, error, onBack = { transferring = false; errorRes = 0 },
             onImport = { save(it + current, reveal = true) })
         return
     }
@@ -145,13 +154,13 @@ internal fun StudioPromptLibraryDialog(
                         trailingIcon = if (query.isEmpty()) null else ({
                             StudioIconButton(StudioSymbol.Close, "清空搜索", onClick = { query = "" })
                         }))
-                    val transfer = { focus.clearFocus(); error = ""; transferring = true }
+                    val transfer = { focus.clearFocus(); errorRes = 0; transferring = true }
                     if (this@BoxWithConstraints.maxWidth >= 440.dp) {
                         StudioToolAction(StudioSymbol.Files, "导入导出", !busy, action = transfer)
                     } else {
                         StudioIconButton(StudioSymbol.Files, "导入导出", enabled = !busy, onClick = transfer)
                     }
-                    StudioButton(onClick = { error = ""; fromDraft = false; editing = "" }, enabled = !busy) {
+                    StudioButton(onClick = { errorRes = 0; fromDraft = false; editing = "" }, enabled = !busy) {
                         StudioMark(StudioSymbol.Plus, Modifier.size(17.dp))
                         Spacer(Modifier.width(5.dp))
                         Text("新建")
@@ -161,7 +170,7 @@ internal fun StudioPromptLibraryDialog(
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (draft.isNotBlank()) {
                         StudioToolAction(StudioSymbol.Bookmark, "收藏草稿", enabled = !busy) {
-                            error = ""; fromDraft = true; editing = ""
+                            errorRes = 0; fromDraft = true; editing = ""
                         }
                     }
                     FilterChip(category == null && !starsOnly, { category = null; starsOnly = false }, label = { Text("全部") })
@@ -185,16 +194,16 @@ internal fun StudioPromptLibraryDialog(
                             val fields = remember(item.body) { StudioPromptTemplate(item.body).defaults.size }
                             PromptCard(item, !busy, compact, fields,
                                 onStar = { save(current.map { if (it.id == item.id) it.copy(starred = !it.starred) else it }) },
-                                onEdit = { error = ""; fromDraft = false; editing = item.id },
+                                onEdit = { errorRes = 0; fromDraft = false; editing = item.id },
                                 onInsert = {
                                     if (fields > 0) {
                                         focus.clearFocus()
-                                        error = ""
+                                        errorRes = 0
                                         filling = item.id
                                     } else {
                                         val next = appendStudioPrompt(draft, item.body)
                                         if (next != null) onInsert(next)
-                                        else error = "插入后超过 ${EngineSession.MAX_TASK_TEXT} 字，请先缩短草稿或提示词。"
+                                        else errorRes = R.string.studio_template_size_error
                                     }
                                 })
                         }

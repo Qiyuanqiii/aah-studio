@@ -136,6 +136,7 @@ class SelectionGateTest(unittest.TestCase):
         self.assertEqual([call.args[0] for call in exercise.call_args_list], ["phone", "tablet"])
         self.assertTrue(all(not call.kwargs.get("save_fixture") for call in exercise.call_args_list))
         exercise.reset_mock()
+        self.enterContext(patch.object(ci_ui, "has_private_language_host", return_value=False))
         ci_ui.main(save_fixture=True)
         self.assertEqual(len(exercise.call_args_list), 3)
         seed, english, chinese = exercise.call_args_list
@@ -146,6 +147,22 @@ class SelectionGateTest(unittest.TestCase):
             required = {f"locale-{lang}-{s}" for s in ("appearance", "message-actions", "save-destinations", "native-selection", "selection-draft")}
             self.assertEqual(actual, call("phone", ["StudioMessageSaveDeviceTest#localizedSurfacesKeepOriginalMessageText"],
                                           "1080x2340", "440", 393, required, save_fixture=True, surface_locale=tag))
+
+    def test_combined_tree_requires_both_opposite_locale_callback_journeys(self):
+        def shell(*args):
+            return {("getprop", "ro.kernel.qemu"): "1", ("getprop", "ro.product.cpu.abi"): "x86_64"}.get(args, "")
+        self.enterContext(patch.object(ci_ui, "shell", side_effect=shell))
+        self.enterContext(patch.object(ci_ui, "OUTPUT", Path(self.enterContext(TemporaryDirectory()))))
+        self.enterContext(patch.object(ci_ui, "has_private_language_host", return_value=True))
+        exercise = self.enterContext(patch.object(ci_ui, "exercise"))
+        ci_ui.main(save_fixture=True)
+        calls = exercise.call_args_list
+        self.assertEqual(len(calls), 5)
+        for actual, tag, opposite in [(calls[2], "en-US", "zh"), (calls[4], "zh-CN", "en")]:
+            self.assertEqual(actual, call("phone",
+                ["StudioLocalizedCallbacksDeviceTest#templateLoadErrorFollowsPresentationLanguageNotActivityResources"],
+                "1080x2340", "440", 393, {f"callback-locale-{opposite}"},
+                save_fixture=True, surface_locale=tag, callback_fixture=True))
 
     def test_isolated_locale_is_cleared_on_failed_journey(self):
         def shell(*args):

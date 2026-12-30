@@ -66,4 +66,6 @@
     <string name="studio_message_selection_limit">请缩短选区（最多 %1$d 个 UTF-16 单元）</string>
     <string name="studio_quote_header_selection">引用片段 · %1$s</string>
     <string name="studio_message_source">查看消息原文</string>
+    <string name="studio_template_size_error">插入后超过 %1$d 字，请先缩短草稿或提示词。</string>
+    <string name="studio_template_imported">已导入 %1$d 条提示词</string>
 </resources>

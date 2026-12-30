@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -62,7 +63,11 @@ internal fun StudioSelectableMessageText(
         else -> 0f
     }
     val ink = LocalContentColor.current.toArgb()
+    val quoteLabel = stringResource(R.string.studio_message_quote_selection)
+    val limitLabel = stringResource(R.string.studio_message_selection_limit, QUOTE_LIMIT)
     AndroidView(factory = ::MessageSelectionView, modifier = modifier, update = { view ->
+        view.quoteLabel = quoteLabel
+        view.limitLabel = limitLabel
         view.quote = onSelection
         view.clipping = onClipped
         if (view.typeface != font) view.typeface = font
@@ -86,6 +91,13 @@ private class MessageSelectionView(context: Context) : TextView(context) {
     var rendered: CharSequence? = null
     var clipping: ((Boolean) -> Unit)? = null
     private var mode: ActionMode? = null
+    var quoteLabel: String = ""
+        set(value) {
+            if (field == value) return
+            field = value
+            mode?.invalidate()
+        }
+    var limitLabel: String = ""
     var quote: ((String) -> Unit)? = null
         set(value) {
             val change = (field == null) != (value == null)
@@ -105,8 +117,12 @@ private class MessageSelectionView(context: Context) : TextView(context) {
             private fun update(menu: Menu) {
                 val id = R.id.studio_quote_selected_text
                 if (quote == null) menu.removeItem(id)
-                else if (menu.findItem(id) == null) menu.add(Menu.NONE, id, 1, R.string.studio_message_quote_selection)
-                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                else {
+                    val item = menu.findItem(id)
+                    if (item == null) menu.add(Menu.NONE, id, 1, quoteLabel)
+                        .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                    else if (item.title != quoteLabel) item.title = quoteLabel
+                }
             }
             override fun onCreateActionMode(action: ActionMode, menu: Menu): Boolean {
                 mode = action
@@ -139,7 +155,7 @@ private class MessageSelectionView(context: Context) : TextView(context) {
         val end = maxOf(selectionStart, selectionEnd)
         if (start < 0 || end > visibleEnd() || end <= start) return false
         if (end - start > QUOTE_LIMIT) {
-            Toast.makeText(context, context.getString(R.string.studio_message_selection_limit, QUOTE_LIMIT), Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, limitLabel, Toast.LENGTH_SHORT).show()
             return true
         }
         // Accessibility clients may supply offsets manually. Never persist half of a surrogate pair.
@@ -156,7 +172,7 @@ private class MessageSelectionView(context: Context) : TextView(context) {
         super.onInitializeAccessibilityNodeInfo(info)
         if (quote != null && selectionStart >= 0 && selectionEnd >= 0 && selectionStart != selectionEnd) {
             info.addAction(AccessibilityNodeInfo.AccessibilityAction(R.id.studio_quote_selected_text,
-                context.getString(R.string.studio_message_quote_selection)))
+                quoteLabel))
         }
     }
 
