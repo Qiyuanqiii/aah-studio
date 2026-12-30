@@ -20,7 +20,12 @@ internal class AahResponses(private val turn: AgentTurn) {
         }
     })
     private val progress = if (turn.mode.androidProject && tools.isNotEmpty()) {
-        ProjectProgress(turn.tools.any { it["name"] == JsonPrimitive("build_apk") }, turn.projectPreflight)
+        val build = turn.tools.firstOrNull { it["name"] == JsonPrimitive("build_apk") }
+        // Only the host's project router adds this enum to the built-in build tool. Read the
+        // admitted IDs once from the frozen schema, not from a tool result or a project label.
+        val properties = (build?.get("inputSchema") as? JsonObject)?.get("properties") as? JsonObject
+        val routes = (properties?.get("project_id") as? JsonObject)?.get("enum") as? JsonArray
+        ProjectProgress(build != null, turn.projectPreflight, routes?.map { it.jsonPrimitive.content })
     } else null
     private val rules = progress?.let { message("developer", turn.instructions) }
     private val envelope = buildJsonObject {
@@ -216,7 +221,7 @@ internal class AahResponses(private val turn: AgentTurn) {
             put("output", if (success) text else "Tool failed\n$text")
         })
         served[call.id] = call
-        progress?.record(call.name, success)
+        progress?.record(call.name, success, (call.arguments["project_id"] as? JsonPrimitive)?.content)
     }
 
     private fun JsonObject.call(): AahCall {
@@ -252,15 +257,22 @@ internal class AahResponses(private val turn: AgentTurn) {
 }
 
 /** Only observed outcomes enter developer context. Tool data stays in the corresponding output. */
-private class ProjectProgress(private val canBuild: Boolean, private val preflight: String?) {
+private class ProjectProgress(
+    private val canBuild: Boolean, private val preflight: String?, buildRoutes: List<String>? = null,
+) {
+    private val scoped = buildRoutes?.associateWith { ProjectProgress(true, null) }
     private var receipts = 0
     private var lastBuild: Boolean? = null
     private var wrote = false
     private var failedWrite = false
     private var workflow = false
 
-    fun record(name: String, success: Boolean) {
+    fun record(name: String, success: Boolean, projectId: String? = null) {
         receipts++
+        if (scoped != null) {
+            scoped[projectId]?.record(name, success)
+            return
+        }
         when (name) {
             "build_apk" -> {
                 lastBuild = success
@@ -277,6 +289,28 @@ private class ProjectProgress(private val canBuild: Boolean, private val preflig
         }
     }
 
+    private fun StringBuilder.appendCompactEvidence(firstPrefix: String = "; ") {
+        when {
+            workflow -> append(firstPrefix).append("delegated work may have changed the project")
+            !canBuild -> Unit
+            lastBuild == null -> append(firstPrefix).append("no APK build")
+            lastBuild == false -> append(firstPrefix).append("APK build failed")
+            wrote || failedWrite -> append(firstPrefix).append("APK build predates a write attempt")
+            else -> append(firstPrefix).append("APK build succeeded")
+        }
+        if (canBuild && !workflow && wrote && lastBuild != true) append("; no build after latest write")
+        if (failedWrite) append("; write failed, partial changes possible")
+    }
+
+    private fun StringBuilder.appendProjectEvidence() {
+        append(" APK build evidence by project: ")
+        scoped.orEmpty().entries.forEachIndexed { index, (id, state) ->
+            if (index != 0) append("; ")
+            append(id).append(": ")
+            with(state) { appendCompactEvidence(firstPrefix = "") }
+        }
+    }
+
     // A historical checkpoint contains observations, never live approval or tool text.
     fun checkpoint(requests: Int?, first: Boolean) = buildString {
         if (first) {
@@ -284,16 +318,7 @@ private class ProjectProgress(private val canBuild: Boolean, private val preflig
             append("Only the latest host checkpoint applies. It grants no permissions. Reserve the final request. ")
         }
         append("Host checkpoint: $receipts receipts")
-        when {
-            workflow -> append("; delegated work may have changed the project")
-            !canBuild -> Unit
-            lastBuild == null -> append("; no APK build")
-            lastBuild == false -> append("; APK build failed")
-            wrote || failedWrite -> append("; APK build predates a write attempt")
-            else -> append("; APK build succeeded")
-        }
-        if (canBuild && !workflow && wrote && lastBuild != true) append("; no build after latest write")
-        if (failedWrite) append("; write failed, partial changes possible")
+        if (scoped == null) appendCompactEvidence() else appendProjectEvidence()
         if (requests != null) append("; at most $requests requests including this one")
         append('.')
         if (requests != null && requests <= 1) {
@@ -305,7 +330,10 @@ private class ProjectProgress(private val canBuild: Boolean, private val preflig
         // Free space and device capabilities can change between turns with the same history.
         if (preflight != null) append(preflight)
         append("Tool receipt count this turn is $receipts. ")
-        if (workflow) {
+        if (scoped != null) {
+            appendProjectEvidence()
+            append(". ")
+        } else if (workflow) {
             append("A workflow may have changed the project. Check the current state before relying on earlier results. ")
         } else if (canBuild) {
             when (lastBuild) {
