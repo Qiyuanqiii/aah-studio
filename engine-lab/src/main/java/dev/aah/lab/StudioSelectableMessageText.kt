@@ -1,0 +1,164 @@
+package dev.aah.lab
+
+import android.content.Context
+import android.graphics.Typeface
+import android.os.Bundle
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.TextUtils
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import android.text.style.TypefaceSpan
+import android.util.TypedValue
+import android.view.ActionMode
+import android.view.Menu
+import android.view.MenuItem
+import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.textclassifier.TextClassifier
+import android.widget.TextView
+import android.widget.Toast
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.viewinterop.AndroidView
+
+/** All spans currently emitted by replyStyles. The selected offsets index this *displayed* text. */
+private fun AnnotatedString.androidProse(): CharSequence =
+    if (spanStyles.isEmpty()) text else SpannableString(text).also { result ->
+        for ((style, start, end) in spanStyles) {
+            fun span(value: Any) = result.setSpan(value, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            if (style.fontWeight == FontWeight.Bold) span(StyleSpan(Typeface.BOLD))
+            if (style.fontFamily == FontFamily.Monospace) span(TypefaceSpan("monospace"))
+            if (style.color != Color.Unspecified) span(ForegroundColorSpan(style.color.toArgb()))
+            if (style.background != Color.Unspecified) span(BackgroundColorSpan(style.background.toArgb()))
+        }
+    }
+
+@Composable
+internal fun StudioSelectableMessageText(
+    body: AnnotatedString, style: TextStyle, modifier: Modifier = Modifier,
+    maxLines: Int = Int.MAX_VALUE, onClipped: ((Boolean) -> Unit)? = null,
+    onSelection: ((String) -> Unit)?,
+) {
+    val displayed = remember(body) { body.androidProse() }
+    val density = LocalDensity.current
+    val font = LocalFontFamilyResolver.current.resolve(style.fontFamily, style.fontWeight ?: FontWeight.Normal).value as? Typeface
+    val sizePx = with(density) { style.fontSize.toPx() }
+    val linePx = with(density) { style.lineHeight.roundToPx() }
+    val spacing = when {
+        style.letterSpacing.isSp -> with(density) { style.letterSpacing.toPx() } / sizePx
+        style.letterSpacing.isEm -> style.letterSpacing.value
+        else -> 0f
+    }
+    val ink = LocalContentColor.current.toArgb()
+    AndroidView(factory = ::MessageSelectionView, modifier = modifier, update = { view ->
+        view.quote = onSelection
+        view.clipping = onClipped
+        if (view.typeface != font) view.typeface = font
+        if (view.textSize != sizePx) view.setTextSize(TypedValue.COMPLEX_UNIT_PX, sizePx)
+        if (view.lineHeight != linePx) view.lineHeight = linePx
+        if (view.letterSpacing != spacing) view.letterSpacing = spacing
+        if (view.currentTextColor != ink) view.setTextColor(ink)
+        if (view.maxLines != maxLines) {
+            view.maxLines = maxLines
+            view.ellipsize = if (maxLines == Int.MAX_VALUE) null else TextUtils.TruncateAt.END
+        }
+        // No setText on a draft edit, bookmark change, or unrelated recomposition: it would drop both handles.
+        if (view.rendered !== displayed) {
+            view.rendered = displayed
+            view.text = displayed
+        }
+    })
+}
+
+private class MessageSelectionView(context: Context) : TextView(context) {
+    var rendered: CharSequence? = null
+    var clipping: ((Boolean) -> Unit)? = null
+    private var mode: ActionMode? = null
+    var quote: ((String) -> Unit)? = null
+        set(value) {
+            val change = (field == null) != (value == null)
+            field = value
+            if (change) mode?.invalidate()
+        }
+
+    init {
+        setTextIsSelectable(true)
+        setPadding(0, 0, 0, 0)
+        includeFontPadding = false
+        isSaveEnabled = false
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        textClassifier = TextClassifier.NO_OP
+        customSelectionActionModeCallback = object : ActionMode.Callback {
+            private fun update(menu: Menu) {
+                val id = R.id.studio_quote_selected_text
+                if (quote == null) menu.removeItem(id)
+                else if (menu.findItem(id) == null) menu.add(Menu.NONE, id, 1, R.string.studio_message_quote_selection)
+                    .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+            }
+            override fun onCreateActionMode(action: ActionMode, menu: Menu): Boolean {
+                mode = action
+                update(menu)
+                return true
+            }
+            override fun onPrepareActionMode(action: ActionMode, menu: Menu): Boolean { update(menu); return false }
+            override fun onActionItemClicked(action: ActionMode, item: MenuItem): Boolean =
+                item.itemId == R.id.studio_quote_selected_text && applySelection()
+            override fun onDestroyActionMode(action: ActionMode) { if (action === mode) mode = null }
+        }
+    }
+
+    private fun visibleEnd(): Int {
+        val l = layout ?: return text.length
+        val line = minOf(l.lineCount, maxLines) - 1
+        if (line < 0) return 0
+        return if (l.getEllipsisCount(line) > 0) l.getLineStart(line) + l.getEllipsisStart(line)
+            else if (l.lineCount > maxLines) l.getLineEnd(line) else text.length
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        clipping?.invoke(visibleEnd() < text.length)
+    }
+
+    private fun applySelection(): Boolean {
+        val submit = quote ?: return false
+        val start = minOf(selectionStart, selectionEnd)
+        val end = maxOf(selectionStart, selectionEnd)
+        if (start < 0 || end > visibleEnd() || end <= start) return false
+        if (end - start > QUOTE_LIMIT) {
+            Toast.makeText(context, context.getString(R.string.studio_message_selection_limit, QUOTE_LIMIT), Toast.LENGTH_SHORT).show()
+            return true
+        }
+        // Accessibility clients may supply offsets manually. Never persist half of a surrogate pair.
+        if ((start > 0 && text[start].isLowSurrogate() && text[start - 1].isHighSurrogate()) ||
+            (end < text.length && text[end].isLowSurrogate() && text[end - 1].isHighSurrogate())) return false
+        val fragment = text.subSequence(start, end).toString()
+        if (fragment.isBlank()) return false
+        mode?.finish()
+        submit(fragment)
+        return true
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        if (quote != null && selectionStart >= 0 && selectionEnd >= 0 && selectionStart != selectionEnd) {
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction(R.id.studio_quote_selected_text,
+                context.getString(R.string.studio_message_quote_selection)))
+        }
+    }
+
+    override fun performAccessibilityAction(action: Int, args: Bundle?): Boolean =
+        if (action == R.id.studio_quote_selected_text) applySelection() else super.performAccessibilityAction(action, args)
+}

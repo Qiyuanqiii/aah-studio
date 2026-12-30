@@ -12,17 +12,14 @@
     <string name="studio_system_wallpaper_high_contrast">系统高对比度开启时不会使用壁纸。</string>
     <string name="studio_open_navigation">打开导航</string>
     <string name="studio_chat_history">历史对话</string>
-    <string name="studio_message_actions">消息操作</string>
-    <string name="studio_message_actions_close">关闭消息操作</string>
-    <string name="studio_message_select">选择文本</string>
     <string name="studio_message_copy">复制全文</string>
-    <string name="studio_message_quote">引用回复</string>
+    <string name="studio_message_quote">引用整条消息</string>
     <string name="studio_message_edit">重新编辑</string>
     <string name="studio_message_share">分享</string>
     <string name="studio_message_share_title">分享消息</string>
     <string name="studio_message_copied">已复制</string>
-    <string name="studio_message_copy_error">无法复制全文，请用「选择文本」分段复制</string>
-    <string name="studio_message_share_error">无法分享全文，请用「选择文本」分段分享</string>
+    <string name="studio_message_copy_error">无法复制全文，请长按正文分段复制</string>
+    <string name="studio_message_share_error">无法分享全文，请长按正文复制所需片段</string>
     <string name="studio_message_replace_title">替换当前草稿？</string>
     <string name="studio_message_replace_hint">将用这条消息替换输入框里的文字和引用。已选附件会保留，原消息不变。</string>
     <string name="studio_message_replace_edit">替换并编辑</string>
@@ -63,4 +60,10 @@
     <string name="studio_template_name_hint">变量名最多 40 字，以文字、数字或下划线开头，可包含空格、点和短横线。</string>
     <string name="studio_template_default_hint">默认值最多 128 字，不能包含竖线和花括号。</string>
     <string name="studio_template_insert_variable">插入变量</string>
+    <string name="studio_message_more_self">我的消息：更多操作</string>
+    <string name="studio_message_more_reply">AAH 回复：更多操作</string>
+    <string name="studio_message_quote_selection">引用所选文字</string>
+    <string name="studio_message_selection_limit">请缩短选区（最多 %1$d 个 UTF-16 单元）</string>
+    <string name="studio_quote_header_selection">引用片段 · %1$s</string>
+    <string name="studio_message_source">查看消息原文</string>
 </resources>

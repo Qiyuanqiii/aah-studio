@@ -12,17 +12,14 @@
     <string name="studio_system_wallpaper_high_contrast">Unavailable while system high contrast is on.</string>
     <string name="studio_open_navigation">Open navigation</string>
     <string name="studio_chat_history">Conversation history</string>
-    <string name="studio_message_actions">Message actions</string>
-    <string name="studio_message_actions_close">Close message actions</string>
-    <string name="studio_message_select">Select text</string>
     <string name="studio_message_copy">Copy full text</string>
-    <string name="studio_message_quote">Quote reply</string>
+    <string name="studio_message_quote">Quote whole message</string>
     <string name="studio_message_edit">Edit again</string>
     <string name="studio_message_share">Share</string>
     <string name="studio_message_share_title">Share message</string>
     <string name="studio_message_copied">Copied</string>
-    <string name="studio_message_copy_error">Could not copy the entire message. Use Select text to copy part of it.</string>
-    <string name="studio_message_share_error">Could not share the entire message. Use Select text to share part of it.</string>
+    <string name="studio_message_copy_error">Could not copy the entire message. Long-press the text to copy a smaller part.</string>
+    <string name="studio_message_share_error">Could not share the entire message. Long-press the text to copy a smaller part.</string>
     <string name="studio_message_replace_title">Replace the current draft?</string>
     <string name="studio_message_replace_hint">This message will replace the draft text and quote. Attachments stay attached, and the original message will not change.</string>
     <string name="studio_message_replace_edit">Replace and edit</string>
@@ -63,4 +60,10 @@
     <string name="studio_template_name_hint">Use up to 40 characters. Start with a letter, digit, or underscore; spaces, periods, and hyphens are also allowed.</string>
     <string name="studio_template_default_hint">Use up to 128 characters. Default values cannot contain vertical bars or braces.</string>
     <string name="studio_template_insert_variable">Insert variable</string>
+    <string name="studio_message_more_self">More actions for my message</string>
+    <string name="studio_message_more_reply">More actions for AAH reply</string>
+    <string name="studio_message_quote_selection">Quote selection</string>
+    <string name="studio_message_selection_limit">Shorten the selection (maximum %1$d UTF-16 units)</string>
+    <string name="studio_quote_header_selection">Quoted selection · %1$s</string>
+    <string name="studio_message_source">View message source</string>
 </resources>

@@ -40,10 +40,24 @@ class StudioReplyCodeDeviceTest : StudioUiFixture() {
             find("退出全屏")
             assertFalse(current().any { it.matches("上一段代码") })
             click("退出全屏")
-            // Compose exposes the text separately from the bubble that owns the action.
-            val prompt = generateSequence(scrollTo(ISOLATED)) { it.parent }
-                .first { it.isLongClickable && it.isEnabled && !it.isEditable }
-            assertTrue(prompt.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
+            val moreReply = app.getString(R.string.studio_message_more_reply)
+            scrollTo(moreReply)
+            click(moreReply)
+            click(app.getString(R.string.studio_message_source))
+            find(app.getString(R.string.studio_message_source))
+            val raw = current().mapNotNull { it.text?.toString() }.first { it.startsWith("```kotlin\n") }
+            val range = raw.indexOf("example1")
+            val body = find(raw) { it.className == "android.widget.TextView" }
+            assertTrue(body.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, android.os.Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, range)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, range + "example1".length)
+            }))
+            StudioSelectionGesture(instrumentation).quoteThroughAccessibility(raw)
+            find("example1")
+            click(app.getString(R.string.studio_quote_remove))
+            val moreSelf = app.getString(R.string.studio_message_more_self)
+            scrollTo(moreSelf)
+            click(moreSelf)
             find(app.getString(R.string.studio_message_copy))
             click(app.getString(R.string.studio_message_quote))
             find(app.getString(R.string.studio_quote_remove))

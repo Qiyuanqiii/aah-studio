@@ -2,6 +2,7 @@ package dev.aah
 
 import android.content.Context
 import android.view.accessibility.AccessibilityNodeInfo
+import android.os.Bundle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.aah.StudioPublicWorkRecordFixture.ISOLATED
 import dev.aah.StudioPublicWorkRecordFixture.ISOLATED_REPLY
@@ -61,7 +62,7 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             find(mark)
             assertFalse(current().any { it.matches(unmark) })
             back()
-            click(app.getString(R.string.studio_message_actions_close))
+            back()
             openMessage(ISOLATED_REPLY)
             click(save)
             find(unmark)
@@ -107,9 +108,7 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
         val zh = tag == "zh-CN"
         fun label(chinese: String, english: String) = if (zh) chinese else english
         fun shot(feature: String) = capture("locale-${if (zh) "zh" else "en"}-$feature")
-        val close = label("关闭消息操作", "Close message actions")
         val copy = label("复制全文", "Copy full text")
-        val select = label("选择文本", "Select text")
         val save = label("保存", "Save")
 
         withStudio(phone = true) {
@@ -130,16 +129,26 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
 
             click(label("历史对话", "Conversation history"))
             click(ISOLATED)
+            find(ISOLATED_REPLY) // A locale switch must not translate chat content.
             openMessage(ISOLATED_REPLY)
-            find("AAH")
-            find(ISOLATED_REPLY) // The Chinese source body is intentionally unchanged under English.
-            for (action in listOf(copy, select, label("引用回复", "Quote reply"), save, label("分享", "Share"), close)) find(action)
-            assertFalse(current().any { it.matches(label("Copy full text", "复制全文")) })
+            for (action in listOf(copy, label("引用整条消息", "Quote whole message"), save, label("分享", "Share"))) find(action)
+            assertFalse(current().any { it.matches(label("Copy full text", "复制全文")) ||
+                it.matches(label("选择文本", "Select text")) || it.matches(label("重新编辑", "Edit again")) })
             shot("message-actions")
-            click(select)
-            find(select)
-            find(ISOLATED_REPLY)
-            click(label("关闭", "Close"))
+            back()
+
+            // Do not compare against a guessed Android word boundary: the visible drag handles decide it.
+            val gesture = StudioSelectionGesture(instrumentation)
+            val part = gesture.selectAndDrag(ISOLATED_REPLY)
+            shot("native-selection")
+            gesture.quoteThroughAccessibility(ISOLATED_REPLY)
+            find(label("引用片段 · AAH", "Quoted selection · AAH"))
+            find(part)
+            shot("selection-draft")
+            assertFalse(current().any { it.matches(copy) })
+            click(app.getString(R.string.studio_quote_remove))
+            assertFalse(current().any { it.matches(app.getString(R.string.studio_quote_remove)) })
+            find(ISOLATED_REPLY) // The source was neither edited nor sent.
 
             openMessage(ISOLATED_REPLY)
             click(save)
@@ -155,19 +164,27 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             click(label("关闭", "Close"))
 
             openMessage(ISOLATED)
-            find(label("我", "Me"))
             find(label("重新编辑", "Edit again"))
-            find(ISOLATED)
-            click(close)
+            click(label("引用整条消息", "Quote whole message"))
+            find(label("引用 · 我", "Quote · Me"))
+            click(app.getString(R.string.studio_quote_remove))
+            scrollTo(ISOLATED)
+            val original = find(ISOLATED) { it.className == "android.widget.TextView" && it.isLongClickable }
+            assertTrue(original.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 2)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 4)
+            }))
+            gesture.quoteThroughAccessibility(ISOLATED)
+            find(label("引用片段 · 我", "Quoted selection · Me"))
+            find(ISOLATED.substring(2, 4))
+            click(app.getString(R.string.studio_quote_remove))
         }
     }
 
     private fun openMessage(text: String) {
-        fun target(node: AccessibilityNodeInfo) = generateSequence(node) { it.parent }
-            .firstOrNull { it.isEnabled && it.isLongClickable && !it.isEditable }
-        scrollTo(text)
-        val node = find(text) { target(it) != null }
-        assertTrue("Long-press failed: $text", target(node)?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) == true)
+        val label = app.getString(if (text == ISOLATED) R.string.studio_message_more_self else R.string.studio_message_more_reply)
+        scrollTo(label)
+        tap(label) // 48dp pointer target; not a long press on the bubble or a synthetic menu callback.
         find(app.getString(R.string.studio_message_copy))
     }
 }
