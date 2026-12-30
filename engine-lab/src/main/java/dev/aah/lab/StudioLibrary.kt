@@ -3,7 +3,13 @@ package dev.aah.lab
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.FileVisitResult
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.StandardCopyOption.*
 import java.security.MessageDigest
 import java.util.UUID
@@ -214,9 +220,11 @@ internal class StudioLibrary(private val root: File) {
         publishArchive: ((StudioVersion, () -> Unit) -> Unit)? = null,
     ): StudioVersion = synchronized(lock) {
         require(project.isNotBlank() && outputs.keys.intersect(texts.keys).isEmpty())
+        reclaimAbandonedArchives()
         val id = UUID.randomUUID().toString()
         val tmp = root.resolve(".$id")
         check(tmp.mkdirs()) { "无法创建版本目录，请检查可用空间" }
+        activeStages.add(id)
         try {
             val hashes = mutableMapOf<String, String>()
             val sizes = mutableMapOf<String, String>()
@@ -267,7 +275,10 @@ internal class StudioLibrary(private val root: File) {
             }
             if (publishArchive == null) makeVisible() else publishArchive(version, makeVisible)
             version
-        } finally { if (tmp.exists()) tmp.deleteRecursively() }
+        } finally {
+            activeStages.remove(id)
+            if (tmp.exists()) tmp.deleteRecursively()
+        }
     }
 
     private fun writeIndex(dir: File, version: StudioVersion) {
@@ -347,13 +358,48 @@ internal class StudioLibrary(private val root: File) {
     fun remove(version: StudioVersion) = synchronized(lock) {
         // The confirmation dialog may outlive the complete listing that opened it.
         check(list().any { it.id == version.id }) { "所选归档已不存在" }
+        reclaimAbandonedArchives()
         val dir = folder(version.id)
         val trash = root.resolve(".deleted-${version.id}")
         Files.move(dir.toPath(), trash.toPath(), ATOMIC_MOVE)
         changed()
         check(trash.deleteRecursively()) { "部分文件未能回收" }
     }
-    private companion object { val lock = Any() }
+    // A killed process never reaches save's finally or the unlink after remove's commit.
+    // Only these two exact writer-owned names can be reclaimed; listing remains read-only.
+    private fun reclaimAbandonedArchives() {
+        for (entry in root.listFiles().orEmpty()) {
+            val id = when {
+                entry.name.startsWith(".deleted-") -> entry.name.removePrefix(".deleted-")
+                entry.name.startsWith(".") -> entry.name.drop(1)
+                else -> continue
+            }
+            if (!archiveId.matches(id) || id in activeStages || !Files.isDirectory(entry.toPath(), NOFOLLOW_LINKS)) continue
+            try {
+                // No FOLLOW_LINKS: a reference inside an abandoned directory is not its contents.
+                Files.walkFileTree(entry.toPath(), object : SimpleFileVisitor<Path>() {
+                    override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        Files.delete(file)
+                        return FileVisitResult.CONTINUE
+                    }
+                    override fun postVisitDirectory(dir: Path, error: IOException?): FileVisitResult {
+                        if (error != null) throw error
+                        Files.delete(dir)
+                        return FileVisitResult.CONTINUE
+                    }
+                })
+            } catch (_: IOException) {
+                // Reclamation is best effort. A later write retries anything still present.
+            }
+        }
+    }
+
+    private companion object {
+        val lock = Any()
+        // The publication callback can re-enter on the same monitor using another library instance.
+        val activeStages = mutableSetOf<String>()
+        val archiveId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+    }
 }
 
 // Restoration can create or replace files. A version that omits current paths needs a separate copy.
