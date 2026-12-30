@@ -188,7 +188,7 @@ internal class StudioConversationLedger(private val root: File) {
     }
 
     fun finishAttempt(record: StudioTaskRecord, attempt: Int, outcome: StudioPublicWorkState) {
-        if (attempt <= 0 || outcome.pending || outcome == StudioPublicWorkState.OBSERVED) return
+        if (attempt <= 0 || !outcome.isAttemptOutcome) return
         val directory = workDirectory(session(record.scope, record.sessionId), record.changeId)
         val latestAttempt = workHead(directory)
         val former = readAttempt(directory, attempt)
@@ -268,7 +268,7 @@ internal class StudioConversationLedger(private val root: File) {
             val currentAttempt = attempt
             val meta = readAttempt(directory, currentAttempt) ?: break
             val outcome = meta.ledgerText("outcome")?.let { safeEnum<StudioPublicWorkState>(it) }
-                ?.takeUnless { it.pending || it == StudioPublicWorkState.OBSERVED }
+                ?.takeIf { it.isAttemptOutcome }
             var rowId = rowCursor ?: meta.positiveLong("row")
             val steps = ArrayList<StudioPublicWorkStep>()
             while (rowId != null && remaining > 0) {
@@ -523,7 +523,7 @@ private fun JsonObject.step(): StudioPublicWorkStep? {
     val id = positiveLong("id") ?: return null
     val kind = ledgerText("kind")?.let { safeEnum<StudioPublicWorkKind>(it) } ?: return null
     val state = ledgerText("state")?.let { safeEnum<StudioPublicWorkState>(it) } ?: return null
-    if (state.pending || state == StudioPublicWorkState.OBSERVED && kind != StudioPublicWorkKind.VERIFY_UI) return null
+    if (!state.isStoredStepFor(kind)) return null
     val tests = positiveInt("tests")
     val failures = (get("failures") as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
     val junit = if (kind.acceptsJUnitCounts && tests != null && failures != null)

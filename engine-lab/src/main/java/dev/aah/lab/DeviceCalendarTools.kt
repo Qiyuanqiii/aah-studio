@@ -27,6 +27,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 
+internal const val AAH_LOCAL_CALENDAR_NAME = "AAH"
+
 internal class DeviceCalendarTools(
     context: Context,
     private val requestPermission: suspend () -> Boolean,
@@ -101,7 +103,7 @@ internal class DeviceCalendarTools(
             put(Calendars.ACCOUNT_NAME, accountName)
             put(Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
             put(Calendars.NAME, accountName)
-            put(Calendars.CALENDAR_DISPLAY_NAME, CALENDAR_NAME)
+            put(Calendars.CALENDAR_DISPLAY_NAME, AAH_LOCAL_CALENDAR_NAME)
             put(Calendars.CALENDAR_COLOR, 0xff396bcc.toInt())
             put(Calendars.CALENDAR_ACCESS_LEVEL, Calendars.CAL_ACCESS_OWNER)
             put(Calendars.OWNER_ACCOUNT, accountName)
@@ -145,7 +147,7 @@ internal class DeviceCalendarTools(
         val events = localCalendarId()?.let { queryEvents(it, limit = LIST_LIMIT + 1) }.orEmpty()
         return buildJsonObject {
             put("status", "listed")
-            put("calendar", CALENDAR_NAME)
+            put("calendar", AAH_LOCAL_CALENDAR_NAME)
             put("events", buildJsonArray { events.take(LIST_LIMIT).forEach { add(it.json()) } })
             put("truncated", events.size > LIST_LIMIT)
         }.toString()
@@ -157,7 +159,7 @@ internal class DeviceCalendarTools(
         if (calendarId == null || event == null) return buildJsonObject {
             put("status", "already_absent")
             put("event_id", eventId)
-            put("calendar", CALENDAR_NAME)
+            put("calendar", AAH_LOCAL_CALENDAR_NAME)
         }.toString()
 
         val deleted = resolver.delete(
@@ -218,7 +220,7 @@ internal class DeviceCalendarTools(
 
         fun json(status: String? = null) = buildJsonObject {
             status?.let { put("status", it) }
-            put("calendar", CALENDAR_NAME)
+            put("calendar", AAH_LOCAL_CALENDAR_NAME)
             put("event_id", eventId)
             put("title", details.title)
             details.location?.let { put("location", it) }
@@ -230,7 +232,6 @@ internal class DeviceCalendarTools(
 
     private companion object {
         val calendarMutex = Mutex()
-        const val CALENDAR_NAME = "AAH"
         const val EVENT_UID_PREFIX = "aah-calendar/"
         const val LIST_LIMIT = 20
         val EVENT_COLUMNS = arrayOf(

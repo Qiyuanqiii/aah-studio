@@ -99,6 +99,9 @@ internal fun StudioPublicWorkRecordCard(
     val latest = attempts.lastOrNull()
     if (latest == null && !knownSavedWork) return
     val recent = latest?.steps?.lastOrNull()
+    // Do not carry a prior attempt's device receipt into a retry. A later model step does
+    // not erase the last device result; it is explicitly labelled as a receipt, not a task outcome.
+    val device = latest?.steps?.lastOrNull { it.kind.isDeviceAction }
     var reviewing by remember(changeId) { mutableStateOf(false) }
     val toggleLabel = stringResource(if (expanded) R.string.studio_public_work_collapse else R.string.studio_public_work_expand)
     val visual = LocalStudioVisuals.current
@@ -117,11 +120,14 @@ internal fun StudioPublicWorkRecordCard(
                     Text(stringResource(R.string.studio_public_work_title), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                     val summary = if (recent == null) latest?.attemptOutcomeTitle() else
                         stringResource(R.string.studio_public_work_status_pair, recent.displayTitle(), recent.state.displayTitle())
-                    if (summary != null) Text(summary, style = MaterialTheme.typography.bodySmall,
+                    if (summary != null && (expanded || recent != device || device == null)) Text(summary, style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 StudioMark(StudioSymbol.Down, Modifier.size(14.dp).graphicsLayer { rotationZ = if (expanded) 180f else 0f },
                     MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (!expanded && device != null) {
+                StudioDeviceOutcomeSummary(device, Modifier.padding(start = 35.dp, end = 12.dp, bottom = 10.dp))
             }
             if (expanded) {
                 // Use the enclosing conversation's scroll; this bounded inline list never takes focus.
@@ -180,9 +186,14 @@ internal fun StudioWorkAttemptHeading(attempt: StudioPublicWorkAttempt) {
 
 @Composable
 internal fun StudioPublicWorkRow(entry: StudioPublicWorkStep, attempt: Int) {
+    if (entry.kind.isDeviceAction) {
+        StudioDeviceOutcomeSummary(entry, Modifier.fillMaxWidth().testTag("studio-progress-entry-$attempt-" + entry.id))
+        return
+    }
     val colors = MaterialTheme.colorScheme
     val symbol = when (entry.state) {
-        StudioPublicWorkState.WAITING, StudioPublicWorkState.UNCONFIRMED, StudioPublicWorkState.OBSERVED -> StudioSymbol.History
+        StudioPublicWorkState.WAITING, StudioPublicWorkState.UNCONFIRMED, StudioPublicWorkState.OBSERVED,
+        StudioPublicWorkState.SUBMITTED -> StudioSymbol.History
         StudioPublicWorkState.RUNNING -> StudioSymbol.Play
         StudioPublicWorkState.PASSED -> StudioSymbol.Check
         StudioPublicWorkState.FAILED, StudioPublicWorkState.BLOCKED -> StudioSymbol.Warning
@@ -213,7 +224,7 @@ private fun StudioPublicWorkStep.displayTitle(): String {
 }
 
 @Composable
-private fun StudioPublicWorkKind.displayTitle() = stringResource(when (this) {
+internal fun StudioPublicWorkKind.displayTitle() = stringResource(when (this) {
     StudioPublicWorkKind.READ_FILE -> R.string.studio_public_work_kind_read_file
     StudioPublicWorkKind.LIST_FILES -> R.string.studio_public_work_kind_list_files
     StudioPublicWorkKind.SEARCH -> R.string.studio_public_work_kind_search
@@ -247,6 +258,12 @@ private fun StudioPublicWorkKind.displayTitle() = stringResource(when (this) {
     StudioPublicWorkKind.MODEL_REQUEST -> R.string.studio_public_work_kind_model_request
     StudioPublicWorkKind.DIRECT_JUNIT -> R.string.studio_public_work_kind_direct_junit
     StudioPublicWorkKind.GENERIC_TOOL -> R.string.studio_public_work_kind_generic_tool
+    StudioPublicWorkKind.DEVICE_OPEN -> R.string.studio_device_work_open
+    StudioPublicWorkKind.DEVICE_CLICK -> R.string.studio_device_work_click
+    StudioPublicWorkKind.DEVICE_SET_ALARM -> R.string.studio_device_work_set_alarm
+    StudioPublicWorkKind.DEVICE_CANCEL_ALARM -> R.string.studio_device_work_cancel_alarm
+    StudioPublicWorkKind.DEVICE_ADD_EVENT -> R.string.studio_device_work_add_event
+    StudioPublicWorkKind.DEVICE_CANCEL_EVENT -> R.string.studio_device_work_cancel_event
 })
 
 @Composable
@@ -259,6 +276,7 @@ private fun StudioPublicWorkState.displayTitle() = stringResource(when (this) {
     StudioPublicWorkState.BLOCKED -> R.string.studio_public_work_state_blocked
     StudioPublicWorkState.UNCONFIRMED -> R.string.studio_public_work_state_unconfirmed
     StudioPublicWorkState.OBSERVED -> R.string.studio_public_work_state_observed
+    StudioPublicWorkState.SUBMITTED -> R.string.studio_device_work_submitted
 })
 
 @Composable

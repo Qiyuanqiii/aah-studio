@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="studio_device_work_open">Open the requested app</string>
+  <string name="studio_device_work_click">Use a control in the requested app</string>
+  <string name="studio_device_work_set_alarm">Set an alarm in Clock</string>
+  <string name="studio_device_work_cancel_alarm">Cancel an alarm in Clock</string>
+  <string name="studio_device_work_add_event">Add an event to the local AAH calendar</string>
+  <string name="studio_device_work_cancel_event">Remove an event from the local AAH calendar</string>
+  <string name="studio_device_work_submitted">Submitted only</string>
+  <string name="studio_device_work_heading">Device receipt: %1$s</string>
+  <string name="studio_device_work_opened">Verified: the requested app appeared in the foreground.</string>
+  <string name="studio_device_work_clicked">Verified: the expected text appeared after the tap.</string>
+  <string name="studio_device_work_alarm_on">Verified: Clock has an active alarm for the requested time.</string>
+  <string name="studio_device_work_alarm_off">Verified: the requested alarm was cancelled or is inactive.</string>
+  <string name="studio_device_work_event_present">Verified: the event exists in the local AAH calendar.</string>
+  <string name="studio_device_work_event_absent">Verified: the event is absent from the local AAH calendar.</string>
+  <string name="studio_device_work_open_handoff">Sent to Android. The foreground app was not verified.</string>
+  <string name="studio_device_work_tap_submitted">Tap submitted. The expected change was not observed.</string>
+  <string name="studio_device_work_unknown">Unverified: this record does not confirm whether the action took effect.</string>
+  <string name="studio_device_work_check_alarm">Needs your attention: check the alarm in Clock.</string>
+  <string name="studio_device_work_waiting">Waiting for confirmation. No device result yet.</string>
+  <string name="studio_device_work_running">In progress. No device result yet.</string>
+  <string name="studio_device_work_failed">The tool reported a failure. The device state is unconfirmed.</string>
+  <string name="studio_device_work_stopped">Step stopped. The device state is unconfirmed.</string>
+</resources>

@@ -25,6 +25,7 @@ if [[ "${1:-}" == --message-save ]]; then
     adb -e install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
     mkdir -p output/device
     python tools/ci_ui.py --message-save | tee -a "$GITHUB_STEP_SUMMARY"
+    python tools/ci_device_receipts.py | tee -a "$GITHUB_STEP_SUMMARY"
     exit 0
 fi
 

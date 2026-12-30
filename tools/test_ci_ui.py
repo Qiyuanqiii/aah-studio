@@ -167,7 +167,7 @@ esac
         python = bin_dir / "python"
         python.write_text('''#!/usr/bin/env bash
 printf 'python %s\n' "$*" >> "$CALL_LOG"
-[[ "$*" == 'tools/ci_ui.py --message-save' ]]
+[[ "$*" == 'tools/ci_ui.py --message-save' || "$*" == 'tools/ci_device_receipts.py' ]]
 ''')
         for script in (adb, python):
             script.chmod(0o700)
@@ -178,7 +178,7 @@ printf 'python %s\n' "$*" >> "$CALL_LOG"
         return run(["bash", str(self.script), "--message-save"], cwd=self.path,
                    env=dict(self.env, AVD=avd, PACKAGES=packages), capture_output=True, text=True)
 
-    def test_fresh_named_avd_runs_only_save_test(self):
+    def test_fresh_named_avd_runs_only_the_two_offline_fixture_journeys(self):
         result = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.log.read_text().splitlines(), [
@@ -186,7 +186,7 @@ printf 'python %s\n' "$*" >> "$CALL_LOG"
             "-e shell am wait-for-broadcast-idle", "-e emu avd name", "-e shell pm list packages",
             "-e install app/build/outputs/apk/debug/app-debug.apk",
             "-e install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk",
-            "python tools/ci_ui.py --message-save",
+            "python tools/ci_ui.py --message-save", "python tools/ci_device_receipts.py",
         ])
 
     def test_other_avd_or_existing_installation_is_refused_before_install(self):
