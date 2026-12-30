@@ -183,6 +183,7 @@ class EngineSession @JvmOverloads constructor(
         projectIds: Map<String, String> = emptyMap(),
         projectToolNames: Map<String, Set<String>> = emptyMap(),
         dispatchProjectTool: (suspend (projectId: String, name: String, args: JsonObject) -> JsonObject)? = null,
+        projectAttachmentMetadata: String? = null,
         authorizeTool: suspend (String, JsonObject) -> Unit,
     ): RunResult {
         require(provider == null || (endpoint == null && token == null)) { "只能指定一种模型连接" }
@@ -274,7 +275,8 @@ class EngineSession @JvmOverloads constructor(
         val input = AgentTurn(
             model, mode,
             if (kind == AgentEngineKind.KOTLIN && toolsSpec.isNotEmpty() && !aahProject) "$AAH_GUIDANCE\n$instructions" else instructions,
-            prompt, toolsSpec, restoredItems, imageInput,
+            studioAttachmentTurnPrompt(prompt, projectAttachmentMetadata, allowedTools.keys),
+            toolsSpec, restoredItems, imageInput,
             accepts = { name, args ->
                 if (projectProtocol != null) projectProtocol.resolve(name, args, ::matchesSchema) != null
                 else allowedTools[name]?.let { matchesSchema(args, it) } == true
