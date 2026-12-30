@@ -109,4 +109,7 @@
     <string name="studio_home_saf_zip">ZIP · Copied · This turn only</string>
     <string name="studio_home_saf_text">Text · Copied · This turn only</string>
     <string name="studio_home_saf_remove">Remove text or ZIP</string>
+    <string name="studio_home_attachments_removed">Attachments removed</string>
+    <string name="studio_home_attachments_restore">Restore attachments</string>
+    <string name="studio_home_attachments_changed">Project or attachment changed. Reselect the attachment.</string>
 </resources>

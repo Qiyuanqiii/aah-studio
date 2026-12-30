@@ -146,5 +146,17 @@ class SafChromeGateTest(TestCase):
                 calls = [c for c in execute.call_args_list if c.args[1] == case]
                 self.assertEqual(1, len(calls))
                 self.assertEqual((tag, case, "phone", runner.SIZE, "440", 393,
-                    {f"home-saf-{status}-{language}" for status in ("text", "zip", "expired")},
+                    {f"home-saf-{status}-{language}" for status in ("text", "zip", "expired", "restore-rejected")},
                     "home-saf"), calls[0].args)
+
+    def test_both_languages_require_the_real_remove_and_restore_receipts(self):
+        case = "dev.aah.StudioSafDeviceTest#newChatRestoresTheOriginalLocalAttachmentInBothLanguages"
+        with patch.object(runner, "exercise_case") as execute:
+            for tag, language in (("en-US", "en"), ("zh-CN", "zh")):
+                execute.reset_mock()
+                runner.exercise(tag)
+                calls = [c for c in execute.call_args_list if c.args[1] == case]
+                self.assertEqual(1, len(calls))
+                self.assertEqual((tag, case, "phone", runner.SIZE, "440", 393,
+                    {f"home-attachment-{status}-{language}" for status in ("removed", "restored")},
+                    "home-attachment-undo"), calls[0].args)

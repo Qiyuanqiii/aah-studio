@@ -517,6 +517,9 @@ open class CodingActivity : ComponentActivity() {
                         if (result == SnackbarResult.ActionPerformed) drafts.restoreIfEmpty(inputKey, previous)
                     }
                 }
+                val removedAttachmentsLabel = stringResource(R.string.studio_home_attachments_removed)
+                val restoreAttachmentsLabel = stringResource(R.string.studio_home_attachments_restore)
+                val changedAttachmentsLabel = stringResource(R.string.studio_home_attachments_changed)
                 fun leaveDraft() {
                     val previousPrimary = primaryOnlyFor
                     primaryOnlyFor = null
@@ -527,12 +530,12 @@ open class CodingActivity : ComponentActivity() {
                     scope.launch {
                         try {
                             snackbar.currentSnackbarData?.dismiss()
-                            val result = snackbar.showSnackbar("已移除附件", actionLabel = "恢复附件",
+                            val result = snackbar.showSnackbar(removedAttachmentsLabel, actionLabel = restoreAttachmentsLabel,
                                 duration = SnackbarDuration.Long)
                             if (result == SnackbarResult.ActionPerformed && document == null &&
                                 database == null && shizukuDocument == null && !draftFile.visible && draftFile.pending == null) {
                                 if (undo != null && !draftFile.restore(undo, attachmentTarget()?.toString())) {
-                                    notice = "工程或附件已更改，请重新选择附件"
+                                    notice = changedAttachmentsLabel
                                     return@launch
                                 }
                                 primaryOnlyFor = previousPrimary?.takeIf { it == attachmentTarget()?.toString() }

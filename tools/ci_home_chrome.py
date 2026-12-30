@@ -40,7 +40,11 @@ def exercise(tag):
                   {f"home-chrome-{lang}", f"home-add-{lang}", f"home-clear-{lang}"}, "home-chrome")
     exercise_case(tag, "dev.aah.StudioSafDeviceTest#selectedExpiredAndRemoveLabelsFollowTheUiLanguage",
                   "phone", SIZE, "440", 393,
-                  {f"home-saf-text-{lang}", f"home-saf-zip-{lang}", f"home-saf-expired-{lang}"}, "home-saf")
+                  {f"home-saf-text-{lang}", f"home-saf-zip-{lang}", f"home-saf-expired-{lang}",
+                   f"home-saf-restore-rejected-{lang}"}, "home-saf")
+    exercise_case(tag, "dev.aah.StudioSafDeviceTest#newChatRestoresTheOriginalLocalAttachmentInBothLanguages",
+                  "phone", SIZE, "440", 393,
+                  {f"home-attachment-removed-{lang}", f"home-attachment-restored-{lang}"}, "home-attachment-undo")
     if lang == "en":
         exercise_case(tag, "dev.aah.StudioHomeChromeDeviceTest#wideRecentChatsAndHistoryShowTheSameDraftBadge",
                       "tablet", "1920x1200", "240", 1280,

@@ -85,7 +85,7 @@ class StudioHomeChromeDeviceTest : StudioUiFixture() {
                 capture("home-wide-draft")
                 // The history icon is localized by the separate message-action PR.
                 // Here only the draft badge itself is under test.
-                val history = current().firstOrNull { it.matches("Chat history") || it.matches("历史对话") }
+                val history = current().firstOrNull { it.matches("Conversation history") || it.matches("历史对话") }
                     ?: error("Conversation history entry missing")
                 click(history.contentDescription?.toString() ?: requireNotNull(history.text).toString())
                 find("本机对话")
