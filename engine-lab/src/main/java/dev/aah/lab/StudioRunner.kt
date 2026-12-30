@@ -88,7 +88,7 @@ internal fun StudioRun.withCreatedProject(directory: String, appId: String, appN
         put("directory_name", directory)
         put("application_id", appId)
         put("app_name", appName)
-    }, null)
+    }, null, receiptFormat)
     val created = copy(project = directory, child = uri)
     if (pending[id] != "create_project") return created
     val receipt = "create_project · 已执行"
@@ -1483,7 +1483,7 @@ internal class StudioToolLedger(
         stamp != null && stamp == state.pending[id]?.split(' ', limit = 3)?.getOrNull(1)
     }
 
-    private fun actionId(name: String, args: JsonObject) = operationId(name, args, state.fact("apk"))
+    private fun actionId(name: String, args: JsonObject) = operationId(name, args, state.fact("apk"), state.receiptFormat)
 
     // The operation ID stays stable across edits so a pending or unconfirmed launch never
     // becomes replayable. Only a known, completed launch from before an actual edit qualifies.

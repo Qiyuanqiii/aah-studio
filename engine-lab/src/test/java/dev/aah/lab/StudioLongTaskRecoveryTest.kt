@@ -1,6 +1,8 @@
 package dev.aah.lab
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.*
@@ -78,6 +80,32 @@ class StudioLongTaskRecoveryTest {
         assertEquals(id, done.changeId)
         assertEquals(RunPhase.DONE, done.phase)
         assertEquals(run.executed, done.run?.executed)
+    }
+
+    @Test fun reorderedStepMembersCannotReplayACompletedUiSequenceAfterReopen(): Unit = runBlocking {
+        fun args(json: String) = Json.parseToJsonElement(json).jsonObject
+        val sequence = args("""{"steps":[{"action":"tap","tap_label":"Next","expected_text":"Ready"},{"action":"tap","tap_label":"Finish","expected_text":"Done"}]}""")
+        val equivalent = args("""{"steps":[{"expected_text":"Ready","tap_label":"Next","action":"tap"},{"expected_text":"Done","tap_label":"Finish","action":"tap"}]}""")
+        val reversed = args("""{"steps":[{"expected_text":"Done","tap_label":"Finish","action":"tap"},{"expected_text":"Ready","tap_label":"Next","action":"tap"}]}""")
+        assertEquals(uiSteps(sequence), uiSteps(equivalent))
+        assertNotEquals(uiSteps(sequence), uiSteps(reversed))
+        val tool = "verify_project_ui"
+        val task = startTask()
+        task.checkpoint { it.withFacts("apk" to "apk-a") }
+        ledger(task).apply {
+            before(tool, sequence, "", null)
+            after(tool, sequence, buildJsonObject { put("success", true) })
+        }
+        val again = resumeAfterRestart(task, TaskHold(RunPhase.PAUSED, "fixture"))
+        assertEquals(RunPhase.REVIEW, (runCatching {
+            ledger(again).before(tool, equivalent, "", null)
+        }.exceptionOrNull() as? TaskHold)?.phase)
+        assertTrue(requireNotNull(again.record.run).pending.isEmpty())
+        ledger(again).before(tool, reversed, "", null)
+        ledger(again).after(tool, reversed, buildJsonObject { put("success", true) })
+        again.checkpoint { it.withFacts("apk" to "apk-b") }
+        ledger(again).before(tool, equivalent, "", null)
+        assertEquals(1, requireNotNull(again.record.run).pending.size)
     }
 
     @Test fun cancellationDuringNetworkHoldWinsOverAnInFlightRestore() {

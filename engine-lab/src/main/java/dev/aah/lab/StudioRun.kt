@@ -80,6 +80,7 @@ internal data class StudioRun(
     val requestMetrics: Map<ModelRequestKind, StudioRequestMetrics> = emptyMap(),
     // Assigned by the task store when a turn joins the queue, not by the wall clock.
     val queueOrder: Long? = null,
+    val receiptFormat: StudioReceiptFormat = StudioReceiptFormat.CANONICAL,
 ) {
     init { require(!releaseBuild || kind == RunKind.BUILD) { "仅手动构建可选择自有签名" } }
 
@@ -107,6 +108,7 @@ internal data class StudioRun(
 
     fun json() = buildJsonObject {
         put("kind", kind.name)
+        put("receiptFormat", receiptFormat.name)
         if (kind == RunKind.MODEL) put("engine", engine.name)
         put("project", project)
         put("approval", approval.name)
@@ -144,6 +146,9 @@ internal data class StudioRun(
     companion object {
         fun read(value: JsonObject) = StudioRun(
             kind = RunKind.valueOf(value.getValue("kind").jsonPrimitive.content),
+            // Existing digests cannot reveal their original member order. Never silently re-key old receipts.
+            receiptFormat = value["receiptFormat"]?.let { StudioReceiptFormat.valueOf(it.jsonPrimitive.content) }
+                ?: StudioReceiptFormat.LEGACY,
             // Only legacy runs lack an engine. Never resume an unknown engine as another one.
             engine = value["engine"]?.let { AgentEngineKind.valueOf(it.jsonPrimitive.content) } ?: AgentEngineKind.CODEX,
             project = value.getValue("project").jsonPrimitive.content,
@@ -191,9 +196,24 @@ internal val StudioTaskRecord.phase get() = when (status) {
     StudioTaskStatus.INTERRUPTED -> RunPhase.REVIEW
 }
 
-internal fun operationId(name: String, args: JsonObject, apk: String?): String {
+internal enum class StudioReceiptFormat { LEGACY, CANONICAL }
+
+// JSON object fields are unordered at every depth; array order and primitive representation are meaningful.
+private fun JsonElement.orderedReceiptArgs(): JsonElement = when (this) {
+    is JsonObject -> JsonObject(toSortedMap().mapValues { (_, value) -> value.orderedReceiptArgs() })
+    is JsonArray -> JsonArray(map { it.orderedReceiptArgs() })
+    is JsonPrimitive -> this
+}
+
+internal fun operationId(
+    name: String, args: JsonObject, apk: String?, format: StudioReceiptFormat = StudioReceiptFormat.CANONICAL,
+): String {
     val version = if (name == "verify_project_ui" || name == "install_project_apk") apk.orEmpty() else ""
-    return studioDigest(name + version + JsonObject(args.toSortedMap()))
+    val identity = when (format) {
+        StudioReceiptFormat.LEGACY -> JsonObject(args.toSortedMap())
+        StudioReceiptFormat.CANONICAL -> args.orderedReceiptArgs()
+    }
+    return studioDigest(name + version + identity)
 }
 
 internal enum class WriteOutcome { CONFIRMED, UNCHANGED, UNKNOWN }
@@ -213,7 +233,7 @@ internal fun StudioTaskRecord.retryRecord(): StudioTaskRecord {
     check(former.pending.isEmpty()) { "仍有未核对的操作" }
     val retry = StudioRun(former.kind, former.project, ApprovalMode.REQUEST,
         former.limit, former.minutes, former.rounds, attempt = former.attempt, child = former.child,
-        executed = former.executed, log = former.log.takeLast(1800), engine = former.engine,
+        executed = former.executed, receiptFormat = former.receiptFormat, log = former.log.takeLast(1800), engine = former.engine,
         testsOnly = former.testsOnly, projectInstallStarted = former.projectInstallStarted, releaseBuild = former.releaseBuild,
         // Carry only duplicate guards, never a previous task's test or delivery evidence.
         evidence = JsonObject(former.evidence.filterKeys {

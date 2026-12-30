@@ -103,6 +103,20 @@ class StudioCrossProjectRecoveryTest {
         }
     }
 
+    @Test fun patchReceiptsIgnoreEditMemberOrderButRemainScopedToTheGrant() {
+        val task = execution()
+        val name = "apply_project_patch"
+        val args = patch()
+        val reordered = Json.parseToJsonElement(
+            """{"edits":[{"content":"new","expected":"old","path":"Same.kt"}]}"""
+        ).jsonObject
+        StudioCrossProjectRecovery(task, b).apply { admit(name, args); settle(name, true, false) }
+        val again = reopen(task)
+        assertThrows(TaskHold::class.java) { StudioCrossProjectRecovery(again, b).admit(name, reordered) }
+        StudioCrossProjectRecovery(again, a).admit(name, reordered)
+        assertEquals(1, requireNotNull(again.record.run).pending.size)
+    }
+
     @Test fun lostReceiptRetainsGuardEvenWhenInterruptedBetweenAdmissionAndReturn() {
         val task = execution()
         StudioCrossProjectRecovery(task, b).admit("apply_project_patch", patch())
