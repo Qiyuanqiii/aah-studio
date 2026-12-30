@@ -19,12 +19,16 @@ internal class DocumentTextReader(
         if (page == -1) return readTail(length)
 
         val start = (page - 1L) * PAGE_BYTES
+        val end = start + PAGE_BYTES
         if (length != null && page > lastPage(length)) {
-            throw DocumentReadException("文件没有第 $page 页，最后一页为第 ${lastPage(length)} 页")
+            // A SAF provider's size is a hint. Probe the previous EOF before rejecting an
+            // appended log page, without seeking a pipe to a potentially enormous page number.
+            if (!readFrom(length) { it.hasByte() }) throw DocumentReadException("文件没有第 $page 页")
         }
-        val window = readWindow(start, start + PAGE_BYTES)
+        val window = readWindow(start, end)
         if (page > 1 && window.text.isEmpty()) throw DocumentReadException("文件没有第 $page 页")
-        val total = (window.eof ?: length)?.let(::lastPage)
+        // A non-EOF window has already disproved any hint at or before this boundary.
+        val total = (window.eof ?: length?.takeIf { it > end })?.let(::lastPage)
         val header = if (total == null) "Page $page" else "Page $page of $total"
         return "$header\n${window.text}"
     }
