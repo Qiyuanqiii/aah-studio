@@ -1,12 +1,16 @@
 """Run the paired Android tests in the foreground. Cloud requests require --source deepseek."""
 
 import argparse
+import asyncio
 import base64
+import codecs
 import hashlib
+import io
 import json
 import re
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 from compare_engines import CASES, read_log, validate
@@ -54,6 +58,106 @@ def counter_source():
     return base64.b64encode(json.dumps(parts).encode()).decode("ascii")
 
 
+class _ClientDeadline(TimeoutError):
+    pass
+
+
+def instrumentation_timeout():
+    return RuntimeError("instrumentation client timed out; partial measurements retained. "
+                        "Check the device before starting another run.")
+
+
+class _ClientOutput(asyncio.SubprocessProtocol):
+    def __init__(self, consume, loop, errors):
+        self.consume = consume
+        self.result = loop.create_future()
+        self.closed = asyncio.Event()
+        # Match text-mode Popen, including split UTF-8 and CRLF across reads.
+        self.decoder = io.IncrementalNewlineDecoder(codecs.getincrementaldecoder("utf-8")(errors), True)
+        self.fragment = []
+
+    def _feed(self, data, final):
+        if self.result.done():
+            return
+        try:
+            parts = self.decoder.decode(data, final).split("\n")
+            self.fragment.append(parts[0])
+            for tail in parts[1:]:
+                self.consume("".join(self.fragment) + "\n")
+                self.fragment = [tail]
+            if final:
+                tail = "".join(self.fragment)
+                if tail:
+                    self.consume(tail)
+                self.fragment.clear()
+        except Exception as exc:
+            # Callback errors belong to the command, not the event loop's exception logger.
+            self.result.set_exception(exc)
+
+    def partial_text(self):
+        # Called only while shutting down: retain already-read bytes, without parsing a torn frame.
+        return "".join(self.fragment) + self.decoder.decode(b"", final=True)
+
+    def pipe_data_received(self, fd, data):
+        self._feed(data, final=False)
+
+    def pipe_connection_lost(self, fd, exc):
+        if exc is not None and not self.result.done():
+            self.result.set_exception(exc)
+        else:
+            self._feed(b"", final=True)
+
+    def connection_lost(self, exc):
+        # asyncio calls this only after both child exit and pipe closure, in either order.
+        if not self.result.done():
+            if exc is None:
+                self.result.set_result(None)
+            else:
+                self.result.set_exception(exc)
+        self.closed.set()
+
+
+async def _capture_client(cmd, consume, timeout, errors="replace", save_partial=None):
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    protocol = _ClientOutput(consume, loop, errors)
+    transport, _ = await loop.subprocess_exec(lambda: protocol, *cmd, stdin=None,
+                                             stdout=subprocess.PIPE, stderr=None)
+    try:
+        finished, _ = await asyncio.wait((protocol.result,), timeout=max(0, deadline - loop.time()))
+        if finished:
+            protocol.result.result()  # Preserve a parser or launcher error.
+        if not finished or loop.time() >= deadline:
+            if not finished and save_partial is not None:
+                save_partial(protocol.partial_text())
+            raise _ClientDeadline()
+        return transport.get_returncode()
+    finally:
+        # Do not wait for a descendant to release inherited stdout. Close our read handle and
+        # terminate only the direct client (if still running); never signal its process group.
+        protocol.result.cancel()
+        transport.close()
+        await protocol.closed.wait()
+
+
+def read_shell(cmd, timeout):
+    lines = []
+    try:
+        code = asyncio.run(_capture_client(cmd, lines.append, timeout, errors="strict"))
+    except _ClientDeadline as exc:
+        raise subprocess.TimeoutExpired(cmd, timeout) from exc
+    if code:
+        raise subprocess.CalledProcessError(code, cmd)
+    return "".join(lines)
+
+
+def capture_instrumentation(cmd, consume, timeout, *, save_partial=None):
+    try:
+        return asyncio.run(_capture_client(cmd, consume, timeout, save_partial=save_partial))
+    except _ClientDeadline as exc:
+        raise instrumentation_timeout() from exc
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True)
@@ -67,7 +171,11 @@ def main():
     parser.add_argument("--cases", default="read,java,kotlin")
     parser.add_argument("--pairs", type=int, default=4, choices=range(1, 11))
     parser.add_argument("--allow-project-fixture", action="store_true")
+    parser.add_argument("--timeout-seconds", type=int, default=4 * 60 * 60,
+                        help="host instrumentation deadline, in seconds (default: 4 h)")
     args = parser.parse_args()
+    if args.timeout_seconds <= 0:
+        parser.error("--timeout-seconds must be positive")
     label = r"lab14-[a-z0-9-]{1,48}"
     if args.standard_project_budget and (args.source != "deepseek" or args.project in (None, "recovery")):
         parser.error("--standard-project-budget requires a live project scenario")
@@ -94,8 +202,18 @@ def main():
 
     adb = ["adb", "-s", args.serial, "shell"]
 
+    deadline = None  # The initial device check precedes the instrumentation run.
+
+    def shell_timeout():
+        if deadline is None:
+            return 15
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise instrumentation_timeout()
+        return min(15, left)
+
     def shell(command):
-        return subprocess.check_output(adb + [command], text=True, encoding="utf-8", timeout=15)
+        return read_shell(adb + [command], shell_timeout())
 
     uid = re.search(r"^package:dev\.aah uid:(\d+)$", shell("pm list packages -U dev.aah"), re.MULTILINE)
     if uid is None:
@@ -139,29 +257,41 @@ def main():
     observer = threading.Thread(target=sample, args=(shell, uid[1], samples, done, failures))
     resumed = False
     with output.open("x", encoding="utf-8", newline="\n") as log:
+        def consume(line):
+            nonlocal resumed
+            print(line.rstrip("\r\n"), file=log, flush=True)
+            if line.strip() == "INSTRUMENTATION_STATUS: aahScreen=opening":
+                # This callback runs in the stream event loop. The launcher output is unused;
+                # don't open another pipe or let a stalled launcher override the run deadline.
+                launch = adb + ["am start -W -a android.intent.action.MAIN "
+                                "-c android.intent.category.LAUNCHER -n dev.aah/.MainActivity"]
+                try:
+                    subprocess.run(launch, check=True, stdout=subprocess.DEVNULL, timeout=shell_timeout())
+                except subprocess.TimeoutExpired as exc:
+                    if time.monotonic() >= deadline:
+                        raise instrumentation_timeout() from exc
+                    raise
+            if line.strip() == "INSTRUMENTATION_STATUS: aahScreen=resumed":
+                resumed = True
+            if line.startswith("INSTRUMENTATION_STATUS: aahStep="):
+                step = json.loads(line.split("=", 1)[1])
+                print(step["ms"], step["tool"], step.get("file", ""), step["ok"], flush=True)
+            if line.startswith("INSTRUMENTATION_STATUS: aahResult="):
+                row = json.loads(line.split("=", 1)[1])
+                print(row["pair"], row["scenario"], row["engine"], row["passed"],
+                      row["wallMs"], row["tokens"], flush=True)
+
+        deadline = time.monotonic() + args.timeout_seconds
         observer.start()
         try:
-            with subprocess.Popen(cmd, stdout=subprocess.PIPE, encoding="utf-8", errors="replace") as process:
-                for line in process.stdout:
-                    print(line.rstrip("\r\n"), file=log, flush=True)
-                    if line.strip() == "INSTRUMENTATION_STATUS: aahScreen=opening":
-                        shell("am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "
-                              "-n dev.aah/.MainActivity")
-                    if line.strip() == "INSTRUMENTATION_STATUS: aahScreen=resumed":
-                        resumed = True
-                    if line.startswith("INSTRUMENTATION_STATUS: aahStep="):
-                        step = json.loads(line.split("=", 1)[1])
-                        print(step["ms"], step["tool"], step.get("file", ""), step["ok"], flush=True)
-                    if line.startswith("INSTRUMENTATION_STATUS: aahResult="):
-                        row = json.loads(line.split("=", 1)[1])
-                        print(row["pair"], row["scenario"], row["engine"], row["passed"],
-                              row["wallMs"], row["tokens"], flush=True)
+            exit_code = capture_instrumentation(cmd, consume, max(0, deadline - time.monotonic()),
+                                                save_partial=log.write)
         finally:
             done.set()
             observer.join()
     if failures:
         raise RuntimeError("resource sampling incomplete") from failures[0]
-    if not resumed or process.returncode:
+    if not resumed or exit_code:
         raise RuntimeError("incomplete foreground test, see the instrumentation log")
     if preflight:
         text = output.read_text(encoding="utf-8")

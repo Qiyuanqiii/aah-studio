@@ -22,8 +22,8 @@ class TabletBenchmarkArgumentsTest(unittest.TestCase):
             if allow:
                 argv.append("--allow-project-fixture")
             with patch.object(sys, "argv", argv), patch.object(runner, "sample"), \
-                    patch.object(runner.subprocess, "check_output", return_value="package:dev.aah uid:10888\n"), \
-                    patch.object(runner.subprocess, "Popen", side_effect=InstrumentationCaptured) as launch:
+                    patch.object(runner, "read_shell", return_value="package:dev.aah uid:10888\n"), \
+                    patch.object(runner, "capture_instrumentation", side_effect=InstrumentationCaptured) as launch:
                 with self.assertRaises(InstrumentationCaptured):
                     runner.main()
                 cmd = launch.call_args.args[0]
@@ -50,7 +50,7 @@ class TabletBenchmarkArgumentsTest(unittest.TestCase):
                 argv = ["run_tablet_benchmark.py", "--serial", "fixture-device", "--source", "fixture",
                         "--cases", cases, "--output", str(output)]
                 errors = io.StringIO()
-                with patch.object(sys, "argv", argv), patch.object(runner.subprocess, "check_output",
+                with patch.object(sys, "argv", argv), patch.object(runner, "read_shell",
                         side_effect=AssertionError("unexpected adb call")) as adb, \
                         redirect_stderr(errors), self.assertRaises(SystemExit) as stopped:
                     runner.main()
