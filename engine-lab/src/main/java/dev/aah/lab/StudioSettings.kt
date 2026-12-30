@@ -135,6 +135,7 @@ internal fun StudioSettings(
                                 SettingsPage.LICENSE -> SettingsPageAction(
                                     page, R.string.studio_settings_license_open, { showLicense = true },
                                 )
+                                SettingsPage.DEVICE_ASSISTANT -> StudioDeviceAssistantSettings()
                                 SettingsPage.ENGINE -> {
                                     Text(stringResource(R.string.studio_settings_engine_description),
                                         color = colors.onSurfaceVariant)

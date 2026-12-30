@@ -176,8 +176,7 @@ internal class StudioQueue(
         try {
             for (item in saved.pending) {
                 if (jobs.containsKey(item.changeId)) continue
-                val run = item.run ?: StudioRun(RunKind.MODEL, item.target?.substringAfterLast("%2F") ?: "本机",
-                    ApprovalMode.REQUEST, phase = RunPhase.ACTIVE, attempt = 1)
+                val run = item.runForRestore()
                 val record = withContext(Dispatchers.IO) {
                     store.restore(item, item.recoverRun(run))
                 } ?: continue

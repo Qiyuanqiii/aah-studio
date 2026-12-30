@@ -1,0 +1,7 @@
+<resources>
+    <string name="studio_device_assistant_title">设备助理</string>
+    <string name="studio_device_assistant_summary">为新任务选用闹钟和日历工具</string>
+    <string name="studio_device_assistant_explanation">编程任务默认不提供闹钟和日历。开启后，新提交的单工程或私有工作区任务可使用这些工具。不会向子任务或多工程任务额外开放工具。</string>
+    <string name="studio_device_assistant_toggle">为新任务启用闹钟和日历</string>
+    <string name="studio_device_assistant_scope">此选择不执行设备操作或申请权限。现有任务（含继续和重试）保留提交时的工具集；实际调用仍遵循原有审批和系统权限。</string>
+</resources>

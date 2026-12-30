@@ -1,0 +1,7 @@
+<resources>
+    <string name="studio_device_assistant_title">Device assistant</string>
+    <string name="studio_device_assistant_summary">Optional alarm and calendar tools for new tasks</string>
+    <string name="studio_device_assistant_explanation">Coding tasks omit alarm and calendar tools by default. Enable them for new single-project or private-workspace tasks. Subtasks and multi-project tasks do not get extra tools.</string>
+    <string name="studio_device_assistant_toggle">Enable alarms and calendar for new tasks</string>
+    <string name="studio_device_assistant_scope">Changing this setting does not perform an action or request permission. Existing tasks keep their tool set when resumed or retried. Tool calls still require the usual approvals and system permissions.</string>
+</resources>
