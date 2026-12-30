@@ -7,40 +7,65 @@ class StudioBuildIntentClausesTest {
     private fun task(text: String) = StudioTaskRecord(StudioTaskScope(TaskMode.PROJECT, null, "", ""), text,
         run = StudioRun(RunKind.MODEL, "demo", ApprovalMode.AUTO))
 
-    @Test fun aFileEditRestrictionDoesNotCancelASeparateBuildRequest() {
+    private fun absentWorker() = checkGradleBuild(WorkerInstall.MISSING,
+        { error("absent worker must not be queried") }, { error("absent worker must not read the wrapper") })
+
+    @Test fun aNamedFileEditRestrictionCannotHideAConfirmedMissingWorker() {
+        val missing = absentWorker()
         for (text in listOf("Do not edit build.gradle.kts. Run :app:test.",
-            "Run :app:test. Do not edit build.gradle.kts.",
+            "Run :app:test. Do not edit build.gradle.kts.", "Do not edit README. Run :leg:test.",
             "Don't modify the README.md.\r\nRun ./gradlew :app:test",
-            "Do not change app/build.gradle\nRun :app:test")) {
-            val record = task(text)
-            assertEquals(text, listOf(":app:test"), record.dependencyTasks { error("explicit module") })
-            assertThrows(text, TaskHold::class.java) { record.checkBuildPrerequisites(ProjectBuildPreflight.unknown) {} }
-        }
-        for (text in listOf("Do not edit settings.gradle. Run the tests.", "Build the app. Do not edit README.")) {
-            assertTrue(text, task(text).needsProjectBuild())
-            assertNull(text, task(text).dependencyTasks { true }) // Keep the existing default selection.
+            "Do not change app/build.gradle\nRun :app:test", "Do not edit settings.gradle. Run the tests.",
+            "Build the app. Do not edit README.", "Do not edit README. Run :no-op:test.")) {
+            val hold = assertThrows(text, TaskHold::class.java) { task(text).checkBuildPrerequisites(missing) {} }
+            assertEquals(text, RunPhase.REVIEW, hold.phase)
         }
     }
 
-    @Test fun aSeparateNegatedModuleDoesNotHideTheRequestedModulesMissingDependency() {
-        val ready = checkGradleBuild(WorkerInstall.VERIFIED,
-            { WorkerReadiness(1, "8.11.1", "present", "present") },
-            { "distributionUrl=https://example.invalid/gradle-8.11.1-bin.zip" })
-        val coordinate = "dev.example:uncached-test:1.0"
-        for (text in listOf("Do not run ./gradlew :legacy:build; run ./gradlew :app:test",
-            "Run :app:test.\nDo not run :legacy:build.")) {
+    @Test fun theNewWorkerDecisionCannotSelectAnAbbreviatedProjectOrTheDefaultCache() {
+        val ready = checkGradleBuild(WorkerInstall.VERIFIED, { WorkerReadiness(1, "9.3.1", "present", "present") },
+            { "distributionUrl=https://example.invalid/gradle-9.3.1-bin.zip" })
+        // In a build with :application and :legacy, :app and :leg need not refer to app/ or leg/.
+        val unrelated = mapOf("app/build.gradle" to "dependencies { testImplementation 'dev.example:orphan-app:1.0' }",
+            "leg/build.gradle" to "dependencies { testImplementation 'dev.example:orphan-leg:1.0' }")
+        val cases = mapOf(
+            "Do not edit build.gradle.kts. Run :app:test." to emptyList(),
+            "Do not edit README. Run :leg:test." to emptyList(),
+            "Do not edit README. Run the tests." to emptyList(),
+            "Build the app. Do not edit README." to emptyList(),
+            "Do not run :legacy:build; run :app:test" to listOf(":legacy:build", ":app:test"),
+            "Do not run :api:build; run :leg:test" to listOf(":api:build", ":leg:test"),
+        )
+        for ((text, expected) in cases) {
             val record = task(text)
-            val selected = record.dependencyTasks { error("explicit module") }
-            assertEquals(text, listOf(":app:test"), selected)
+            var appChecks = 0
+            var probes = 0
             val reads = mutableListOf<String>()
-            val result = ready.checkDirectDependencies(selected, { true }, { path ->
+            val selected = record.dependencyTasks { appChecks++; true }
+            assertEquals(text, expected, selected)
+            val result = ready.checkDirectDependencies(selected, { appChecks++; true }, { path ->
                 reads += path
-                if (path == "app/build.gradle") "dependencies {\n    testImplementation '$coordinate'\n}" else null
-            }) { DirectCacheReport(1, "8.11.1", "present", it) }
-            assertTrue("app/build.gradle" in reads)
-            assertFalse("legacy/build.gradle" in reads)
-            assertEquals(text, listOf(coordinate), result.unindexed)
-            assertThrows(text, TaskHold::class.java) { record.checkBuildPrerequisites(result) {} }
+                unrelated[path]
+            }) { hashes -> probes++; DirectCacheReport(1, "9.3.1", "present", hashes) }
+            assertEquals(text, 0, appChecks)
+            assertEquals(text, emptyList<String>(), reads)
+            assertEquals(text, 0, probes)
+            assertSame(text, ready, result)
+            record.checkBuildPrerequisites(result) {}
+        }
+    }
+
+    @Test fun onlyAnAbsentPackageGetsTheAdditionalHold() {
+        val record = task("Do not edit README. Run :app:test.")
+        val ready = WorkerReadiness(1, "9.3.1", "present", "present")
+        fun checked(state: WorkerReadiness, wrapper: String? = "distributionUrl=file:/gradle-9.3.1-bin.zip") =
+            checkGradleBuild(WorkerInstall.VERIFIED, { state }, { wrapper })
+        for (result in listOf(ProjectBuildPreflight.builtIn, ProjectBuildPreflight.unknown,
+            checkGradleBuild(WorkerInstall.SIGNATURE_MISMATCH, { null }, { null }),
+            checked(ready), checked(ready, null), checked(ready.copy(gradleVersion = "8.11.1")),
+            checked(ready.copy(toolchain = "missing")), checked(ready.copy(dependencies = "missing")),
+            checked(ready.copy(dependencies = "invalid")))) {
+            record.checkBuildPrerequisites(result) {}
         }
     }
 
@@ -57,7 +82,7 @@ class StudioBuildIntentClausesTest {
         for ((text, target) in cases) {
             val record = task(text)
             assertEquals(text, listOf(target), record.dependencyTasks { error("explicit module") })
-            assertThrows(text, TaskHold::class.java) { record.checkBuildPrerequisites(ProjectBuildPreflight.unknown) {} }
+            assertThrows(text, TaskHold::class.java) { record.checkBuildPrerequisites(absentWorker()) {} }
         }
     }
 
@@ -72,7 +97,7 @@ class StudioBuildIntentClausesTest {
             val record = task(text)
             assertFalse(text, record.needsProjectBuild())
             assertEquals(text, emptyList<String>(), record.dependencyTasks { error("no lookup") })
-            record.checkBuildPrerequisites(ProjectBuildPreflight.unknown) {}
+            record.checkBuildPrerequisites(absentWorker()) {}
         }
     }
 
@@ -81,12 +106,12 @@ class StudioBuildIntentClausesTest {
             "Do not run :app:build. Run :app:test.", "Do not edit README. Run :app:test in the docs.")) {
             val record = task(text)
             assertFalse(text, record.needsProjectBuild())
-            record.checkBuildPrerequisites(ProjectBuildPreflight.unknown) {}
+            record.checkBuildPrerequisites(absentWorker()) {}
         }
         val record = task("Do not edit build.gradle.kts. Run :app:test.")
         val source = record.copy(run = record.run!!.withFacts("goal" to "source"))
         assertFalse(source.needsProjectBuild())
-        source.checkBuildPrerequisites(ProjectBuildPreflight.unknown) {}
+        source.checkBuildPrerequisites(absentWorker()) {}
     }
 
     @Test fun punctuationInAnOptionDoesNotCauseANewOuterProjectCheck() {
@@ -109,35 +134,6 @@ class StudioBuildIntentClausesTest {
         record.checkBuildPrerequisites(result) {}
     }
 
-    @Test fun aCertifiedModuleNameIsAnOperandNotAProseNegation() {
-        val ready = checkGradleBuild(WorkerInstall.VERIFIED, { WorkerReadiness(1, "8.11.1", "present", "present") },
-            { "distributionUrl=https://example.invalid/gradle-8.11.1-bin.zip" })
-        for ((text, module) in mapOf(
-            "Do not run :if-then:build; run :no-op:test" to "no-op",
-            "Do not run :and-then:build; Run ./gradlew :no-op:test" to "no-op",
-            "Do not run :but:build; run :read-only:test" to "read-only",
-            "Run :but:test. Do not edit build.gradle.kts." to "but",
-        )) {
-            val record = task(text)
-            val selected = record.dependencyTasks { error("explicit target") }
-            assertEquals(text, listOf(":$module:test"), selected)
-            assertEquals(RunPhase.REVIEW, assertThrows(text, TaskHold::class.java) {
-                record.checkBuildPrerequisites(ProjectBuildPreflight.unknown) {}
-            }.phase)
-            val reads = mutableListOf<String>()
-            val coordinate = "dev.fixture:$module:1.0"
-            val result = ready.checkDirectDependencies(selected, { error("explicit target") }, { path ->
-                reads += path
-                if (path == "$module/build.gradle") "dependencies { testImplementation '$coordinate' }" else null
-            }) { hashes -> DirectCacheReport(1, "8.11.1", "present", hashes) }
-            assertEquals(text, listOf("$module/build.gradle"), reads.filter { '/' in it })
-            assertEquals(text, listOf(coordinate), result.unindexed)
-            assertEquals(RunPhase.REVIEW, assertThrows(text, TaskHold::class.java) {
-                record.checkBuildPrerequisites(result) {}
-            }.phase)
-        }
-    }
-
     @Test fun abbreviationsAndPotentiallyOverlappingModuleTasksUseTheOriginalParser() {
         for (text in listOf("Do not run :leg:test. Run :legacy:test.", // :leg may select :legacy
             "Do not run :mAL:test. Run :my-awesome-library:test.",
@@ -147,26 +143,26 @@ class StudioBuildIntentClausesTest {
             val record = task(text)
             assertFalse(text, record.needsProjectBuild())
             assertEquals(text, emptyList<String>(), record.dependencyTasks { error("no lookup") })
-            record.checkBuildPrerequisites(ProjectBuildPreflight.unknown) {}
+            record.checkBuildPrerequisites(absentWorker()) {}
         }
         // Fallback is not a blanket veto: the original parser regards the semicolon as a new clause.
         val record = task("Do not run :leg:test; Run :legacy:test.")
         assertEquals(listOf(":leg:test", ":legacy:test"), record.dependencyTasks { error("explicit targets") })
-        assertThrows(TaskHold::class.java) { record.checkBuildPrerequisites(ProjectBuildPreflight.unknown) {} }
+        assertThrows(TaskHold::class.java) { record.checkBuildPrerequisites(absentWorker()) {} }
     }
 
-    @Test fun savedFactsAndManualRunKindsStillTakePriorityOverTheCertifiedCommand() {
-        val record = task("Do not run :if-then:build; run :no-op:test")
+    @Test fun savedFactsAndManualRunKindsTakePriorityOverTheFilePair() {
+        val record = task("Do not edit build.gradle.kts. Run :app:test.")
         val run = record.run!!
+        val missing = absentWorker()
         for (state in listOf(null, run.copy(kind = RunKind.TEST), run.withFacts("goal" to "source"),
-            run.withFacts("goal" to "files"), run.withFacts("version" to "1"))) {
-            assertEquals(emptyList<String>(), record.copy(run = state).dependencyTasks { error("no lookup") })
-            record.copy(run = state).checkBuildPrerequisites(ProjectBuildPreflight.unknown) {}
+            run.withFacts("goal" to "files"), run.withFacts("version" to "1"),
+            run.withFacts("goal" to "source", "needsTests" to "true", "tests" to "verified"))) {
+            record.copy(run = state).checkBuildPrerequisites(missing) {}
         }
-        val pending = record.copy(run = run.withFacts("goal" to "source", "version" to "1", "needsTests" to "true"))
-        assertEquals(listOf(":no-op:test"), pending.dependencyTasks { error("explicit target") })
-        val manual = record.copy(run = run.copy(kind = RunKind.BUILD))
-        assertNull(manual.dependencyTasks { error("manual default") })
-        assertThrows(TaskHold::class.java) { manual.checkBuildPrerequisites(ProjectBuildPreflight.unknown) {} }
+        for (state in listOf(run.copy(kind = RunKind.BUILD), run.withFacts("goal" to "apk"),
+            run.withFacts("goal" to "source", "version" to "1", "needsTests" to "true"))) {
+            assertThrows(TaskHold::class.java) { record.copy(run = state).checkBuildPrerequisites(missing) {} }
+        }
     }
 }

@@ -13,6 +13,7 @@ internal data class ProjectBuildPreflight(
     val showSetup: Boolean = false,
     val checkedGradle: String? = null,
     val unindexed: List<String> = emptyList(), // Local dialog only. Never include coordinates in summary.
+    val workerMissing: Boolean = false, // An absent worker package, not a wrapper or cache failure.
 ) {
     val summary get() = "$title。$nextStep"
 
@@ -59,7 +60,7 @@ internal fun checkGradleBuild(
 ): ProjectBuildPreflight {
     when (install) {
         WorkerInstall.MISSING -> return ProjectBuildPreflight("未安装 Gradle 构建器",
-            "请安装与 AAH 同签名、包含工具链的「AAH Gradle 构建」，并在其中导入本工程的离线依赖 ZIP。")
+            "请安装与 AAH 同签名、包含工具链的「AAH Gradle 构建」，并在其中导入本工程的离线依赖 ZIP。", workerMissing = true)
         WorkerInstall.SIGNATURE_MISMATCH -> return ProjectBuildPreflight("Gradle 构建器与 AAH 签名不一致",
             "请使用与当前 AAH 配套且同签名的构建器。不会把工程交给此安装包。")
         WorkerInstall.UNKNOWN -> return ProjectBuildPreflight.unknown
@@ -133,41 +134,30 @@ private val englishAction = Regex(
 internal fun buildRequestText(part: String): String = part.trim().replace(spaces, " ")
     .replace(quotedLabel, "").replace(documentedExample, "").replace("`", "")
 
-// A narrow exception for two standalone instructions, not a general sentence splitter.
-// If either side contains options, quoted prose or another instruction, keep the original input.
+// Only the missing-worker gate needs this extra case. A build selector in the user's text is
+// not evidence for any particular Gradle project directory or offline dependency.
 private val instructionBoundary = Regex("""(?:\.(?=\s)|;|\r?\n)\s*""")
-private val restriction = Regex("""(?:do not|don't) (.+)""", RegexOption.IGNORE_CASE)
-private val fileEdit = Regex(
-    """(?:edit|change|modify) (?:the )?(?:[\w/-]+/)?(?:(?:build|settings)\.gradle(?:\.kts)?|gradle\.properties|README(?:\.md)?)""",
+private val fileEditRestriction = Regex(
+    """(?:do not|don't) (?:edit|change|modify) (?:the )?(?:[\w-]+/)*(?:(?:build|settings)\.gradle(?:\.kts)?|gradle\.properties|README(?:\.md)?)""",
     RegexOption.IGNORE_CASE,
 )
 private val plainBuildAction = Regex(
-    """(?i:run) (?:(?i:(?:the )?tests)|(?:\./gradlew )?(:[A-Za-z][A-Za-z0-9_-]{0,63}:(?:test|build)))|""" +
+    """(?i:run) (?:(?i:(?:the )?tests)|(?:\./gradlew )?:[A-Za-z][A-Za-z0-9_-]{0,63}:(?:test|build))|""" +
         """(?i:build (?:the |this )?(?:app|project))""",
 )
 
-// A match is affirmative even when its module is named "no-op". A null target means the default build.
-internal class PreflightBuildInstruction(val target: String?)
-
-internal fun certifiedPreflightBuild(task: String): PreflightBuildInstruction? {
-    if (task.length > 512) return null
-    val pair = instructionBoundary.split(task.trim().removeSuffix("."), limit = 3)
-    if (pair.size != 2) return null
-    for (i in pair.indices) {
-        val negative = restriction.matchEntire(pair[i].trim())?.groupValues?.get(1) ?: continue
-        val action = plainBuildAction.matchEntire(pair[1 - i].trim()) ?: continue
-        val target = action.groups[1]?.value
-        if (fileEdit.matches(negative)) return PreflightBuildInstruction(target)
-        val excluded = plainBuildAction.matchEntire(negative)?.groups?.get(1)?.value ?: continue
-        // Gradle accepts project and task abbreviations. Don't infer independence from different spellings.
-        // Only certify "don't run :A:build; run :B:test" with different initial letters in A and B.
-        if (target != null && excluded.endsWith(":build") && target.endsWith(":test") &&
-            !excluded[1].equals(target[1], ignoreCase = true)) return PreflightBuildInstruction(target)
-    }
-    return null
+private fun buildWithFileRestriction(task: String): Boolean {
+    if (task.length > 512) return false
+    val parts = instructionBoundary.split(task.trim().removeSuffix("."), limit = 3)
+    if (parts.size != 2) return false
+    val (first, second) = parts.map(String::trim)
+    return fileEditRestriction.matches(first) && plainBuildAction.matches(second) ||
+        plainBuildAction.matches(first) && fileEditRestriction.matches(second)
 }
 
-internal fun StudioTaskRecord.needsProjectBuild(): Boolean {
+internal fun StudioTaskRecord.needsProjectBuild(): Boolean = hasBuildIntent(workerMissing = false)
+
+private fun StudioTaskRecord.hasBuildIntent(workerMissing: Boolean): Boolean {
     val current = run ?: return false
     if (current.kind == RunKind.BUILD) return true
     if (current.kind != RunKind.MODEL) return false
@@ -177,7 +167,7 @@ internal fun StudioTaskRecord.needsProjectBuild(): Boolean {
         "apk", "install", "verify" -> return true
         "source", "files" -> return false
     }
-    if (certifiedPreflightBuild(task) != null) return true
+    if (workerMissing && buildWithFileRestriction(task)) return true
     return clauses.split(task).any { part ->
         val text = buildRequestText(part)
         !noExecution.containsMatchIn(text) && (buildDelivery.containsMatchIn(text) || runTests.containsMatchIn(text) ||
@@ -187,5 +177,5 @@ internal fun StudioTaskRecord.needsProjectBuild(): Boolean {
 
 internal fun StudioTaskRecord.checkBuildPrerequisites(result: ProjectBuildPreflight, report: (String) -> Unit) {
     if (result.blocked || result.unindexed.isNotEmpty() || run?.kind == RunKind.BUILD) report("构建预检 · ${result.summary}")
-    if (result.blocked && needsProjectBuild()) result.requireBuild()
+    if (result.blocked && hasBuildIntent(workerMissing = result.workerMissing)) result.requireBuild()
 }

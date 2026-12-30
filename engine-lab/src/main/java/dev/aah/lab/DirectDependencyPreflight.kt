@@ -29,7 +29,6 @@ private val quotedString = Regex(""""[^"]*"|'[^']*'""")
 internal fun StudioTaskRecord.dependencyTasks(hasApp: () -> Boolean): List<String>? {
     if (!needsProjectBuild()) return emptyList()
     if (run?.kind == RunKind.BUILD) return null
-    certifiedPreflightBuild(task)?.let { return it.target?.let(::listOf) }
     val selected = mutableListOf<String>()
     var explicit = false
     val defaultPrefix by lazy {
