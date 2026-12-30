@@ -5,6 +5,8 @@ import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -21,23 +23,29 @@ class CalendarCreateRecoveryTest {
     private val base = StudioRun(RunKind.MODEL, "fixture", ApprovalMode.REQUEST, deviceAssistant = true,
         pending = mapOf(op to CREATE_CALENDAR)).withFacts(calendarProofKey(op) to CALENDAR_RESERVED)
 
+    private val rename = "Rename this synthetic event"
+    private fun plan(fields: JsonObject = args, clock: Clock = now, known: List<String> = emptyList()) =
+        CalendarApprovalPlan.prepare(fields, clock, known, rename)
+
     private class Provider {
-        val rows = mutableMapOf<String, CalendarRow>()
+        // A real UID need not be unique. Key by provider row number, not the opaque UID.
+        val rows = mutableMapOf<Long, CalendarRow>()
         var writes = 0
         var dropAcknowledgement = false
         fun insert(id: String, details: DeviceCalendarEvent): Long {
             val rowId = 1000L + (++writes)
-            rows[id] = CalendarRow(rowId, id, details)
+            rows[rowId] = CalendarRow(rowId, id, details, confirmed = true, deleted = false)
             if (dropAcknowledgement) error("provider committed but returned no acknowledgement")
             return rowId
         }
         fun create(approved: ApprovedCalendarCreate) = approved.execute(
-            { details -> rows.values.firstOrNull { it.details == details } }, ::insert, rows::get)
-        fun read(proof: CalendarEventProof) = proof.readVerified(rows::get)
+            { details -> rows.values.filter { !it.deleted && it.details == details } },
+            ::insert, { uid -> rows.values.filter { it.eventId == uid } })
+        fun read(proof: CalendarEventProof) = proof.readVerified { uid -> rows.values.filter { it.eventId == uid } }
     }
 
     @Test fun lostReceiptAcrossShanghaiMidnightReconcilesOriginalOnceWithoutJanuaryWrite() = runBlocking {
-        val plan = parseDeviceCalendarEvent(args, now)
+        val plan = plan()
         val provider = Provider().apply { dropAcknowledgement = true }
         var run = base
         val approvals = CalendarCreateApprovals()
@@ -53,8 +61,8 @@ class CalendarCreateRecoveryTest {
         run = run.settleCalendarRecovery(op, requireNotNull(found))
         assertTrue(run.pending.isEmpty())
         assertTrue(op in run.executed)
-        assertThrows(TaskHold::class.java) { run.proposeCalendar(args, afterMidnight) }
-        assertEquals(plan, provider.read(run.calendarViewProofs().single())?.details)
+        assertThrows(TaskHold::class.java) { run.proposeCalendar(args, afterMidnight, emptyList(), rename) }
+        assertEquals(plan.event, provider.read(run.calendarViewProofs().single())?.details)
         assertEquals(Instant.parse("2026-12-31T01:00:00Z"), provider.rows.values.single().details.start)
         assertEquals(Instant.parse("2026-12-31T01:30:00Z"), provider.rows.values.single().details.end)
         assertNull(run.reconcileCalendarCreate(op) { error("nothing pending anymore") })
@@ -62,13 +70,13 @@ class CalendarCreateRecoveryTest {
     }
 
     @Test fun sameApprovedObjectSurvivesZoneChangeAndNeverDispatchedCrashRequiresNewApproval() = runBlocking {
-        val plan = parseDeviceCalendarEvent(args, now)
+        val plan = plan()
         val newZone = afterMidnight.withZone(ZoneId.of("America/Los_Angeles"))
-        assertNotEquals(plan.start, parseDeviceCalendarEvent(args, newZone).start)
+        assertNotEquals(plan.event.start, parseDeviceCalendarEvent(args, newZone).start)
         val provider = Provider()
         val approvals = CalendarCreateApprovals()
         approvals.allow(args, plan) {}
-        assertEquals(plan, provider.create(approvals.take(args)).row.details)
+        assertEquals(plan.event, provider.create(approvals.take(args)).row.details)
         assertThrows(ToolApprovalDenied::class.java) { approvals.take(args) }
 
         // Alternate crash before dispatch: marker survived, but approval capability did not.
@@ -77,19 +85,19 @@ class CalendarCreateRecoveryTest {
         assertEquals(CalendarRecovery.NEVER_DISPATCHED, outcome)
         val cleared = recovered.settleCalendarRecovery(op, requireNotNull(outcome))
         assertTrue(cleared.pending.isEmpty() && cleared.executed.isEmpty() && cleared.calendarViewProofs().isEmpty())
-        assertEquals(parseDeviceCalendarEvent(args, newZone), cleared.proposeCalendar(args, newZone))
+        assertEquals(parseDeviceCalendarEvent(args, newZone), cleared.proposeCalendar(args, newZone, emptyList(), rename).event)
         assertThrows(ToolApprovalDenied::class.java) { CalendarCreateApprovals().take(args) }
         for (mode in ApprovalMode.entries) assertEquals(ApprovalDecision.ASK, ToolApprovalPolicy.evaluate(mode, CREATE_CALENDAR, args))
     }
 
     @Test fun changedMissingUnreadableAndLegacyReceiptsNeverAuthorizeAWrite() = runBlocking {
-        val plan = parseDeviceCalendarEvent(args, now)
+        val plan = plan()
         val provider = Provider()
         lateinit var proof: CalendarEventProof
         val original = provider.create(ApprovedCalendarCreate(plan) { proof = it }).row
         val run = base.withFacts(calendarProofKey(op) to proof.encode())
         assertFalse(proof.encode().contains("Synthetic"))
-        provider.rows[proof.eventId] = original.copy(details = plan.copy(title = "changed"))
+        provider.rows[original.rowId] = original.copy(details = plan.event.copy(title = "changed"))
         assertNull(run.reconcileCalendarCreate(op) { provider.read(it) != null })
         provider.rows.clear()
         assertNull(run.reconcileCalendarCreate(op) { provider.read(it) != null })
@@ -105,7 +113,7 @@ class CalendarCreateRecoveryTest {
     @Test fun repeatedViewOrMissingHandlerGetsLocalResultAndNeverWrites() = runBlocking {
         val provider = Provider()
         lateinit var proof: CalendarEventProof
-        val event = provider.create(ApprovedCalendarCreate(parseDeviceCalendarEvent(args, now)) { proof = it }).row
+        val event = provider.create(ApprovedCalendarCreate(plan()) { proof = it }).row
         var handoffs = 0
         val local = viewOwnedCalendarEvent(proof, false, provider::read) { error("preview launched an app") }
         assertEquals(CalendarViewState.READ_BACK, local.state)
@@ -129,12 +137,83 @@ class CalendarCreateRecoveryTest {
     @Test fun rejectsInvisiblePreviewReorderingAndStalePendingPlans() {
         val ambiguous = Json.parseToJsonElement("""{"title":"Study\u202e2027","date":"tomorrow","time":"09:00"}""").jsonObject
         assertThrows(IllegalArgumentException::class.java) { parseDeviceCalendarEvent(ambiguous, now) }
-        assertThrows(TaskHold::class.java) { base.proposeCalendar(args, afterMidnight) }
+        assertThrows(TaskHold::class.java) { base.proposeCalendar(args, afterMidnight, emptyList(), rename) }
+    }
+
+    @Test fun displayedAndWrittenTextAreIdenticalOrRejectedBeforeApproval() {
+        val fields = JsonObject(args + mapOf(
+            "title" to JsonPrimitive("Task-42"),
+            "location" to JsonPrimitive("desk-review"),
+        ))
+        val ready = base.copy(pending = emptyMap())
+        val prepared = ready.proposeCalendar(fields, now, listOf("fixture-local-key"), rename)
+        assertEquals(listOf("Task-42", "2026-12-31 09:00 +08:00 → 2026-12-31 09:30 +08:00 · Asia/Shanghai", "desk-review"),
+            prepared.previewDetails())
+        // The general log redactor is still conservative; only calendar validation distinguishes benign words.
+        assertNotEquals("Task-42", redactTaskText("Task-42"))
+        assertNotEquals("desk-review", redactTaskText("desk-review"))
+        val provider = Provider()
+        val approvals = CalendarCreateApprovals()
+        approvals.allow(fields, prepared) {}
+        val result = provider.create(approvals.take(fields)).row
+        assertEquals(prepared.previewDetails().first(), result.details.title)
+        assertEquals(prepared.previewDetails().last(), result.details.location)
+        val suspicious = listOf("sk-synthetic", "Bearer SYNTHETIC-ONLY", "note fixture-local-key",
+            "prefixsk-this-is-a-synthetic-long-token", "中文sk-synthetic", "[credential]")
+        for (field in listOf("title", "location")) for (value in suspicious) {
+            val denied = JsonObject(fields + (field to JsonPrimitive(value)))
+            val failure = assertThrows(StudioExtensionToolException::class.java) {
+                val candidate = ready.proposeCalendar(denied, now, listOf("fixture-local-key"), rename)
+                approvals.allow(denied, candidate) {}
+                provider.create(approvals.take(denied))
+            }
+            assertEquals(rename, failure.message)
+            assertThrows(ToolApprovalDenied::class.java) { approvals.take(denied) }
+        }
+        assertEquals(1, provider.writes)
+    }
+
+    @Test fun statusOnlyCancellationCannotReconcileOrOpenAndNeverWritesAgain() = runBlocking {
+        val provider = Provider()
+        lateinit var proof: CalendarEventProof
+        val event = provider.create(ApprovedCalendarCreate(plan()) { proof = it }).row
+        provider.rows[event.rowId] = event.copy(confirmed = false, deleted = false)
+        val pending = base.withFacts(calendarProofKey(op) to proof.encode())
+        assertNull(pending.reconcileCalendarCreate(op) { provider.read(it) != null })
+        assertTrue(op in pending.pending)
+        assertEquals(CalendarViewState.UNAVAILABLE,
+            viewOwnedCalendarEvent(proof, true, provider::read) { error("canceled row must never be opened") }.state)
+        assertThrows(TaskHold::class.java) { provider.create(ApprovedCalendarCreate(plan()) {}) }
+        assertEquals(1, provider.writes)
+    }
+
+    @Test fun reuseRequiresUniqueIdentityEvenIfOtherRowHasDifferentTitleAndStatus() = runBlocking {
+        for (confirmed in listOf(true, false)) for (deleted in listOf(false, true)) {
+            val provider = Provider()
+            lateinit var proof: CalendarEventProof
+            val original = provider.create(ApprovedCalendarCreate(plan()) { proof = it }).row
+            val other = original.copy(rowId = 3000, details = original.details.copy(title = "Different title"),
+                confirmed = confirmed, deleted = deleted)
+            provider.rows[other.rowId] = other
+            var pending = base
+            assertThrows(TaskHold::class.java) {
+                provider.create(ApprovedCalendarCreate(plan()) { pending = pending.withFacts(calendarProofKey(op) to it.encode()) })
+            }
+            assertEquals(proof, CalendarEventProof.decode(pending.fact(calendarProofKey(op))))
+            assertNull(pending.reconcileCalendarCreate(op) { provider.read(it) != null })
+            assertTrue(op in pending.pending)
+            assertEquals(CalendarViewState.UNAVAILABLE,
+                viewOwnedCalendarEvent(proof, true, provider::read) { error("ambiguous identity") }.state)
+            assertEquals(1, provider.writes)
+            provider.rows.remove(other.rowId)
+            assertTrue(provider.create(ApprovedCalendarCreate(plan()) {}).reused)
+            assertEquals(1, provider.writes)
+        }
     }
 
     @Test fun matchingEventBindsActualOpaqueIdAndRejectedJournalCausesZeroWrites() {
         val provider = Provider()
-        val plan = parseDeviceCalendarEvent(args, now)
+        val plan = plan()
         assertThrows(IllegalStateException::class.java) {
             provider.create(ApprovedCalendarCreate(plan) { error("journal unavailable") })
         }

@@ -16,17 +16,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.launch
-import java.time.format.DateTimeFormatter
-
-private val calendarTimeFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm XXX")
-
-internal fun DeviceCalendarEvent.rangeText(): String =
-    "${start.atZone(zone).format(calendarTimeFormat)} → ${end.atZone(zone).format(calendarTimeFormat)} · ${zone.id}"
-
-internal fun calendarCreatePrompt(context: Context, details: DeviceCalendarEvent, safe: (String) -> String) =
+internal fun calendarCreatePrompt(context: Context, plan: CalendarApprovalPlan) =
     StudioApprovalPrompt(context.getString(R.string.studio_calendar_create_title),
         context.getString(R.string.studio_calendar_create_scope),
-        listOfNotNull(safe(details.title), details.rangeText(), details.location?.let(safe)), calendarCreate = true)
+        plan.previewDetails(), calendarCreate = true)
 
 internal fun calendarEventViewIntent(rowId: Long): Intent =
     Intent(Intent.ACTION_VIEW, ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, rowId))

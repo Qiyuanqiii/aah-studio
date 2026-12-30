@@ -111,10 +111,10 @@ internal class DeviceCalendarTools(
         var calendarId = localCalendarId()
         val outcome = approved.execute(
             findExisting = { details -> calendarId?.let {
-                queryEvents(it, "${Events.TITLE}=? AND ${Events.DTSTART}=? AND ${Events.DTEND}=? AND ${Events.EVENT_TIMEZONE}=?",
+                queryEvents(it, "${Events.DELETED}=0 AND ${Events.TITLE}=? AND ${Events.DTSTART}=? AND ${Events.DTEND}=? AND ${Events.EVENT_TIMEZONE}=?",
                     arrayOf(details.title, details.start.toEpochMilli().toString(), details.end.toEpochMilli().toString(), details.zone.id))
-                    .firstOrNull { row -> row.details == details }
-            } },
+                    .filter { row -> row.details == details }
+            }.orEmpty() },
             insert = { eventId, details ->
                 val id = calendarId ?: createLocalCalendar().also { calendarId = it }
                 val uri = resolver.insert(Events.CONTENT_URI, ContentValues().apply {
@@ -129,7 +129,7 @@ internal class DeviceCalendarTools(
                 }) ?: throw StudioExtensionToolException("Android 日历未确认写入")
                 ContentUris.parseId(uri)
             },
-            read = { id -> calendarId?.let { findEvent(it, id) } },
+            read = { id -> calendarId?.let { eventRows(it, id) }.orEmpty() },
         )
         return outcome.row.result(if (outcome.reused) "already_exists" else "created")
     }
@@ -138,12 +138,13 @@ internal class DeviceCalendarTools(
     suspend fun readProof(proof: CalendarEventProof): CalendarRow? = withContext(Dispatchers.IO) {
         if (context.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) return@withContext null
         calendarMutex.withLock {
-            proof.readVerified { eventId -> localCalendarId()?.let { findEvent(it, eventId) } }
+            proof.readVerified { eventId -> localCalendarId()?.let { eventRows(it, eventId) }.orEmpty() }
         }
     }
 
     private fun list(): String {
-        val events = localCalendarId()?.let { queryEvents(it, limit = LIST_LIMIT + 1) }.orEmpty()
+        val events = localCalendarId()?.let { queryEvents(it, criteria = "${Events.DELETED}=0 AND ${Events.STATUS}=?",
+            arguments = arrayOf(Events.STATUS_CONFIRMED.toString()), limit = LIST_LIMIT + 1) }.orEmpty()
         return buildJsonObject {
             put("status", "listed")
             put("calendar", CALENDAR_NAME)
@@ -171,10 +172,16 @@ internal class DeviceCalendarTools(
     }
 
     private fun findEvent(calendarId: Long, eventId: String): CalendarRow? {
-        val rows = queryEvents(calendarId, "${Events.UID_2445}=?", arrayOf("$EVENT_UID_PREFIX$eventId"), limit = 2)
+        val rows = eventRows(calendarId, eventId)
         if (rows.size > 1) throw StudioExtensionToolException("Android 日历包含重复的 AAH 日程编号")
-        return rows.singleOrNull()
+        return rows.singleOrNull()?.takeUnless { it.deleted }
     }
+
+    // Count UID matches before looking at status/deleted. A canceled duplicate is still
+    // evidence that the opaque identity is not unique. Never choose the remaining active row.
+    private fun eventRows(calendarId: Long, eventId: String): List<CalendarRow> =
+        queryEvents(calendarId, "${Events.UID_2445}=?", arrayOf("$EVENT_UID_PREFIX$eventId"), limit = 2)
+
 
     private fun queryEvents(
         calendarId: Long,
@@ -182,7 +189,7 @@ internal class DeviceCalendarTools(
         arguments: Array<String> = emptyArray(),
         limit: Int = Int.MAX_VALUE,
     ): List<CalendarRow> {
-        val scope = "${Events.CALENDAR_ID}=? AND ${Events.UID_2445} LIKE ? AND ${Events.DELETED}=0"
+        val scope = "${Events.CALENDAR_ID}=? AND ${Events.UID_2445} LIKE ?"
         val cursor = resolver.query(
             Events.CONTENT_URI, EVENT_COLUMNS,
             if (criteria == null) scope else "$scope AND ($criteria)",
@@ -201,7 +208,8 @@ internal class DeviceCalendarTools(
                             start = Instant.ofEpochMilli(it.getLong(4)),
                             end = Instant.ofEpochMilli(it.getLong(5)),
                             zone = ZoneId.of(it.getString(6)),
-                        )),
+                        ), confirmed = !it.isNull(7) && it.getInt(7) == Events.STATUS_CONFIRMED,
+                            deleted = it.isNull(8) || it.getInt(8) != 0),
                     )
                 }
             }
@@ -235,7 +243,7 @@ internal class DeviceCalendarTools(
         const val LIST_LIMIT = 20
         val EVENT_COLUMNS = arrayOf(
             Events._ID, Events.UID_2445, Events.TITLE, Events.EVENT_LOCATION,
-            Events.DTSTART, Events.DTEND, Events.EVENT_TIMEZONE,
+            Events.DTSTART, Events.DTEND, Events.EVENT_TIMEZONE, Events.STATUS, Events.DELETED,
         )
     }
 }

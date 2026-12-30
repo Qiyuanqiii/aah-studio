@@ -530,9 +530,11 @@ internal class StudioRunner(
                 } else null
                 val calendar = if (name == CREATE_CALENDAR && name in deviceNames) {
                     calendarApprovals.clear()
-                    state.proposeCalendar(args, java.time.Clock.systemDefaultZone())
+                    state.proposeCalendar(args, java.time.Clock.systemDefaultZone(),
+                        listOf(redactionKey, extensionSettings.mcpToken),
+                        host.getString(R.string.studio_calendar_sensitive_text))
                 } else null
-                val prompt = calendar?.let { calendarCreatePrompt(host, it, ::safe) }
+                val prompt = calendar?.let { calendarCreatePrompt(host, it) }
                     ?: commit?.approval(approvalDetail(toolScope), args, ::safe)
                     ?: push?.approval(approvalDetail(toolScope)) ?: if (target != null) {
                     StudioApprovalPrompt("允许安装此工程的 APK？",
@@ -1175,7 +1177,7 @@ internal class StudioRunner(
                 projectLabel = root.name, projectId = root.id, projectRole = projectRole)
             val prompt = targeted.let {
                 val record = execution.record
-                if (!allowedInTestScope(name) && record.canRequestTestsOnly)
+                if (name != CREATE_CALENDAR && !allowedInTestScope(name) && record.canRequestTestsOnly)
                     it.copy(testsOnlyTarget = StudioTestScopeApprovalTarget(record.changeId, state.attempt))
                 else it
             }

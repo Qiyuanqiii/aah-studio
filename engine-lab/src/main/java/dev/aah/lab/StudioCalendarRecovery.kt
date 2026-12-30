@@ -4,11 +4,13 @@ import java.time.Clock
 import kotlinx.serialization.json.JsonObject
 
 /** Don't even present "tomorrow" as a new date for an operation with a pending or settled receipt. */
-internal fun StudioRun.proposeCalendar(args: JsonObject, clock: Clock): DeviceCalendarEvent {
+internal fun StudioRun.proposeCalendar(
+    args: JsonObject, clock: Clock, knownCredentials: List<String>, sensitiveMessage: String,
+): CalendarApprovalPlan {
     val id = operationId(CREATE_CALENDAR, args, null, receiptFormat)
     if (!deviceAssistant || testsOnly || id in pending || id in executed)
         throw TaskHold(RunPhase.REVIEW, "本次日程操作不可重新提交，请核对原任务回执")
-    return parseDeviceCalendarEvent(args, clock)
+    return CalendarApprovalPlan.prepare(args, clock, knownCredentials, sensitiveMessage)
 }
 
 internal enum class CalendarRecovery { NEVER_DISPATCHED, VERIFIED }

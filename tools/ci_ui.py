@@ -129,6 +129,8 @@ def exercise(profile, cases, size, density, width, extra_shots, *, save_fixture=
     result.check_returncode()
     check_instrumentation(log.read_text(encoding="utf-8"), len(cases), selection.split(","))
     required = set() if save_fixture else SHARED_SHOTS
+    if "StudioCalendarConfirmationDeviceTest#absolutePreviewCanBeDeclinedWithoutTouchingTheProvider" in cases:
+        required = required | {"calendar-confirmation-en", "calendar-confirmation-zh"}
     if missing := (required | extra_shots) - seen:
         raise ValueError(f"Missing {profile} screenshots: {sorted(missing)}")
     print(f"- {profile} · {size} · {len(cases)} interaction tests passed · {len(seen)} screenshots")

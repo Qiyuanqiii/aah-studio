@@ -6,6 +6,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
@@ -56,6 +57,35 @@ internal fun parseDeviceCalendarEvent(arguments: JsonObject, clock: Clock): Devi
     }
 }
 
+// Keep the intentionally conservative global log redactor unchanged. Calendar text is a
+// different sink: reject known keys, standalone key-like tokens and bearer credentials
+// rather than showing a redacted preview and writing something else. Ordinary words
+// such as Task-42 and desk-review contain a short "sk-" substring, not a token.
+private val calendarCredential = Regex(
+    "(?i)Bearer\\s+[^\\s]+|(?<![A-Za-z0-9_])sk-[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{16,}",
+)
+private val calendarTimeFormat = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm XXX", java.util.Locale.ROOT)
+
+internal fun DeviceCalendarEvent.rangeText(): String =
+    "${start.atZone(zone).format(calendarTimeFormat)} → ${end.atZone(zone).format(calendarTimeFormat)} · ${zone.id}"
+
+/** Only this validated object can be presented for approval or installed in the one-shot gate. */
+internal class CalendarApprovalPlan private constructor(val event: DeviceCalendarEvent) {
+    fun previewDetails() = listOfNotNull(event.title, event.rangeText(), event.location)
+
+    companion object {
+        fun prepare(args: JsonObject, clock: Clock, knownCredentials: List<String>, sensitiveMessage: String): CalendarApprovalPlan {
+            val event = parseDeviceCalendarEvent(args, clock)
+            if (listOfNotNull(event.title, event.location).any { value ->
+                    calendarCredential.containsMatchIn(value) ||
+                        knownCredentials.any { it.isNotEmpty() && value.contains(it) } ||
+                        value.contains("[credential]", ignoreCase = true)
+                }) throw StudioExtensionToolException(sensitiveMessage)
+            return CalendarApprovalPlan(event)
+        }
+    }
+}
+
 private fun calendarText(value: String, field: String, maxLength: Int): String = value.trim().also {
     // A preview must not silently strip controls that still affect the value sent to Android.
     require(it.isNotEmpty() && it.codePointCount(0, it.length) <= maxLength && it.codePoints().noneMatch { cp ->
@@ -80,8 +110,8 @@ internal fun calendarProofKey(operation: String) = "calendarCreate:$operation"
 @ConsistentCopyVisibility
 internal data class CalendarEventProof private constructor(val eventId: String, private val signature: String) {
     fun encode() = "v1:$eventId:$signature"
-    fun readVerified(read: (String) -> CalendarRow?): CalendarRow? = read(eventId)?.takeIf {
-        it.rowId > 0 && it.eventId == eventId && of(eventId, it.details) == this
+    fun readVerified(read: (String) -> List<CalendarRow>): CalendarRow? = read(eventId).singleOrNull()?.takeIf {
+        it.active && it.rowId > 0 && it.eventId == eventId && of(eventId, it.details) == this
     }
 
     companion object {
@@ -103,7 +133,12 @@ internal data class CalendarEventProof private constructor(val eventId: String, 
     }
 }
 
-internal data class CalendarRow(val rowId: Long, val eventId: String, val details: DeviceCalendarEvent)
+internal data class CalendarRow(
+    val rowId: Long, val eventId: String, val details: DeviceCalendarEvent,
+    val confirmed: Boolean, val deleted: Boolean,
+) {
+    val active get() = confirmed && !deleted
+}
 internal data class CalendarCreateOutcome(val row: CalendarRow, val reused: Boolean)
 
 /** Holds only this run's one-shot, host-approved call. Nothing in model arguments can supply a receipt. */
@@ -111,8 +146,8 @@ internal class CalendarCreateApprovals {
     private var next: Pair<JsonObject, ApprovedCalendarCreate>? = null
 
     fun clear() { next = null }
-    fun allow(args: JsonObject, details: DeviceCalendarEvent, bind: (CalendarEventProof) -> Unit) {
-        next = args to ApprovedCalendarCreate(details, bind)
+    fun allow(args: JsonObject, plan: CalendarApprovalPlan, bind: (CalendarEventProof) -> Unit) {
+        next = args to ApprovedCalendarCreate(plan, bind)
     }
     fun take(args: JsonObject): ApprovedCalendarCreate {
         val approval = next
@@ -123,18 +158,34 @@ internal class CalendarCreateApprovals {
 }
 
 internal class ApprovedCalendarCreate(
-    private val details: DeviceCalendarEvent,
+    private val plan: CalendarApprovalPlan,
     private val bindBeforeWrite: (CalendarEventProof) -> Unit,
 ) {
     fun execute(
-        findExisting: (DeviceCalendarEvent) -> CalendarRow?,
+        findExisting: (DeviceCalendarEvent) -> List<CalendarRow>,
         insert: (String, DeviceCalendarEvent) -> Long,
-        read: (String) -> CalendarRow?,
+        read: (String) -> List<CalendarRow>,
     ): CalendarCreateOutcome {
-        findExisting(details)?.let { row ->
-            check(row.details == details)
-            bindBeforeWrite(CalendarEventProof.of(row.eventId, details))
-            return CalendarCreateOutcome(row, true)
+        val details = plan.event
+        val matches = findExisting(details).filter { it.details == details }
+        if (matches.isNotEmpty()) {
+            // Bind first so a canceled/ambiguous candidate is not later treated as never dispatched.
+            // Never settle a reused row by equality of visible fields alone: look up its exact UID
+            // in the same scope and require the same unique, still-confirmed numeric row.
+            if (matches.size != 1) throw TaskHold(RunPhase.REVIEW, "存在多条相同日程，请先核对，未创建新日程")
+            val candidate = matches.single()
+            val proof = CalendarEventProof.of(candidate.eventId, details)
+            bindBeforeWrite(proof)
+            try {
+                check(candidate.active)
+                val verified = proof.readVerified(read)
+                check(verified != null && verified.rowId == candidate.rowId)
+                return CalendarCreateOutcome(verified, true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                throw TaskHold(RunPhase.REVIEW, "原日历日程结果待核对，不会重复创建")
+            }
         }
         val proof = CalendarEventProof.of(UUID.randomUUID().toString(), details)
         // This checkpoint must succeed before even creating the app's local provider calendar.
