@@ -131,9 +131,38 @@ Flash/Pro 对应的普通 Responses 组装、额外经过真实命名空间转�
 单个超大混合回执 8 次。旧版和候选分别准备 312 个请求，15 组按照长度（4 字节大端）+ 完整 UTF-8
 请求体计算 SHA-256；按组一致。无需连接服务、凭据或执行工具。这不模拟服务端的 tokenizer、缓存块或命中。
 
-另外在相同 JVM 环境中以两个隔离类加载器运行完整单回执请求组装（每次新建 AahResponses，
+#### 离线配对计时
+
+使用 [run_aah_excerpt_assembly.py](benchmarks/run_aah_excerpt_assembly.py) 在两个本地 Git 提交上
+重现下表的工作负载与统计方法（数值随环境波动）。Linux/macOS，Python 3、JDK 21、Kotlin 2.3.21 发行版及本项目固定的
+kotlinx-serialization-json-jvm 1.10.0、kotlinx-serialization-core-jvm 1.10.0 JAR。
+先准备并校验这两个依赖与官方 Kotlin 发行版的本地文件；脚本不下载依赖、不使用网络、不修改检出目录。
+若是浅克隆，预先确保指定的两个提交都可用。以下命令在候选版干净检出目录执行；
+默认 HEAD 就是候选，可通过 --after 指定精确提交：
+
+```sh
+python3 docs/benchmarks/run_aah_excerpt_assembly.py \
+  --before c7c9fed1ed946b6e70d1aa8c022d790ba28edd43 --after HEAD \
+  --kotlin-home "$KOTLIN_HOME" --json "$JSON_JAR" --core "$CORE_JAR" \
+  --out /tmp/aah-excerpt-assembly-pairs
+```
+
+其中 KOTLIN_HOME 指解压的 kotlinc 目录（含 bin/kotlinc），
+JSON_JAR 与 CORE_JAR 是上述两个 JVM JAR 的本地路径；输出目录须不存在。
+可用不同输出目录并加 --smoke 仅校验两进程各一对。
+脚本从每个 Git revision 读取真实 Kotlin 请求组装文件以及支撑类型定义，分别编译，
+以 [AahExcerptAssemblyEntry.kt](benchmarks/AahExcerptAssemblyEntry.kt) 作为共同入口，
+以 [AahExcerptAssemblyProbe.kt](benchmarks/AahExcerptAssemblyProbe.kt) 的隔离类加载器运行。
+相同输入和相同输出全文比对在计时窗口之外；验证保留回执、是否触发截断和 512 KiB 上限。
+stdout 给出各样本 30 对中位数和较快次数；输出目录的 revisions.txt 记录提交、编译器/JVM 和
+依赖摘要。pairs-1.tsv、pairs-2.tsv 的 FIXTURE 行含样本名、UTF-16 长度、
+输入及输出 UTF-8 SHA-256，ENTRY 行含样本名、配对序号、AB/BA、基线与候选的 ns/次
+及线程分配 B/次。脚本复核反向顺序、配对数、跨进程摘要一致后才输出统计。
+
+另外在相同 JVM 环境中以两个隔离类加载器运行完整的 **AAH Kotlin** 单回执请求组装
+（不是独立 Rust/Codex 引擎；每次新建 AahResponses，
 调用 accept、record、measuredRequest、chatGptRequest；同样先核对输出相同，
-然后两个 JVM 分别交替测量 15 对，计时与线程分配取总共 30 对中位数）。
+每个 JVM 先预热 6 对，然后两个 JVM 分别交替测量 15 对，计时与线程分配取总共 30 对中位数）。
 4,096 个 ASCII 的负控不触发压缩（每臂每批 24 次），两种超大结果触发压缩（每臂每批 6 次）；
 混合样本为 76,000 次重复的 `中`、地球 emoji、NUL、NEL、换行和 T。
 
@@ -147,3 +176,19 @@ Flash/Pro 对应的普通 Responses 组装、额外经过真实命名空间转�
 并非手机的整任务端到端延时；短回执未观察到改善。测试机没有 Android SDK，
 本轮用 Kotlin 2.3.21、项目同版 JSON 库编译这段生产代码及从同一基线提取的
 无 Android 依赖的类型声明。完整 Android/Gradle 回归仍由 CI 执行。
+
+用本节公开 runner 在干净检出目录对 c7c9fed1 与 54f85b8f 重新编译、运行两次 JVM，先通过 smoke，
+再完整测量每样本 30 对。三个样本输出全文一致；每个进程同时核对输入及最终输出摘要。
+复测中位数和较快配对数如下，初测表保留用于说明波动：
+
+| 回执样本 | 本地请求组装（毫秒/次） | 每次累计线程分配（字节） | 候选较快的配对 |
+| --- | ---: | ---: | ---: |
+| 4,096 个 ASCII | 0.102 → 0.107 | 178,008 → 178,008 | 14/30 |
+| 524,288 个 ASCII | 3.428 → 1.691 | 8,688,456 → 6,982,352 | 29/30 |
+| 超大混合样本 | 9.496 → 7.001 | 30,826,280 → 27,702,736 | 27/30 |
+
+本轮两份原始 TSV 的 SHA-256 分别为
+8f2d406fea4d252efb7b82f1e5fb256b9a5abcb43fccee7cf97b5aa19bb265cb 和
+f7fa1dfafb7627d4bb8892040c8dec6af1cc31366883fbb6960860d7cdac316a。
+两轮结论一致：常规短回执没有稳定提速，大回执本地组装耗时及累计分配下降；
+不外推模型缓存或完整任务耗时。
