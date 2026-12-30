@@ -226,7 +226,7 @@ internal class StudioDevelopment(private val execution: StudioTaskExecution) {
     fun crossProjectProblems(roots: List<StudioProjectRoot>) = buildJsonObject {
         for (root in roots) for (check in crossChecks) {
             val detail = state.fact(crossProjectFact(root.id, "problem:$check")) ?: continue
-            put("${root.id} / $check", detail.take(900))
+            put("${root.id} / $check", detail.take(900).trimEnd(Char::isHighSurrogate))
         }
     }
 
