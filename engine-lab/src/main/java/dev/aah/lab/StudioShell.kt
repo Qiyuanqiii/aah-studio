@@ -15,6 +15,7 @@ import androidx.compose.animation.core.updateTransition
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.res.stringResource
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -85,11 +86,11 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
 
-internal enum class StudioPage(val title: String, val symbol: StudioSymbol) {
-    SESSION("对话", StudioSymbol.Chat),
-    PROJECTS("工程", StudioSymbol.Folder),
-    TASKS("任务", StudioSymbol.History),
-    LIBRARY("作品", StudioSymbol.Layers),
+internal enum class StudioPage(@androidx.annotation.StringRes val label: Int, val symbol: StudioSymbol) {
+    SESSION(R.string.studio_home_chat, StudioSymbol.Chat),
+    PROJECTS(R.string.studio_home_projects, StudioSymbol.Folder),
+    TASKS(R.string.studio_home_tasks, StudioSymbol.History),
+    LIBRARY(R.string.studio_home_library, StudioSymbol.Layers),
 }
 
 @Composable
@@ -222,13 +223,13 @@ internal fun StudioShell(
                 ) {
                     if (page == StudioPage.SESSION) {
                         StudioTarget(target, targets, controlsEnabled, Modifier.weight(1f))
-                        if (onFind != null) StudioIconButton(StudioSymbol.Search, "搜索当前对话", onClick = onFind)
+                        if (onFind != null) StudioIconButton(StudioSymbol.Search, stringResource(R.string.studio_home_search_chat), onClick = onFind)
                         if (onHistory != null) StudioIconButton(StudioSymbol.History, stringResource(R.string.studio_chat_history),
                             enabled = controlsEnabled, onClick = onHistory)
-                        if (onNew != null) StudioIconButton(StudioSymbol.Edit, "新对话",
+                        if (onNew != null) StudioIconButton(StudioSymbol.Edit, stringResource(R.string.studio_home_new_chat),
                             enabled = controlsEnabled, onClick = onNew)
                     } else {
-                        Text(page.title, Modifier.weight(1f).padding(start = 12.dp).semantics { heading() },
+                        Text(stringResource(page.label), Modifier.weight(1f).padding(start = 12.dp).semantics { heading() },
                             style = MaterialTheme.typography.titleLarge, color = colors.onBackground)
                     }
                     StudioIconButton(StudioSymbol.Settings, stringResource(R.string.studio_settings_title), onClick = onSettings)
@@ -316,7 +317,7 @@ private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
                         }, tint)
                     }
                     Spacer(Modifier.height(1.dp))
-                    Text(destination.title, style = MaterialTheme.typography.labelMedium,
+                    Text(stringResource(destination.label), style = MaterialTheme.typography.labelMedium,
                         color = tint,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         textAlign = TextAlign.Center)

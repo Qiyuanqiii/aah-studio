@@ -201,7 +201,7 @@ class StudioThemeDeviceTest : StudioWallpaperUiFixture() {
                 click(app.getString(R.string.studio_settings_back))
                 scrollTo(app.getString(R.string.studio_settings_theme))
                 click(app.getString(R.string.studio_settings_close))
-                find("任务指令")
+                find(app.getString(R.string.studio_home_task_input))
             }
             withStudio {
                 openThemes()

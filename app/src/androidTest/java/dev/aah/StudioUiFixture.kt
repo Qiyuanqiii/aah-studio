@@ -1,5 +1,7 @@
 package dev.aah
 
+import dev.aah.lab.R
+
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.graphics.Bitmap
@@ -22,7 +24,8 @@ abstract class StudioUiFixture {
     protected val app = instrumentation.targetContext
     protected val ui by lazy { instrumentation.uiAutomation }
 
-    protected fun withStudio(phone: Boolean = false, block: () -> Unit) {
+    protected fun withStudio(phone: Boolean = false, composerDescription: String = app.getString(R.string.studio_home_task_input),
+        block: () -> Unit) {
         assumeTrue(args.getString("studioUi") == "true")
         if (phone) assumeTrue(app.resources.configuration.screenWidthDp < 600)
         // A previous ACTION_FOCUS can leave the display in keyboard mode across test runs.
@@ -32,7 +35,7 @@ abstract class StudioUiFixture {
             Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
         try {
-            find("任务指令")
+            find(composerDescription)
             block()
         } catch (failure: Throwable) {
             // Keep the failing screen before finishing the activity. Preserve the original assertion.
@@ -150,9 +153,9 @@ abstract class StudioUiFixture {
     // Drafts survive Activity.finish() and the CI phone/tablet profiles share one install.
     // Only remove the draft created by the current scenario, through the composer.
     protected fun clearComposerDraft() {
-        click("添加附件")
-        click("清空草稿")
-        find("已清空草稿")
+        click(app.getString(R.string.studio_home_add_attachment))
+        click(app.getString(R.string.studio_home_clear_draft))
+        find(app.getString(R.string.studio_home_draft_cleared))
     }
 
     protected fun back() {

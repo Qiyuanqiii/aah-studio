@@ -21,7 +21,7 @@ class StudioReplyCodeDeviceTest : StudioUiFixture() {
         withStudio(phone = true) {
             click(app.getString(R.string.studio_chat_history))
             click(ISOLATED)
-            find("任务指令")
+            find(app.getString(R.string.studio_home_task_input))
             scrollTo("全屏查看代码")
             find("复制代码")
             click("全屏查看代码")

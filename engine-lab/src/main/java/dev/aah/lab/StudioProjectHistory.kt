@@ -15,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -35,7 +36,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun rememberConversationGroups(sessions: List<StudioTaskSummary>): Map<String, List<StudioTaskSummary>> {
+internal fun rememberConversationGroups(sessions: List<StudioTaskSummary>): Map<ConversationPeriod, List<StudioTaskSummary>> {
     val clock by produceState(java.time.ZonedDateTime.now()) {
         while (true) {
             val now = java.time.ZonedDateTime.now()
@@ -170,7 +171,7 @@ internal fun StudioProjectHistoryDialog(
                 item {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(group, style = MaterialTheme.typography.labelLarge, color = colors.primary)
+                        Text(stringResource(group.label), style = MaterialTheme.typography.labelLarge, color = colors.primary)
                         Text(rows.size.toString(), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                         HorizontalDivider(Modifier.weight(1f), color = colors.outlineVariant)
                     }
@@ -204,7 +205,7 @@ internal fun StudioDraftBadge(selected: Boolean) {
     Surface(shape = MaterialTheme.shapes.small,
         color = if (selected) LocalStudioVisuals.current.onSelection.copy(alpha = .13f) else colors.secondaryContainer,
         contentColor = if (selected) LocalStudioVisuals.current.onSelection else colors.onSecondaryContainer) {
-        Text("草稿", Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+        Text(stringResource(R.string.studio_home_draft_badge), Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
             style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
     }
 }

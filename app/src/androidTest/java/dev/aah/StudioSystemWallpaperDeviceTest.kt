@@ -71,7 +71,7 @@ class StudioSystemWallpaperDeviceTest : StudioWallpaperUiFixture() {
 
     private fun closeThemes() {
         settingsAction("关闭", "关闭设置", "Close settings", "Close")
-        find("任务指令")
+        find(app.getString(R.string.studio_home_task_input))
     }
 
     private fun toggle(expected: Boolean) {
@@ -239,7 +239,7 @@ class StudioSystemWallpaperDeviceTest : StudioWallpaperUiFixture() {
 
                 // Visit the actual Android directory chooser and cancel without
                 // granting access or capturing any of the system picker's contents.
-                click("打开工程")
+                click(app.getString(R.string.studio_home_open_project))
                 val pickerDeadline = SystemClock.uptimeMillis() + 12_000
                 while (SystemClock.uptimeMillis() < pickerDeadline &&
                     ui.rootInActiveWindow?.packageName?.toString()?.contains("documentsui", ignoreCase = true) != true) {
@@ -252,7 +252,7 @@ class StudioSystemWallpaperDeviceTest : StudioWallpaperUiFixture() {
                 assertTrue("The file chooser must leave an opaque app drawable", pickerFallback.opaqueBackground)
                 assertEquals(original.touchToWallpaper, pickerFallback.touchToWallpaper)
                 back()
-                find("任务指令")
+                find(app.getString(R.string.studio_home_task_input))
                 host.waitForWallpaper(active = true)
 
                 openThemes()

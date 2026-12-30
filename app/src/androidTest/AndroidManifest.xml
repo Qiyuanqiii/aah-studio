@@ -4,5 +4,9 @@
             android:label="AAH external data fixture" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <activity android:name="dev.aah.SqliteFixtureActivity" android:exported="true"
             android:label="AAH SQLite fixture" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <!-- Test APK only: deterministic, read-only synthetic URI with no file-system paths or account data. -->
+        <provider android:name="dev.aah.StudioAttachmentUndoProvider"
+            android:authorities="dev.aah.test.studio-attachment-undo"
+            android:exported="true" />
     </application>
 </manifest>

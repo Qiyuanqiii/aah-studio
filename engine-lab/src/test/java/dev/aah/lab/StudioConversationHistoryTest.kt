@@ -115,8 +115,8 @@ class StudioConversationHistoryTest {
         fun row(age: Long, pinned: Boolean = false) = StudioTaskSummary("id-$age", "text", StudioTaskStatus.COMPLETED,
             today.minusDays(age).atTime(23, 59).atZone(zone).toInstant().toEpochMilli(), pinned)
         val groups = conversationGroups(listOf(row(7), row(6), row(1), row(0), row(2), row(9, true)), today, zone)
-        assertEquals(listOf("已置顶", "今天", "昨天", "近 7 天", "更早"), groups.keys.toList())
-        assertEquals(listOf(row(2), row(6)), groups["近 7 天"])
-        assertEquals(listOf(row(7)), groups["更早"])
+        assertEquals(listOf(ConversationPeriod.PINNED, ConversationPeriod.TODAY, ConversationPeriod.YESTERDAY, ConversationPeriod.WEEK, ConversationPeriod.OLDER), groups.keys.toList())
+        assertEquals(listOf(row(2), row(6)), groups[ConversationPeriod.WEEK])
+        assertEquals(listOf(row(7)), groups[ConversationPeriod.OLDER])
     }
 }

@@ -50,7 +50,7 @@ class StudioSelectorsDeviceTest : StudioUiFixture() {
         click(app.getString(R.string.studio_settings_back))
         scrollTo(app.getString(R.string.studio_settings_model))
         click(app.getString(R.string.studio_settings_close))
-        find("任务指令")
+        find(app.getString(R.string.studio_home_task_input))
     }
 
     @Test fun modelChoicesAreExclusiveAndCancellingApprovalRestoresTheSavedMode() = withStudio {
@@ -132,7 +132,7 @@ class StudioSelectorsDeviceTest : StudioUiFixture() {
                         val answer = Json.parseToJsonElement(question.await()).jsonObject.getValue("answer").jsonObject
                         assertEquals(if (restore) draft else preset, answer.getValue("text").jsonPrimitive.content)
                         assertEquals(if (restore) null else "0", answer["choice_index"]?.jsonPrimitive?.content)
-                        find("任务指令")
+                        find(app.getString(R.string.studio_home_task_input))
                     }
                 }
             }

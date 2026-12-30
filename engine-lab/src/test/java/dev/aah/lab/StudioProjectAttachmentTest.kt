@@ -34,6 +34,21 @@ class StudioProjectAttachmentTest {
     private fun JsonObject.entries() = getValue("entries").jsonArray.map { it.jsonObject }
     private fun StudioProjectAttachment.firstRef() = parseStudioJsonObject(list(0)).entries().first().requiredToolString("reference")
 
+    @Test fun syntheticArchiveNameIsPresentationOnly() {
+        val bytes = archive(mapOf("note.txt" to "Original text"))
+        val named = StudioProjectAttachment.importSnapshot(owner, "已选文件", bytes.inputStream(), temp.root)
+        val unnamed = StudioProjectAttachment.importSnapshot(owner, "已选文件", bytes.inputStream(), temp.root,
+            synthesizedName = true)
+        assertFalse(named.synthesizedName)
+        assertTrue(unnamed.synthesizedName)
+        assertEquals(named.displayName, unnamed.displayName)
+        assertEquals(named.byteCount, unnamed.byteCount)
+        assertEquals(named.isZip, unnamed.isZip)
+        assertEquals(named.list(0).replace(named.reference, unnamed.reference), unnamed.list(0))
+        assertEquals(named.read(named.firstRef(), 1).replace(named.reference, unnamed.reference),
+            unnamed.read(unnamed.firstRef(), 1))
+    }
+
     @Test fun serializedRequestExposesOnlyMetadataUntilSpecificReadsAreApproved() = runBlocking {
         val first = "chosen-page-sentinel"
         val last = "other-page-sentinel"

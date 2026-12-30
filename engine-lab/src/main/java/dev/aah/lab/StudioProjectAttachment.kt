@@ -35,6 +35,7 @@ internal class StudioProjectAttachment private constructor(
     val byteCount: Long,
     val isZip: Boolean,
     entries: List<TextEntry>,
+    val synthesizedName: Boolean = false,
 ) {
     val reference = "attachment://" + UUID.randomUUID()
     val entryCount = entries.size
@@ -139,13 +140,15 @@ internal class StudioProjectAttachment private constructor(
             val tree = AndroidProjectTree(context, project)
             tree.checkAccess()
             val resolver = context.contentResolver
-            val name = SelectedDocument.displayName(resolver, source)
+            val reportedName = SelectedDocument.displayNameOrNull(resolver, source)
+            val name = reportedName ?: "已选文件"
             val input = resolver.openInputStream(source) ?: throw StudioAttachmentException("无法打开所选附件")
-            input.use { importSnapshot(project.toString(), name, it, context.cacheDir) }.also { tree.checkAccess() }
+            input.use { importSnapshot(project.toString(), name, it, context.cacheDir, synthesizedName = reportedName == null) }.also { tree.checkAccess() }
         }
 
         @Synchronized
-        internal fun importSnapshot(owner: String, name: String, input: InputStream, cache: File): StudioProjectAttachment =
+        internal fun importSnapshot(owner: String, name: String, input: InputStream, cache: File,
+            synthesizedName: Boolean = false): StudioProjectAttachment =
             safeAttachment {
                 if (owner.isBlank() || '/' in name || !safeName(name) || !ProjectRepositoryContext.allowsDirectory(name))
                     throw StudioAttachmentException("请选择名称有效且不含敏感信息的文本或 ZIP")
@@ -154,14 +157,15 @@ internal class StudioProjectAttachment private constructor(
                 val zip = name.endsWith(".zip", ignoreCase = true) ||
                     (source.read() == 80 && source.read() == 75 && source.read() in setOf(3, 5, 7))
                 source.reset()
-                if (zip) return@safeAttachment readZip(owner, name, source, cache)
+                if (zip) return@safeAttachment readZip(owner, name, source, cache, synthesizedName)
                 if (!textCandidate(name)) throw StudioAttachmentException("不支持此附件类型")
                 val bytes = source.limitedBytes(SOURCE_LIMIT)
                 if (!bytes.isReadableText()) throw StudioAttachmentException("请选择非空、无敏感信息的 UTF-8 文本")
-                StudioProjectAttachment(owner, name, bytes.size.toLong(), false, listOf(TextEntry(name, bytes)))
+                StudioProjectAttachment(owner, name, bytes.size.toLong(), false, listOf(TextEntry(name, bytes)), synthesizedName)
             }
 
-        private fun readZip(owner: String, name: String, source: InputStream, cache: File): StudioProjectAttachment {
+        private fun readZip(owner: String, name: String, source: InputStream, cache: File,
+            synthesizedName: Boolean): StudioProjectAttachment {
             // ZipFile validates the central directory. Never use an entry path as a filesystem destination.
             val temp = File.createTempFile("turn-attachment-", ".zip", cache)
             try {
@@ -194,7 +198,7 @@ internal class StudioProjectAttachment private constructor(
                     texts
                 }
                 if (entries.isEmpty()) throw StudioAttachmentException("ZIP 中没有可用的 UTF-8 文本")
-                return StudioProjectAttachment(owner, name, size.toLong(), true, entries)
+                return StudioProjectAttachment(owner, name, size.toLong(), true, entries, synthesizedName)
             } finally {
                 Files.deleteIfExists(temp.toPath())
             }
