@@ -14,6 +14,7 @@ else:
 
 
 SHARED = [
+    "StudioCalendarConfirmationDeviceTest#absolutePreviewCanBeDeclinedWithoutTouchingTheProvider",
     "StudioDeviceAssistantDeviceTest#newTaskPreferenceChangesOnlyPersonalDeviceSchemas",
     "StudioInteractionPolishDeviceTest#longDraftSurvivesBothMenusAndTheSendActionFollowsInput",
     "StudioSelectorsDeviceTest#modelChoicesAreExclusiveAndCancellingApprovalRestoresTheSavedMode",

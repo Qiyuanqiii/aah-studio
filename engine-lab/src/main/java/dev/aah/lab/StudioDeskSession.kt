@@ -259,6 +259,9 @@ private fun StudioTaskResult(
         if (reply.isBlank()) withoutPrompt.trim()
         else ("\n" + withoutPrompt).replace("\n$reply\n", "\n").trim()
     }
+    if (record != null && title.isNotBlank()) key(record.changeId) {
+        record.run?.let { StudioCalendarResults(it) }
+    }
     val response = remember(record?.run?.kind, record?.phase, title, reply, running, trace) {
         when {
             record?.run?.kind == RunKind.BUILD && record.phase == RunPhase.DONE ->

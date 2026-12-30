@@ -1,0 +1,12 @@
+<resources>
+    <string name="studio_calendar_create_title">确认创建这条日程？</string>
+    <string name="studio_calendar_create_scope">仅写入并回读 AAH 本机日历。日程回执会返回本次对话的模型；不会邀请他人或同步到外部账户。</string>
+    <string name="studio_calendar_view_result">查看本次日程 %1$d</string>
+    <string name="studio_calendar_view_verified">已在 AAH 本机日历中核实</string>
+    <string name="studio_calendar_view_local">本机日程已核实，未能打开日历应用。可在这里查看。</string>
+    <string name="studio_calendar_view_unavailable">无法核实原日程。它可能已变更，或日历权限已关闭。没有创建新日程。</string>
+    <string name="studio_calendar_view_handoff">已交给系统日历，未核实外部应用是否显示。</string>
+    <string name="studio_calendar_open_external">用系统日历查看这条日程</string>
+    <string name="studio_calendar_allow_once">允许本次创建</string>
+    <string name="studio_calendar_decline">不创建</string>
+</resources>

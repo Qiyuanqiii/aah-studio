@@ -21,17 +21,19 @@ internal fun readNewTaskDeviceAssistant(context: Context): Boolean =
     context.deviceAssistantPreferences().all[DEVICE_ASSISTANT] == true
 
 /** The main agent only. Keep the legacy order when opted in and do not construct personal tools when off. */
+@JvmOverloads
 internal fun studioMainDeviceTools(
     host: ComponentActivity,
     screen: DeviceScreenTools,
     deviceAssistant: Boolean,
     report: (String) -> Unit,
+    calendarApprovals: CalendarCreateApprovals = CalendarCreateApprovals(),
     requestCalendarPermissions: suspend () -> Boolean,
 ): List<AgentExtensionTool> = buildList {
     addAll(TabletTools(host, report).tools())
     if (deviceAssistant) {
         addAll(DeviceAlarmTools(host).tools())
-        addAll(DeviceCalendarTools(host, requestCalendarPermissions).tools())
+        addAll(DeviceCalendarTools(host, requestCalendarPermissions, calendarApprovals).tools())
     }
     add(DeviceBrowserTools(host).tool())
     addAll(screen.tools())

@@ -300,6 +300,7 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
             if (item.status == StudioTaskStatus.RUNNING && run != null)
                 TextButton(onClick = { viewer = "取消任务" }) { Text("取消任务", color = colors.error) }
         }
+        if (run != null) key(id) { StudioCalendarResults(run) }
         if (linked?.isFailure == true) Text("无法读取关联作品", color = colors.error)
         if (reason.isNotBlank() && item.phase.ended) SelectionContainer { Text(reason) }
         if (!item.phase.ended) step?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
