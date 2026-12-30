@@ -137,17 +137,33 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             shot("message-actions")
             back()
 
-            // Do not compare against a guessed Android word boundary: the visible drag handles decide it.
             val gesture = StudioSelectionGesture(instrumentation)
+            val originalTasks = StudioPublicWorkRecordFixture.taskIdentitySnapshot(app)
+            assertTrue("Missing the isolated seeded queue", originalTasks.isNotEmpty())
+            val draft = "Existing offline draft, no send"
+            fun editDraft(text: String) {
+                val field = requireNotNull(find("任务指令") { it.control()?.isEditable == true }.control())
+                assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+                }))
+            }
+            editDraft(draft)
+            find(draft)
+            if (gesture.keyboardVisible(ISOLATED_REPLY)) back()
+            // Do not compare against a guessed Android word boundary: actual drag handles decide it.
             val part = gesture.selectAndDrag(ISOLATED_REPLY)
             shot("native-selection")
-            gesture.quoteThroughAccessibility(ISOLATED_REPLY)
+            gesture.quoteThroughVisibleToolbar(label("引用所选文字", "Quote selection")) { shot("native-quote-toolbar") }
             find(label("引用片段 · AAH", "Quoted selection · AAH"))
             find(part)
             shot("selection-draft")
             assertFalse(current().any { it.matches(copy) })
+            find(draft)
+            assertEquals(originalTasks, StudioPublicWorkRecordFixture.taskIdentitySnapshot(app))
             click(app.getString(R.string.studio_quote_remove))
             assertFalse(current().any { it.matches(app.getString(R.string.studio_quote_remove)) })
+            find(draft)
+            assertEquals(originalTasks, StudioPublicWorkRecordFixture.taskIdentitySnapshot(app))
             find(ISOLATED_REPLY) // The source was neither edited nor sent.
 
             openMessage(ISOLATED_REPLY)
@@ -168,16 +184,21 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             click(label("引用整条消息", "Quote whole message"))
             find(label("引用 · 我", "Quote · Me"))
             click(app.getString(R.string.studio_quote_remove))
+            find(draft)
+            if (gesture.keyboardVisible(ISOLATED)) back()
             scrollTo(ISOLATED)
-            val original = find(ISOLATED) { it.className == "android.widget.TextView" && it.isLongClickable }
-            assertTrue(original.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 2)
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 4)
-            }))
+            val userPart = gesture.selectAndDrag(ISOLATED)
             gesture.quoteThroughAccessibility(ISOLATED)
             find(label("引用片段 · 我", "Quoted selection · Me"))
-            find(ISOLATED.substring(2, 4))
+            find(userPart)
+            find(draft)
             click(app.getString(R.string.studio_quote_remove))
+            find(draft)
+            assertEquals(originalTasks, StudioPublicWorkRecordFixture.taskIdentitySnapshot(app))
+            // The locale runner exercises both languages sequentially on the same guarded fixture.
+            editDraft("")
+            find("输入开发需求")
+
         }
     }
 

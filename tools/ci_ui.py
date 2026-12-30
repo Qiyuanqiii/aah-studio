@@ -129,7 +129,8 @@ def exercise(profile, cases, size, density, width, extra_shots, *, save_fixture=
             "adb", "-e", "shell", "am", "instrument", "-w", "-r", "-e", "class", selection,
             "-e", "studioUi", "true", "-e", "studioUiEmpty", "true", "-e", "studioUiShots", "true",
             "-e", "studioCiProfile", token, *(["-e", "studioSaveFixture", "true"] if save_fixture else []),
-            *(["-e", "studioSurfaceLocale", surface_locale] if surface_locale else []), RUNNER,
+            *(["-e", "studioSurfaceLocale", surface_locale] if surface_locale else []),
+            *(["-e", "studioCallbackFixture", "true"] if callback_fixture else []), RUNNER,
         ], stdout=out, stderr=subprocess.STDOUT, timeout=480)
     seen = screenshots(token, profile, size)
     result.check_returncode()
@@ -161,7 +162,7 @@ def main(*, save_fixture=False):
             for tag in ("en-US", "zh-CN"):
                 shell("cmd", "locale", "set-app-locales", "dev.aah", "--locales", tag)
                 lang = tag.split("-")[0]
-                shots = {f"locale-{lang}-{part}" for part in ("appearance", "message-actions", "save-destinations", "native-selection", "selection-draft")}
+                shots = {f"locale-{lang}-{part}" for part in ("appearance", "message-actions", "save-destinations", "native-selection", "native-quote-toolbar", "selection-draft")}
                 exercise("phone", ["StudioMessageSaveDeviceTest#localizedSurfacesKeepOriginalMessageText"],
                          "1080x2340", "440", 393, shots, save_fixture=True, surface_locale=tag)
                 if has_private_language_host():

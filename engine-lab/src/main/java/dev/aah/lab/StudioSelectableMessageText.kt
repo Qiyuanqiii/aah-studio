@@ -115,22 +115,28 @@ private class MessageSelectionView(context: Context) : TextView(context) {
         // The platform getter and setter have different Kotlin nullability contracts.
         setTextClassifier(TextClassifier.NO_OP)
         customSelectionActionModeCallback = object : ActionMode.Callback {
-            private fun update(menu: Menu) {
+            private fun update(menu: Menu): Boolean {
                 val id = R.id.studio_quote_selected_text
-                if (quote == null) menu.removeItem(id)
-                else {
-                    val item = menu.findItem(id)
-                    if (item == null) menu.add(Menu.NONE, id, 1, quoteLabel)
-                        .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
-                    else if (item.title != quoteLabel) item.title = quoteLabel
+                val item = menu.findItem(id)
+                if (quote == null) {
+                    if (item == null) return false
+                    menu.removeItem(id)
+                    return true
                 }
+                if (item == null) {
+                    menu.add(Menu.NONE, id, 1, quoteLabel).setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+                    return true
+                }
+                if (item.title == quoteLabel) return false
+                item.title = quoteLabel
+                return true
             }
             override fun onCreateActionMode(action: ActionMode, menu: Menu): Boolean {
                 mode = action
                 update(menu)
                 return true
             }
-            override fun onPrepareActionMode(action: ActionMode, menu: Menu): Boolean { update(menu); return false }
+            override fun onPrepareActionMode(action: ActionMode, menu: Menu): Boolean = update(menu)
             override fun onActionItemClicked(action: ActionMode, item: MenuItem): Boolean =
                 item.itemId == R.id.studio_quote_selected_text && applySelection()
             override fun onDestroyActionMode(action: ActionMode) { if (action === mode) mode = null }

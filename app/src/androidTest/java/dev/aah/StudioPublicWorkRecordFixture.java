@@ -52,6 +52,16 @@ final class StudioPublicWorkRecordFixture {
 
     private StudioPublicWorkRecordFixture() {}
 
+    // Snapshot the actual persisted queue (including archived turns) without running any provider.
+    static java.util.List<String> taskIdentitySnapshot(Context context) {
+        java.util.List<String> rows = new java.util.ArrayList<>();
+        for (StudioTaskRecord task : new StudioTaskStore(new File(context.getFilesDir(), "studio-task.json")).tasks()) {
+            rows.add(task.getChangeId() + "|" + task.getStatus().name() + "|" + task.getTask());
+        }
+        java.util.Collections.sort(rows);
+        return rows;
+    }
+
     static File create(Context context) throws Exception {
         File file = new File(context.getFilesDir(), "studio-task.json");
         ModelVault vault = new ModelVault(context);

@@ -1,6 +1,7 @@
 package dev.aah
 
 import android.app.Instrumentation
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.graphics.PointF
 import android.graphics.Rect
 import android.os.SystemClock
@@ -8,6 +9,8 @@ import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inspector.WindowInspector
 import android.widget.TextView
 import dev.aah.lab.R
@@ -115,7 +118,8 @@ internal class StudioSelectionGesture(private val instrumentation: Instrumentati
             val end = handle("selection_end_handle") ?: return@waitFor null
             val pos = origin(end)
             val from = PointF(pos[0] + end.width / 2f, pos[1] + end.height / 2f)
-            val destination = if (initial.second < text.length - 2) text.length - 2 else (initial.first + 2)
+            val destination = if (initial.second < text.length - 1) text.length - 1 else initial.first + 1
+            check(destination != initial.second) { "No distinct end-handle target in $initial" }
             from to (glyph(v, destination).x - glyph(v, initial.second).x)
         }
         down = SystemClock.uptimeMillis()
@@ -133,11 +137,112 @@ internal class StudioSelectionGesture(private val instrumentation: Instrumentati
         return text.substring(changed.first, changed.second)
     }
 
+    fun keyboardVisible(text: String): Boolean = main {
+        body(text)?.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
+    }
+
+    private fun walk(node: AccessibilityNodeInfo?): Sequence<AccessibilityNodeInfo> = sequence {
+        if (node == null) return@sequence
+        yield(node)
+        for (i in 0 until node.childCount) yieldAll(walk(node.getChild(i)))
+    }
+
+    private fun windows(): Sequence<AccessibilityNodeInfo> {
+        val ui = instrumentation.uiAutomation
+        return ui.windows.asSequence().flatMap { walk(it.root) } + walk(ui.rootInActiveWindow)
+    }
+
+    private fun touchRect(node: AccessibilityNodeInfo): Rect? {
+        if (!node.isVisibleToUser) return null
+        val button = generateSequence(node) { it.parent }.firstOrNull { it.isVisibleToUser && it.isClickable && it.isEnabled }
+            ?: return null
+        return Rect().also(button::getBoundsInScreen).takeUnless { it.isEmpty }
+    }
+
+    /** Exercise the actual platform floating toolbar (including its overflow), not our custom action. */
+    fun quoteThroughVisibleToolbar(label: String, beforeTap: () -> Unit) {
+        val ui = instrumentation.uiAutomation
+        val info = ui.serviceInfo
+        val previous = info.flags
+        info.flags = previous or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        ui.setServiceInfo(info)
+        fun target(predicate: (AccessibilityNodeInfo) -> Boolean): Rect? =
+            windows().filter(predicate).mapNotNull(::touchRect).firstOrNull()
+
+        // Some Android versions expose the app-process toolbar as a non-focusable popup.
+        // WindowInspector is the public diagnostic API; pointer input below still hits its
+        // actual visible button. No private Editor/ActionMode methods are invoked.
+        fun localButton(predicate: (View) -> Boolean): Rect? = main {
+            visibleViews().filter(predicate).mapNotNull { v ->
+                generateSequence(v) { it.parent as? View }.firstOrNull { it.isShown && it.alpha > .8f && it.isClickable &&
+                    it.isEnabled && it.getGlobalVisibleRect(Rect()) }?.let { button ->
+                    val pos = origin(button)
+                    Rect(pos[0], pos[1], pos[0] + button.width, pos[1] + button.height).takeUnless { it.isEmpty }
+                }
+            }.firstOrNull()
+        }
+        fun quote(): Rect? = target { it.text?.toString() == label || it.contentDescription?.toString() == label }
+            ?: localButton { (it is TextView && it.text?.toString() == label) || it.contentDescription?.toString() == label }
+        val resources = instrumentation.targetContext.resources
+        val overflowId = resources.getIdentifier("floating_toolbar_open_overflow_description", "string", "android")
+        val overflowLabels = setOf("More options", "更多选项", "更多") + if (overflowId == 0)
+            emptySet() else setOf(resources.getString(overflowId))
+        fun overflow(): Rect? = target {
+            it.viewIdResourceName?.endsWith(":id/overflow") == true || it.contentDescription?.toString() in overflowLabels
+        } ?: localButton { it.contentDescription?.toString() in overflowLabels }
+        fun tap(rect: Rect) {
+            val at = PointF(rect.exactCenterX(), rect.exactCenterY())
+            val down = SystemClock.uptimeMillis()
+            pointer(down, MotionEvent.ACTION_DOWN, at)
+            pointer(down, MotionEvent.ACTION_UP, at)
+        }
+        try {
+            var openedOverflow = false
+            val deadline = SystemClock.uptimeMillis() + 10_000
+            while (SystemClock.uptimeMillis() < deadline) {
+                val direct = quote()
+                if (direct != null) {
+                    beforeTap()
+                    // Reacquire the control after the screenshot; never tap stale popup geometry.
+                    val current = quote() ?: error("Quote action disappeared before touch")
+                    tap(current)
+                    return
+                }
+                if (!openedOverflow) overflow()?.let { tap(it); openedOverflow = true }
+                SystemClock.sleep(100)
+            }
+            val seen = windows().filter { it.isVisibleToUser }.mapNotNull {
+                it.text?.toString()?.takeIf(String::isNotEmpty) ?: it.contentDescription?.toString()
+            }.distinct().toList()
+            error("No visible native quote toolbar action: $label, overflowOpened=$openedOverflow, visible labels=$seen")
+        } finally {
+            info.flags = previous
+            ui.setServiceInfo(info)
+        }
+    }
+
     fun quoteThroughAccessibility(text: String) {
-        waitFor {
-            val view = body(text) ?: return@waitFor null
-            if (view.createAccessibilityNodeInfo().actionList.none { it.id == R.id.studio_quote_selected_text }) null
-            else view.performAccessibilityAction(R.id.studio_quote_selected_text, null)
-        }.let { assertTrue("Quote selection accessibility action was not handled", it) }
+        // Exercise Android's published custom accessibility action via the real node rather
+        // than bypassing accessibility dispatch by calling the View directly.
+        val ui = instrumentation.uiAutomation
+        val info = ui.serviceInfo
+        val previous = info.flags
+        info.flags = previous or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        ui.setServiceInfo(info)
+        try {
+            val deadline = SystemClock.uptimeMillis() + 8_000
+            while (SystemClock.uptimeMillis() < deadline) {
+                val node = windows().firstOrNull {
+                    it.isVisibleToUser && it.text?.toString() == text &&
+                        it.actionList.any { action -> action.id == R.id.studio_quote_selected_text }
+                }
+                if (node != null && node.performAction(R.id.studio_quote_selected_text)) return
+                SystemClock.sleep(80)
+            }
+            error("Native accessibility quote action not exposed for selected body")
+        } finally {
+            info.flags = previous
+            ui.setServiceInfo(info)
+        }
     }
 }
