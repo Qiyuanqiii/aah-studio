@@ -25,7 +25,7 @@ import kotlin.math.roundToInt
 
 /** Run only in the isolated guest after its separate QA fixture sets a synthetic wallpaper. */
 @RunWith(AndroidJUnit4::class)
-class StudioSystemWallpaperDeviceTest : StudioUiFixture() {
+class StudioSystemWallpaperDeviceTest : StudioWallpaperUiFixture() {
     private val chinese get() = app.resources.configuration.locales[0]?.language == "zh"
     private val wallpaperLabel get() = if (chinese) "使用系统壁纸" else "Use system wallpaper"
     private val opacityLabel get() = if (chinese) "玻璃不透明度" else "Glass opacity"
@@ -84,7 +84,8 @@ class StudioSystemWallpaperDeviceTest : StudioUiFixture() {
     private fun opacity(value: Int) = adjustSlider(opacityLabel, value)
 
     private fun adjustSlider(label: String, value: Int) {
-        scrollTo(label)
+        expandWallpaperSettings()
+        themeItem(label)
         val action = AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS
         val node = find(label) { it.rangeInfo != null && it.actionList.any { action.id == it.id } }
         val values = Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, value.toFloat()) }

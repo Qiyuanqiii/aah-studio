@@ -1,0 +1,8 @@
+<resources>
+    <string name="wallpaper_advanced">Advanced appearance settings</string>
+    <string name="wallpaper_advanced_open">Expanded</string>
+    <string name="wallpaper_advanced_closed">Collapsed</string>
+    <string name="wallpaper_advanced_show">Show advanced settings</string>
+    <string name="wallpaper_advanced_hide">Hide advanced settings</string>
+    <string name="wallpaper_glass_paused">System high contrast uses a solid background. Your glass settings are kept.</string>
+</resources>

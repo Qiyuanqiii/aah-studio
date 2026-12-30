@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -29,7 +30,8 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun StudioPromptLibraryDialog(
-    draft: String, onDismiss: () -> Unit, sourceMessage: StudioMessage? = null, onInsert: (String) -> Unit,
+    draft: String, onDismiss: () -> Unit, sourceMessage: StudioMessage? = null,
+    onSourceBack: (() -> Unit)? = null, onInsert: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val store = remember(context) { StudioPromptStore(context.noBackupFilesDir) }
@@ -54,7 +56,7 @@ internal fun StudioPromptLibraryDialog(
 
     fun back() {
         if (busy) return
-        if (editing == null) onDismiss()
+        if (editing == null) (onSourceBack ?: onDismiss)()
         else {
             editing = null
             error = ""
@@ -70,7 +72,7 @@ internal fun StudioPromptLibraryDialog(
             try {
                 withContext(Dispatchers.IO) { store.save(previous, next) }
                 if (sourceMessage != null) {
-                    android.widget.Toast.makeText(context, "已保存到提示词收藏夹", android.widget.Toast.LENGTH_SHORT).show()
+                    android.widget.Toast.makeText(context, R.string.studio_message_template_saved, android.widget.Toast.LENGTH_SHORT).show()
                     onDismiss()
                     return@launch
                 }
@@ -105,14 +107,15 @@ internal fun StudioPromptLibraryDialog(
     val selected = current.find { it.id == editing }
     ToolDialogFrame(
         when {
-            sourceMessage != null -> if (sourceMessage.fromUser) "收藏为提示词" else "收藏回复到提示词收藏夹"
+            sourceMessage != null -> stringResource(R.string.studio_message_template_editor)
             editing == null -> "提示词收藏夹"
             selected != null -> "编辑提示词"
             fromDraft -> "收藏当前草稿"
             else -> "新建提示词"
         },
         StudioSymbol.Bookmark, onDismiss = onDismiss, busy = busy || (prompts == null && error.isEmpty()),
-        dismissEnabled = !busy, onBack = if (editing != null) ::back else null,
+        dismissEnabled = !busy, onBack = if (editing != null || onSourceBack != null) ::back else null,
+        navigationBackLabel = stringResource(R.string.studio_message_save_back),
         backEnabled = !busy, onRequestDismiss = ::back,
     ) {
         if (error.isNotBlank()) Text(error, Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.error)
@@ -290,7 +293,7 @@ private fun PromptEditor(
                 onClick = {
                     onSave(StudioSavedPrompt(item?.id ?: UUID.randomUUID().toString(), title.trim(), category.trim(),
                         body, item?.starred ?: true))
-                }) { Text("保存") }
+                }) { Text(stringResource(R.string.studio_message_save)) }
         }
     }
     if (confirm && item != null) AlertDialog(onDismissRequest = { confirm = false },

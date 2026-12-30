@@ -98,7 +98,7 @@ jobs:
     name: Android 15 · Phone, tablet and dual-engine regressions
     if: github.event_name != 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -113,6 +113,7 @@ jobs:
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
       - name: Test the phone and tablet UI and both offline engines
+        id: ordinary-emulator
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
@@ -124,6 +125,22 @@ jobs:
           disk-size: 4096M
           disable-animations: true
           script: bash tools/ci_emulator.sh
+      - name: Test message saving with isolated synthetic history
+        if: ${{ !cancelled() && steps.ordinary-emulator.outcome != 'skipped' }}
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: default
+          arch: x86_64
+          profile: pixel_5
+          ram-size: 4096M
+          disk-size: 4096M
+          disable-animations: true
+          # The ordinary UI journeys can create local state even without a model.
+          # Seed history only in this separate, newly created disposable AVD.
+          avd-name: aah-message-save-ci
+          force-avd-creation: true
+          script: bash tools/ci_emulator.sh --message-save
       - name: Save interaction screenshots and instrumentation logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
