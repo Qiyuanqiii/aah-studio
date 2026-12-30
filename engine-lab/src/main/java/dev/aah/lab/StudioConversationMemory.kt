@@ -80,11 +80,3 @@ internal data class StudioConversationMemory(
         )
     }
 }
-
-internal fun memoryExcerpt(text: String, limit: Int): String {
-    val printable = text.filter { !it.isISOControl() || it in "\n\r\t" }
-    if (printable.length <= limit) return printable
-    val tail = limit / 4
-    return printable.take(limit - tail - 5).dropLastWhile(Character::isHighSurrogate) +
-        " […] " + printable.takeLast(tail).dropWhile(Character::isLowSurrogate)
-}

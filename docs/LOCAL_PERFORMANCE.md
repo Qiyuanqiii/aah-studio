@@ -63,3 +63,87 @@ grep 'LOCAL ' engine-lab/build/test-results/testDebugUnitTest/TEST-dev.aah.lab.S
 远端文档提供程序仍要执行同样次数的读操作。该优化不靠跳过对象、改变权限、缓存文件内容或取消校验。另用打包仓库测试流长度变化和取消，核对关闭输入与移除临时目录。
 
 84 MB 打包仓库的历史查询首轮中位耗时为 48.38 → 51.88 ms，只有 1/8 更快。把预热延长至 15 次、调换起测顺序后，另测 12 对为 51.39 → 50.67 ms，8/12 更快，两次的 I/O 和结果哈希均相同。暂存区差异查询也有类似波动。这些操作只核对正确性，不据此推断普遍提速。
+
+## 本地上下文摘录：先够用，再读尾部
+
+任务归档、已保存的摘要和模型请求中超大的工具回执都调用同一个纯函数
+`memoryExcerpt`。旧实现先过滤并复制整个字符串，再只保留固定的首尾。
+候选实现遇到第 `limit + 1` 个可保留 UTF-16 单元时，已经能够断定需要截断；
+跳过中间、从后往前收集尾部即可。若原始长度超限但过滤后仍放得下，不插入省略号。
+控制字符规则、换行和制表符、75/25 分配、省略号、首尾不截断代理对的行为不变。
+不改 512 KiB 请求上限、哪些历史块要淘汰、审批决定或外发请求格式。
+
+**复现。** [探针](benchmarks/MemoryExcerptProbe.kt) 只引用生产函数和 JUnit 4，可独立运行。
+示例为 Linux/macOS；`JUNIT` 指向 JUnit 4.13.2 JAR，`HAMCREST` 指向 hamcrest-core 1.3 JAR。
+使用 Kotlin 2.3.21、OpenJDK 21。测量分配需要 JVM 支持线程分配计数器。
+
+```sh
+src=engine-lab/src/main/java/dev/aah/lab
+test=engine-lab/src/test/java/dev/aah/lab
+kotlinc "$src/StudioMemoryExcerpt.kt" "$test/MemoryExcerptTest.kt" docs/benchmarks/MemoryExcerptProbe.kt \
+  -classpath "$JUNIT" -include-runtime -d /tmp/aah-excerpt-probe.jar
+cp="/tmp/aah-excerpt-probe.jar:$JUNIT:$HAMCREST"
+java -cp "$cp" org.junit.runner.JUnitCore dev.aah.lab.MemoryExcerptTest
+for reverse in false true; do
+  java -Daah.reverse="$reverse" -XX:ActiveProcessorCount=2 -Xms256m -Xmx256m -XX:+UseSerialGC \
+    -cp "$cp" org.junit.runner.JUnitCore dev.aah.lab.MemoryExcerptProbe
+done
+```
+
+相对于 `c7c9fed1`。每种输入使用 4 份合成样本、1024 单元的输出上限；
+每个 JVM 预热 6 对、同进程交替测量 15 对，第二个 JVM 交换顺序。下表为 30 对中位数，
+“大小”以 UTF-16 单元计，线程分配是单次调用的累计字节，不是设备内存峰值。
+
+| 输入 | 原版 → 候选（微秒/调用） | 原版 → 候选（分配字节/调用） |
+| --- | ---: | ---: |
+| 96，无需过滤或截断 | 0.72 → 0.09 | 896 → 0 |
+| 96，含控制字符 | 0.46 → 0.37 | 488 → 264 |
+| 2,048，混合文本 | 16.7 → 7.9 | 23,928 → 6,784 |
+| 65,536，普通源码 | 272 → 5.8 | 221,896 → 6,784 |
+| 524,288，普通源码 | 2,090 → 5.9 | 1,712,888 → 6,784 |
+| 524,288，中日韩字符、代理对、转义及控制字符 | 3,543 → 8.6 | 3,269,112 → 6,784 |
+| 短可打印前缀 + 524,288 个控制字符 | 3,412 → 2,680 | 20,440 → 6,784 |
+| 524,288，全控制字符 | 3,025 → 734 | 96 → 0 |
+
+有大量不可打印字符时仍需扫描，不保证耗时与输入长度无关；最后两行都不是“只看两端”即可判定的常数时间。
+普通超长文本在两端附近即可完成，额外空间从与原文大小有关变为受输出上限约束。
+新旧算法的输出需逐字符一致；差分测试输入覆盖控制字符、合法或不完整的 UTF-16 代理对。
+这是主机 JVM 摘录路径的测量，不是模型端缓存命中、整项耗时、真实手机功耗或推理质量。
+
+### 实际请求组装对照
+
+[AahExcerptReplayProbe.kt](benchmarks/AahExcerptReplayProbe.kt) 是额外的可选 JVM 探针，
+与前面的局部函数计时分开。将同一份文件复制到基线与候选的两个临时检出目录，
+使用已有 SDK 和离线 Gradle 依赖运行：
+
+```sh
+# PROBE 指向同一份 AahExcerptReplayProbe.kt
+cp "$PROBE" engine-lab/src/test/java/dev/aah/lab/AahExcerptReplayProbe.kt
+./gradlew --offline --max-workers=2 -PlabAbi=arm64-v8a \
+  :engine-lab:testDebugUnitTest --tests dev.aah.lab.AahExcerptReplayProbe --rerun
+grep 'AAH_REPLAY' engine-lab/build/test-results/testDebugUnitTest/TEST-dev.aah.lab.AahExcerptReplayProbe.xml
+```
+
+探针从真实 AAH 的 `accept`、`record`、`measuredRequest` 入口逐轮检查请求长度、
+调用与回执配对、最新回执及固定用户决定。5 种负载各经过 3 种序列化路线：
+Flash/Pro 对应的普通 Responses 组装、额外经过真实命名空间转换的 ChatGPT 请求。
+普通 8 KiB、40 KiB、12/24/40/72/17/60 KiB 交替及首轮固定决定后每轮 45 KiB 的 4 种负载各 24 次请求；
+单个超大混合回执 8 次。旧版和候选分别准备 312 个请求，15 组按照长度（4 字节大端）+ 完整 UTF-8
+请求体计算 SHA-256；按组一致。无需连接服务、凭据或执行工具。这不模拟服务端的 tokenizer、缓存块或命中。
+
+另外在相同 JVM 环境中以两个隔离类加载器运行完整单回执请求组装（每次新建 AahResponses，
+调用 accept、record、measuredRequest、chatGptRequest；同样先核对输出相同，
+然后两个 JVM 分别交替测量 15 对，计时与线程分配取总共 30 对中位数）。
+4,096 个 ASCII 的负控不触发压缩（每臂每批 24 次），两种超大结果触发压缩（每臂每批 6 次）；
+混合样本为 76,000 次重复的 `中`、地球 emoji、NUL、NEL、换行和 T。
+
+| 回执样本 | 本地请求组装（毫秒/次） | 每次累计线程分配（字节） | 候选较快的配对 |
+| --- | ---: | ---: | ---: |
+| 4,096 个 ASCII | 0.101 → 0.103 | 178,009 → 178,009 | 12/30 |
+| 524,288 个 ASCII | 3.138 → 1.834 | 8,688,460 → 6,982,356 | 30/30 |
+| 超大混合样本 | 10.259 → 7.158 | 30,826,364 → 27,702,820 | 29/30 |
+
+此表包括真实原版/候选 Kotlin 请求组装及最终 ChatGPT 序列化，
+并非手机的整任务端到端延时；短回执未观察到改善。测试机没有 Android SDK，
+本轮用 Kotlin 2.3.21、项目同版 JSON 库编译这段生产代码及从同一基线提取的
+无 Android 依赖的类型声明。完整 Android/Gradle 回归仍由 CI 执行。
