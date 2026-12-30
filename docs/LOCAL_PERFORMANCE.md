@@ -137,7 +137,11 @@ Flash/Pro 对应的普通 Responses 组装、额外经过真实命名空间转�
 重现下表的工作负载与统计方法（数值随环境波动）。Linux/macOS，Python 3、JDK 21、Kotlin 2.3.21 发行版及本项目固定的
 kotlinx-serialization-json-jvm 1.10.0、kotlinx-serialization-core-jvm 1.10.0 JAR。
 先准备并校验这两个依赖与官方 Kotlin 发行版的本地文件；脚本不下载依赖、不使用网络、不修改检出目录。
-若是浅克隆，预先确保指定的两个提交都可用。以下命令在候选版干净检出目录执行；
+浅克隆或部分克隆须先在脚本之外备齐两个 revision 的本地 commit、tree、blob 对象；
+仅有 commit SHA 不保证部分克隆中的内容可用。每次 Git 读取均设置 GIT_NO_LAZY_FETCH=1、
+GIT_ALLOW_PROTOCOL 为空；即使旧版 Git 忽略第一项，也禁止所有 Git 传输（包括 file://）。
+缺少对象会明确报错，不自动从 promisor remote 拉取，也不会修改检出目录或 Git 对象库。
+以下命令在候选版干净检出目录执行；
 默认 HEAD 就是候选，可通过 --after 指定精确提交：
 
 ```sh
@@ -150,6 +154,13 @@ python3 docs/benchmarks/run_aah_excerpt_assembly.py \
 其中 KOTLIN_HOME 指解压的 kotlinc 目录（含 bin/kotlinc），
 JSON_JAR 与 CORE_JAR 是上述两个 JVM JAR 的本地路径；输出目录须不存在。
 可用不同输出目录并加 --smoke 仅校验两进程各一对。
+离线 Git 保护本身可单独运行回归（仅用临时合成 file:// 完整/部分克隆；
+验证缺失 blob 不被自动取回、协议兜底与允许本地取回的独立正控，不连接真实仓库）：
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 docs/benchmarks/test_aah_excerpt_offline_git.py -v
+```
+
 脚本从每个 Git revision 读取真实 Kotlin 请求组装文件以及支撑类型定义，分别编译，
 以 [AahExcerptAssemblyEntry.kt](benchmarks/AahExcerptAssemblyEntry.kt) 作为共同入口，
 以 [AahExcerptAssemblyProbe.kt](benchmarks/AahExcerptAssemblyProbe.kt) 的隔离类加载器运行。

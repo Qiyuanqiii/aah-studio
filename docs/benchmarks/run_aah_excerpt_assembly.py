@@ -21,15 +21,32 @@ def run(args, **kwargs):
     return subprocess.run([str(arg) for arg in args], cwd=ROOT, check=True, **kwargs)
 
 
+class OfflineGitError(RuntimeError):
+    pass
+
+
+def git(*args):
+    # A partial/promisor clone may have the commit locally but auto-fetch the
+    # missing tree/blob on an ostensibly read-only show or ls-tree. Prevent both
+    # lazy fetch and *all* transport protocols, including on older Git versions.
+    env = os.environ.copy()
+    env.update(GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="")
+    result = subprocess.run(["git", *args], cwd=ROOT, env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
+    if result.returncode:
+        operation = " ".join(args)
+        raise OfflineGitError(
+            f"Offline Git read failed ({operation}). Prepare the complete local commits, trees and blobs "
+            "outside this runner, then retry; the runner never fetches Git objects.\n" + result.stderr.strip())
+    return result.stdout
+
+
 def rev(ref):
-    # Resolve only an existing local revision. The runner never fetches.
-    return run(["git", "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"],
-               stdout=subprocess.PIPE, text=True).stdout.strip()
+    return git("rev-parse", "--verify", "--end-of-options", ref + "^{commit}").strip()
 
 
 def source(sha, path):
-    return run(["git", "show", f"{sha}:{SRC}{path}"], stdout=subprocess.PIPE,
-               encoding="utf-8").stdout
+    return git("show", f"{sha}:{SRC}{path}")
 
 
 def extract(text, start, block=False, next_line=False):
@@ -53,8 +70,7 @@ def materialize(sha, directory):
 
     # Older revisions kept memoryExcerpt in StudioConversationMemory.kt. Extract
     # that exact standalone function, not the surrounding Android-dependent code.
-    names = run(["git", "ls-tree", "--name-only", sha, SRC + "StudioMemoryExcerpt.kt"],
-                stdout=subprocess.PIPE, text=True).stdout
+    names = git("ls-tree", "--name-only", sha, SRC + "StudioMemoryExcerpt.kt")
     excerpt = directory / "StudioMemoryExcerpt.kt"
     if names.strip():
         excerpt.write_text(source(sha, "StudioMemoryExcerpt.kt"), encoding="utf-8")
@@ -183,4 +199,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except OfflineGitError as error:
+        raise SystemExit(str(error)) from None
