@@ -73,6 +73,9 @@ androidComponents.onVariants { variant ->
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    // Local provider tests need Android's org.json behavior, not mockable android.jar stubs.
+    testImplementation("com.vaadin.external.google:android-json:0.0.20131108.vaadin1")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     implementation(project(":lab-compiler"))
     implementation(project(":apk-pack"))

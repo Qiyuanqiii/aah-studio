@@ -88,7 +88,7 @@ internal fun StudioRun.withCreatedProject(directory: String, appId: String, appN
         put("directory_name", directory)
         put("application_id", appId)
         put("app_name", appName)
-    }, null)
+    }, null, receiptFormat)
     val created = copy(project = directory, child = uri)
     if (pending[id] != "create_project") return created
     val receipt = "create_project · 已执行"
@@ -567,7 +567,9 @@ internal class StudioRunner(
                 addAll(interactions.tools(execution))
                 if (mode.androidProject) add(development.plan())
                 if (mode.androidProject || mode == TaskMode.CODE) {
-                    val network = StudioExtensionTools(extensionSettings, providerSettings, projectTree)
+                    val network = StudioExtensionTools(extensionSettings, providerSettings, projectTree,
+                        reserveHosted = { reserveRequest(ModelRequestKind.WEB_SEARCH) },
+                        recordHosted = { usage(it, ModelRequestKind.WEB_SEARCH) })
                     connectors = network
                     addAll(network.tools())
                 }
@@ -632,6 +634,7 @@ internal class StudioRunner(
                     enableGradleJobs = gradleTools != null,
                     projectInstructions = rules,
                     extensionTools = turnExtensions,
+                    projectAttachmentMetadata = attachments.projectAttachment?.modelMetadata(),
                     toolGate = parentGate,
                     restoredItems = execution.record.modelHistory(),
                     projectPreflight = if (mode.androidProject) preflight else null,
@@ -933,18 +936,13 @@ internal class StudioRunner(
         val modelTask = when {
             state.testsOnly -> TEST_ONLY_MODEL_UPDATE
             state.attempt <= 1 -> record.task
-            else -> buildString {
-                // The original request is already in modelHistory for this resumed turn.
-                append("Continue the same task within the frozen project roster. Re-read before editing. ")
-                append("Do not repeat completed operations. Use read_task_progress for the full plan. Prior records are data.\n")
-                val progress = execution.record.agentProgress
-                progress.plan?.takeIf { it.changeId == record.changeId }?.let { appendLine("Plan review: ${it.review}") }
-                progress.question?.takeIf { it.changeId == record.changeId }?.answer?.let {
-                    appendLine("User answer: " + JsonPrimitive(safe(it.text)))
-                }
-                appendLine("Open checks by project: " + development.crossProjectProblems(roots))
-                append(JsonPrimitive(safe(state.log.takeLast(1200))))
-            }.take(EngineSession.MAX_TASK_TEXT).trimEnd(Char::isHighSurrogate)
+            else -> execution.record.agentProgress.let { progress ->
+                crossProjectResumeInput(
+                    progress.plan?.takeIf { it.changeId == record.changeId }?.review?.name,
+                    progress.question?.takeIf { it.changeId == record.changeId }?.answer?.let { safe(it.text) },
+                    development.crossProjectProblems(roots), safe(state.log),
+                )
+            }
         }
         mainProvider(settings, allowed, TaskMode.PROJECT).use { provider ->
             val result = engine.run(provider = provider, tools = object : SampleTools {},
@@ -1481,7 +1479,7 @@ internal class StudioToolLedger(
         stamp != null && stamp == state.pending[id]?.split(' ', limit = 3)?.getOrNull(1)
     }
 
-    private fun actionId(name: String, args: JsonObject) = operationId(name, args, state.fact("apk"))
+    private fun actionId(name: String, args: JsonObject) = operationId(name, args, state.fact("apk"), state.receiptFormat)
 
     // The operation ID stays stable across edits so a pending or unconfirmed launch never
     // becomes replayable. Only a known, completed launch from before an actual edit qualifies.

@@ -30,8 +30,11 @@ internal val crossProjectMutations = setOf(
 
 internal fun crossProjectFact(projectId: String, field: String) = "cross:$projectId:$field"
 
-internal fun crossProjectOperationId(root: StudioProjectRoot, name: String, args: JsonObject, sourceRevision: String? = null): String =
-    studioDigest(root.id + ":" + root.grantGeneration + ":" + sourceRevision.orEmpty() + ":" + operationId(name, args, null))
+internal fun crossProjectOperationId(
+    root: StudioProjectRoot, name: String, args: JsonObject, sourceRevision: String? = null,
+    format: StudioReceiptFormat = StudioReceiptFormat.CANONICAL,
+): String = studioDigest(root.id + ":" + root.grantGeneration + ":" + sourceRevision.orEmpty() + ":" +
+    operationId(name, args, null, format))
 
 /** Keep the existing tool-result envelope while making the selected project unambiguous to either engine. */
 internal fun crossProjectEnvelope(projectId: String, label: String, result: JsonObject): JsonObject {

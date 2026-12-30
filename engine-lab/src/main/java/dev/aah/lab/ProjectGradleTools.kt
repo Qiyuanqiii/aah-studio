@@ -49,9 +49,11 @@ internal class ProjectGradleTools(
         }.toString()
     }
 
-    override suspend fun gradleJobLog(id: String, offset: Int): String {
+    override suspend fun gradleJobLog(id: String, offset: Int) = gradleJobLog(id, offset.toLong())
+
+    override suspend fun gradleJobLog(id: String, offset: Long): String {
         requireJob(id)
-        val page = worker.jobLog(id, offset.toLong(), 8192)
+        val page = worker.jobLog(id, offset, 8192)
         return "byte_offset=$offset next_offset=${page.nextOffset} log_size=${page.logSize}\n${page.text}"
     }
 

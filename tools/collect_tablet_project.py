@@ -1,11 +1,14 @@
 """Export one isolated debug test run. This never starts instrumentation or sends a model request."""
 
 import argparse
+import errno
 import hashlib
-import io
 import json
+import os
 import re
 import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import zipfile
 from pathlib import Path
 
@@ -17,12 +20,53 @@ def source_hash(files):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def publish_new_directory(stage, dest):
+    """Publish a staged directory atomically, without replacing even an empty directory."""
+    if sys.platform == "win32":
+        # os.rename on Windows refuses an existing destination (unlike POSIX rename).
+        os.rename(stage, dest)
+        return
+
+    # POSIX rename alone can replace an empty directory after an existence check.
+    # Require an exclusive native operation; never fall back to check-then-rename.
+    unsupported = OSError(errno.ENOTSUP, "Atomic no-replace directory rename is unavailable", str(dest))
+    if sys.platform not in ("linux", "darwin"):
+        raise unsupported
+
+    try:
+        import ctypes
+    except ImportError as error:
+        raise unsupported from error
+    libc = ctypes.CDLL(None, use_errno=True)
+    source, target = os.fsencode(stage), os.fsencode(dest)
+    if sys.platform == "linux":
+        rename = getattr(libc, "renameat2", None)
+        types = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        # AT_FDCWD = -100; RENAME_NOREPLACE = 1 (Linux UAPI).
+        args = (-100, source, -100, target, 1)
+    else:
+        rename = getattr(libc, "renamex_np", None)
+        types = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+        args = (source, target, 0x4)  # Darwin RENAME_EXCL, <sys/stdio.h>.
+    if rename is None:
+        raise unsupported
+    rename.argtypes = types
+    rename.restype = ctypes.c_int
+    if rename(*args) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, f"Atomic no-replace directory rename: {os.strerror(code)}", str(dest))
+
+
 def collect(serial, log, output):
     tag = log.stem
     if not re.fullmatch(r"lab14-[a-z0-9-]{1,48}", tag):
         raise ValueError("Use the original project log name")
+    dest = output / tag
+    if dest.exists() or dest.is_symlink():
+        raise FileExistsError(f"Export destination already exists: {dest}")
+    log_bytes = log.read_bytes()
     matches = re.findall(r"^INSTRUMENTATION_STATUS: aahProjectResult=(.+)$",
-                         log.read_text(encoding="utf-8-sig"), re.MULTILINE)
+                         log_bytes.decode("utf-8-sig"), re.MULTILINE)
     if len(matches) != 1:
         raise ValueError("Expected exactly one project result")
     row = json.loads(matches[0])
@@ -31,10 +75,12 @@ def collect(serial, log, output):
     if row["label"] != tag or row["package"] != "dev.aah.trial." + scope:
         raise ValueError("Different test label or package")
 
-    def read(name):
+    def command(name):
         path = f"files/tablet-acceptance/{tag}/{name}"
-        return subprocess.check_output(["adb", "-s", serial, "exec-out", "run-as", "dev.aah", "cat", path],
-                                       timeout=90)
+        return ["adb", "-s", serial, "exec-out", "run-as", "dev.aah", "cat", path]
+
+    def read(name):
+        return subprocess.check_output(command(name), timeout=90)
 
     receipt = read("receipt.json")
     if json.loads(receipt) != row:
@@ -51,25 +97,32 @@ def collect(serial, log, output):
     if changed != set(row["changed"]) or any(
             not path.startswith(f"app/src/main/kotlin/dev/aah/trial/{scope}/") for path in changed):
         raise ValueError("Unexpected file changes")
-    files = {Path("receipt.json"): receipt}
-    for folder, sources in (("initial", before), ("source", after)):
-        for name, contents in sources.items():
-            files[Path(folder) / name] = contents.encode("utf-8")
-    if row["signed"]:
-        apk = read("app.apk")
-        if hashlib.sha256(apk).hexdigest() != row["apkSha256"]:
-            raise ValueError("Device APK differs from its build receipt")
-        with zipfile.ZipFile(io.BytesIO(apk)) as archive:
-            if "classes.dex" not in archive.namelist() or archive.testzip() is not None:
-                raise ValueError("Invalid APK")
-        files[Path("app.apk")] = apk
-    dest = output / tag
-    dest.mkdir(parents=True, exist_ok=False)
-    for path, data in files.items():
-        target = dest / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open("xb") as stream:
-            stream.write(data)
+    # Only publish after the exact log, text, and (when present) device APK are verified and closed.
+    # A failed write or interrupted transfer must leave the tag available for retry.
+    output.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output, prefix=".aah-export-") as tmp:
+        stage = Path(tmp) / tag
+        stage.mkdir()
+        (stage / "receipt.json").write_bytes(receipt)
+        (stage / "run.txt").write_bytes(log_bytes)
+        for folder, sources in (("initial", before), ("source", after)):
+            for name, contents in sources.items():
+                target = stage / folder / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("xb") as stream:
+                    stream.write(contents.encode("utf-8"))
+        if row["signed"]:
+            apk = stage / "app.apk"
+            # adb writes directly to the staged file: no APK-sized stdout object or BytesIO.
+            with apk.open("xb") as stream:
+                subprocess.run(command("app.apk"), stdout=stream, check=True, timeout=90)
+            with apk.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != row["apkSha256"]:
+                    raise ValueError("Device APK differs from its build receipt")
+            with zipfile.ZipFile(apk) as archive:
+                if "classes.dex" not in archive.namelist() or archive.testzip() is not None:
+                    raise ValueError("Invalid APK")
+        publish_new_directory(stage, dest)
     return dest
 
 

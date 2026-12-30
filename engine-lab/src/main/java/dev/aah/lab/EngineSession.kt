@@ -33,6 +33,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
@@ -94,6 +95,11 @@ interface SampleTools {
     fun listGradleJobs(): String = throw UnsupportedOperationException()
     suspend fun gradleJobStatus(id: String, waitSeconds: Int): String = throw UnsupportedOperationException()
     suspend fun gradleJobLog(id: String, offset: Int): String = throw UnsupportedOperationException()
+    // Preserve hosts implementing the original Int overload for ordinary pages, never wrap a wide cursor.
+    suspend fun gradleJobLog(id: String, offset: Long): String {
+        require(offset in 0L..Int.MAX_VALUE.toLong()) { "This Gradle host does not support the requested log offset" }
+        return gradleJobLog(id, offset.toInt())
+    }
     suspend fun cancelGradleJob(id: String): String = throw UnsupportedOperationException()
     fun readDocument(page: Int): String = throw UnsupportedOperationException()
     fun findDocumentText(query: String): String = throw UnsupportedOperationException()
@@ -177,6 +183,7 @@ class EngineSession @JvmOverloads constructor(
         projectIds: Map<String, String> = emptyMap(),
         projectToolNames: Map<String, Set<String>> = emptyMap(),
         dispatchProjectTool: (suspend (projectId: String, name: String, args: JsonObject) -> JsonObject)? = null,
+        projectAttachmentMetadata: String? = null,
         authorizeTool: suspend (String, JsonObject) -> Unit,
     ): RunResult {
         require(provider == null || (endpoint == null && token == null)) { "只能指定一种模型连接" }
@@ -268,7 +275,8 @@ class EngineSession @JvmOverloads constructor(
         val input = AgentTurn(
             model, mode,
             if (kind == AgentEngineKind.KOTLIN && toolsSpec.isNotEmpty() && !aahProject) "$AAH_GUIDANCE\n$instructions" else instructions,
-            prompt, toolsSpec, restoredItems, imageInput,
+            studioAttachmentTurnPrompt(prompt, projectAttachmentMetadata, allowedTools.keys),
+            toolsSpec, restoredItems, imageInput,
             accepts = { name, args ->
                 if (projectProtocol != null) projectProtocol.resolve(name, args, ::matchesSchema) != null
                 else allowedTools[name]?.let { matchesSchema(args, it) } == true
@@ -1227,7 +1235,9 @@ class EngineSession @JvmOverloads constructor(
             toolSpec("gradle_job_status", "Read a job status and any JUnit totals. Set wait_seconds from 0 to 120 to wait for a terminal status.",
                 listOf("job_id", "wait_seconds"), integers = setOf("wait_seconds"), optional = setOf("wait_seconds")),
             toolSpec("gradle_job_log", "Read the UTF-8 job log from a byte offset (default 0). Use next_offset to continue. If an offset falls inside a character, retry at the offset given in the error.",
-                listOf("job_id", "offset"), integers = setOf("offset"), optional = setOf("offset")),
+                listOf("job_id", "offset"), optional = setOf("offset"), structured = mapOf("offset" to buildJsonObject {
+                    put("type", "integer"); put("minimum", 0); put("maximum", Long.MAX_VALUE)
+                })),
             toolSpec("gradle_cancel_job", "Stop a Gradle job started in this conversation.", listOf("job_id")),
         )
 
@@ -1336,7 +1346,8 @@ class EngineSession @JvmOverloads constructor(
             "git_log" -> runInterruptible { tools.gitLog(args.int("limit", 20), args.int("offset", 0)) }
             "gradle_list_jobs" -> runInterruptible { tools.listGradleJobs() }
             "gradle_job_status" -> tools.gradleJobStatus(args.requiredString("job_id"), args.int("wait_seconds", 0))
-            "gradle_job_log" -> tools.gradleJobLog(args.requiredString("job_id"), args.int("offset", 0))
+            "gradle_job_log" -> tools.gradleJobLog(args.requiredString("job_id"),
+                args["offset"]?.jsonPrimitive?.longOrNull ?: 0L)
             else -> error("Unsupported project reader")
         }
 
@@ -1414,7 +1425,12 @@ class EngineSession @JvmOverloads constructor(
                     value.all { matchesSchema(it, schema.requiredObject("items")) }
                 "string" -> value is JsonPrimitive && value.isString
                 "boolean" -> value is JsonPrimitive && !value.isString && value.booleanOrNull != null
-                "integer" -> value is JsonPrimitive && !value.isString && value.intOrNull != null
+                "integer" -> value is JsonPrimitive && !value.isString && value.longOrNull?.let { number ->
+                    // Existing unbounded integer tools use JVM Int. A byte cursor can opt in to its full Long range.
+                    val min = (schema["minimum"] as? JsonPrimitive)?.longOrNull ?: Int.MIN_VALUE.toLong()
+                    val max = (schema["maximum"] as? JsonPrimitive)?.longOrNull ?: Int.MAX_VALUE.toLong()
+                    number in min..max
+                } == true
                 "null" -> value == JsonNull
                 else -> false
             }

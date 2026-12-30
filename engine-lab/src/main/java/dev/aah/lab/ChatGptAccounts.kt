@@ -209,7 +209,7 @@ internal class ChatGptAccounts(
     fun models(id: String): List<PlanModel> = guarded { oauth.models(id, access(id, null)) }
 
     // Model discovery is explicit and may inspect an inactive account; inference must match the active one.
-    private fun access(id: String, model: String?): String = synchronized(renewal) {
+    private fun access(id: String, model: String?): String = withRenewal(id) {
         val profile = synchronized(lock) {
             val current = existing()
             val profile = current.profile(id)
@@ -218,7 +218,7 @@ internal class ChatGptAccounts(
             profile
         }
         val tokens = profile.tokens?.takeIf { it.authorized } ?: throw PlanFailure("请重新授权使用 ChatGPT 方案")
-        if (tokens.expires > now() + 60) return@synchronized tokens.access
+        if (tokens.expires > now() + 60) return@withRenewal tokens.access
         val replacement = try {
             if (tokens.refresh.isEmpty()) throw PlanExpired()
             oauth.refresh(profile.client, tokens)
@@ -240,7 +240,7 @@ internal class ChatGptAccounts(
 
     /** Stop new requests, attempt revocation, then clear credentials even if the server is offline. */
     fun signOut(id: String): Boolean = guarded {
-        synchronized(renewal) {
+        withRenewal(id) {
             val profile = synchronized(lock) {
                 val current = existing()
                 val profile = current.profile(id)
@@ -277,6 +277,19 @@ internal class ChatGptAccounts(
 
     private companion object {
         val lock = Any()
-        val renewal = Any()
+        // Every facade for a saved profile shares its rotation/revocation gate, but a
+        // stalled HTTP request for another account must not stall a healthy active run.
+        private class Gate(var users: Int = 0)
+        private val gates = mutableMapOf<String, Gate>()
+
+        private fun <T> withRenewal(id: String, action: () -> T): T {
+            val gate = synchronized(gates) { gates.getOrPut(id, ::Gate).also { it.users++ } }
+            try {
+                return synchronized(gate) { action() }
+            } finally {
+                // Include queued callers in users; never replace a gate with waiters.
+                synchronized(gates) { if (--gate.users == 0) gates.remove(id) }
+            }
+        }
     }
 }

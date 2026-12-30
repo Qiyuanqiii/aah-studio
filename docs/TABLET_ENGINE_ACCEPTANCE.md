@@ -28,6 +28,8 @@
 
 准备与平板上 AAH 同签名的调试包和测试包。构建环境见 [README](../README.md#在电脑上构建编程助手)。指定一台平板。先确认没有正在执行的用户任务，仪器测试会重启被测进程。只安装同签名包，签名不匹配时保留原安装和数据。不要清数据。使用测试包前应审核源码，尤其是会使用机内模型凭据和目录授权的命令。
 
+主机默认最多等待单次插桩 4 小时；大型多轮验收可用 `--timeout-seconds` 调整。此时限从插桩开始计算（不含前置的设备查询），也限制进行中的采样与前台启动命令。即使启动脚本已退出，只要插桩输出管道尚未关闭，仍受同一时限约束。超时关闭主机的读取端，只终止仍在运行的直属 ADB 客户端，不终止其派生进程，保留已写入的日志与资源样本，不会强停应用或重新发起模型请求。请先核实设备上的任务是否仍在执行，再开始下一次测试。
+
 ```powershell
 $serial = Read-Host 'ADB serial'
 $dir = 'output/arm-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
@@ -78,7 +80,9 @@ python tools/collect_tablet_project.py @common --log "$dir/$id.txt" --output "$d
 python tools/run_tablet_benchmark.py @common @task --source seed --parent $id --output "$dir/$id-check.txt"
 ```
 
-每次使用唯一日志名，`lab14-` 后用 1 至 48 个小写字母、数字或短横线。用 `CODEX` 重复相同任务，保留实际初始哈希并交替执行顺序。`collect_tablet_project.py` 仅适用于可调试包，只读对应标签下的测试输入、最终源码、回执和已签名产物，先核对回执和摘要再写入新目录。即使回合未通过也可导出已有记录。回合快照保留在应用私有的 `files/tablet-acceptance`，不加入用户作品库。测试接收器和这些入口都只存在于 androidTest。
+每次使用唯一日志名，`lab14-` 后用 1 至 48 个小写字母、数字或短横线。用 `CODEX` 重复相同任务，保留实际初始哈希并交替执行顺序。`collect_tablet_project.py` 仅适用于可调试包，只读对应标签下的测试输入、最终源码、回执和已签名产物，先核对回执和摘要，再将快照与本次原始日志（`run.txt`）一并发布到新目录。读取或写入失败可以用同一标签重新导出，不会重跑模型。即使回合未通过也可导出已有记录。回合快照保留在应用私有的 `files/tablet-acceptance`，不加入用户作品库。测试接收器和这些入口都只存在于 androidTest。
+
+导出不会覆盖同名路径，即使其他进程在发布瞬间创建了空目录。Windows 使用不替换目标的系统重命名；Linux 需要 libc、内核及输出文件系统支持 `renameat2(RENAME_NOREPLACE)`，macOS 需要支持 `renamex_np(RENAME_EXCL)`。无法原子发布时会报错，不回退到可能覆盖文件的操作；可换到支持的本地文件系统，再用原日志导出。
 
 ### 多组首轮复验
 
@@ -90,7 +94,6 @@ python tools/run_tablet_benchmark.py @common @task --source seed --parent $id --
 $id = 'lab14-fp14-r1-receipt-kotlin'
 python tools/run_tablet_benchmark.py @common --source deepseek --engine KOTLIN --project receipt --allow-project-fixture --output "$dir/$id.txt"
 python tools/collect_tablet_project.py @common --log "$dir/$id.txt" --output "$dir/projects"
-Copy-Item -LiteralPath "$dir/$id.txt" -Destination "$dir/projects/$id/run.txt"
 ```
 
 完成一整组时可用 `--rounds 1`，三组到齐后用以下命令离线校验。工具按预定的全部槽位检查时间先后、输入、工具事件、允许变更、测试与签名回执、APK 摘要和终态。签名真实性与 ELF 另用 Android 工具复核。退出码 0 表示全部通过，1 表示有真实任务失败并保留统计，2 表示记录缺失或矛盾。独立复核归档时用 `--scenarios` 指向归档的 TabletScenarios.kt。

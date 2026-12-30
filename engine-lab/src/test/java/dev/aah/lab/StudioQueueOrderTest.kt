@@ -119,6 +119,68 @@ class StudioQueueOrderTest {
         assertEquals(2, starts)
     }
 
+    @Test fun sameHostRetriesTransientColdReadOnceThenKeepsTheDurableQueueOrder(): Unit = runBlocking {
+        val cold = open(files.root.resolve("cold"))
+        val older = cold.start(input("older", 200))
+        val host = object : LifecycleOwner { override val lifecycle = LifecycleRegistry.createUnsafe(this) }
+        host.lifecycle.currentState = Lifecycle.State.RESUMED
+        val startup = StudioQueueStartup()
+        var loads = 0
+        val errors = mutableListOf<Exception>()
+        val registered = mutableMapOf<String, StudioTaskExecution>()
+        fun load() {
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                startup.restore({
+                    if (++loads == 1) throw IOException("temporarily unavailable")
+                    for (r in cold.tasks()) registered.putIfAbsent(r.changeId, StudioTaskExecution(cold, r))
+                }, errors::add, {})
+            }
+        }
+        startup.attachRecovery(host.lifecycle, { true }, ::load)
+        assertEquals(1, loads)
+        val newer = cold.start(input("newer", 100))
+        registered[newer.changeId] = StudioTaskExecution(cold, newer)
+        host.lifecycle.currentState = Lifecycle.State.STARTED
+        assertEquals(1, loads)
+        host.lifecycle.currentState = Lifecycle.State.RESUMED
+        assertEquals(2, loads)
+        assertEquals(1, errors.size)
+        for (id in listOf(older.changeId, newer.changeId)) {
+            val next = requireNotNull(nextStudioQueued(registered.values))
+            assertEquals(id, next.record.changeId)
+            assertTrue(next.claim())
+            next.finish(StudioTaskStatus.COMPLETED)
+        }
+        host.lifecycle.currentState = Lifecycle.State.STARTED
+        host.lifecycle.currentState = Lifecycle.State.RESUMED
+        assertEquals(2, loads)
+        assertNull(nextStudioQueued(registered.values))
+    }
+
+    @Test fun retryIsEventBoundedAndSkipsStaleHostsAndNonIoFailures(): Unit = runBlocking {
+        suspend fun attempts(failure: Exception, current: Boolean): Int {
+            val host = object : LifecycleOwner { override val lifecycle = LifecycleRegistry.createUnsafe(this) }
+            host.lifecycle.currentState = Lifecycle.State.RESUMED
+            val startup = StudioQueueStartup()
+            var count = 0
+            startup.attachRecovery(host.lifecycle, { current }) {
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    startup.restore({ count++; throw failure }, {}, {})
+                }
+            }
+            assertEquals(1, count)
+            repeat(2) {
+                host.lifecycle.currentState = Lifecycle.State.STARTED
+                host.lifecycle.currentState = Lifecycle.State.RESUMED
+            }
+            return count
+        }
+        assertEquals(3, attempts(IOException("not yet readable"), true))
+        assertEquals(1, attempts(IOException("obsolete host"), false))
+        assertEquals(1, attempts(IllegalStateException("unknown version"), true))
+        assertEquals(1, attempts(kotlinx.coroutines.CancellationException("cancelled"), true))
+    }
+
     @Test fun restoringAPreRunFormatTaskDoesNotReadmitItBehindANewSubmission() {
         val file = File(files.root, "sessions")
         val store = open(file)

@@ -122,7 +122,7 @@ internal class AahEngine private constructor(
         // be repacked once; an upstream rejection must never replay a one-shot POST.
         val limit = failure.localInputLimit ?: throw failure
         currentCoroutineContext().ensureActive()
-        transport.request(responses.measuredRequest(limit))
+        transport.request(responses.measuredRequest(limit, failure.projectedBudget))
     }
 
     private fun displayedAnswer(raw: String, limit: Int = 16 * 1024): String {

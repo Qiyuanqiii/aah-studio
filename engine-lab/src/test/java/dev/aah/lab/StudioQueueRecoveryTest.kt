@@ -191,6 +191,32 @@ class StudioQueueRecoveryTest {
         assertTrue(task.claim())
     }
 
+    @Test fun noForegroundLeaseDoesNotRewriteOrReorderDurableSubmissions() {
+        val store = open()
+        val jobs = listOf("first", "second").map { name ->
+            StudioTaskExecution(store, store.start(StudioTaskRecord(scope, name, run = run)))
+        }
+        val original = jobs.map { it.reopen().record }
+        val startup = StudioQueueStartup()
+        var unlocked = false
+        var launches = 0
+        fun wake() = startup.startWithForeground(
+            { nextStudioQueued(jobs) != null }, { unlocked }, { launches++ }, {
+                // Match the system-denial path; visiting it would remove both from normal FIFO.
+                jobs.forEach { task -> task.checkpoint { it.copy(phase = RunPhase.REVIEW) } }
+            },
+        )
+        repeat(2) { wake() }
+        assertEquals(0, launches)
+        assertEquals(original, jobs.map { it.reopen().record })
+        unlocked = true
+        repeat(2) { wake() }
+        assertEquals(1, launches)
+        assertSame(jobs[0], nextStudioQueued(jobs))
+        assertTrue(jobs[0].claim())
+        assertSame(jobs[1], nextStudioQueued(jobs))
+    }
+
     @Test fun interruptedTurnPreservesCheckpointsAndNeedsManualContinuation() = runBlocking {
         val task = claim(run.copy(requests = 8, executed = mapOf("op" to "already done")))
         task.updateAgentProgress { it.copy(goal = "finish tests") }

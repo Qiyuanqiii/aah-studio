@@ -57,12 +57,67 @@ class CiResultsTest(unittest.TestCase):
                 ci.check_device(self.root)
 
     def test_ui_success_requires_each_named_case_without_skips(self):
-        cases = ["Navigation#phone", "Theme#compact"]
-        log = "".join(f"INSTRUMENTATION_STATUS: test={name}\r\nINSTRUMENTATION_STATUS_CODE: {code}\r\n"
-                      for name in ("compact", "phone") for code in (1, 0))
-        log += "OK (2 tests)\r\nINSTRUMENTATION_CODE: -1\r\n"
+        cases = ["dev.aah.Navigation#phone", "dev.aah.Theme#compact"]
+        log = self.ui_log([cases[1], cases[0]])
         self.assertEqual(2, ci.check_instrumentation(log, 2, cases))
         for invalid in (log.replace("CODE: 0", "CODE: -4", 1), log.replace("phone", "compact"),
                         log.replace("compact", "other", 1), log.split("OK (")[0]):
             with self.subTest(log=invalid), self.assertRaises(ValueError):
                 ci.check_instrumentation(invalid, 2, cases)
+
+    @staticmethod
+    def ui_log(cases):
+        def frame(case, code):
+            cls, method = case.split("#")
+            return (f"INSTRUMENTATION_STATUS: class={cls}\r\nINSTRUMENTATION_STATUS: current=1\r\n"
+                    f"INSTRUMENTATION_STATUS: test={method}\r\nINSTRUMENTATION_STATUS_CODE: {code}\r\n")
+        n = len(cases)
+        return ("".join(frame(case, code) for case in cases for code in (1, 0))
+                + f"OK ({n} {'test' if n == 1 else 'tests'})\r\nINSTRUMENTATION_CODE: -1\r\n")
+
+    def test_different_class_with_identical_method_cannot_replace_requested_case(self):
+        cases = ["dev.aah.Navigation#keepsDraft", "dev.aah.Theme#keepsDraft"]
+        log = self.ui_log(cases)
+        self.assertEqual(2, ci.check_instrumentation(log, 2, cases))
+        for replacement in ("dev.aah.Navigation", "other.package.Theme", "WrongClass"):
+            with self.subTest(replacement=replacement), self.assertRaises(ValueError):
+                ci.check_instrumentation(log.replace("dev.aah.Theme", replacement), 2, cases)
+        # A start from one class and finish from another are not one passing test.
+        with self.assertRaises(ValueError):
+            ci.check_instrumentation(log.replace("dev.aah.Theme", "dev.aah.Navigation", 1), 2, cases)
+
+    def test_missing_duplicate_or_cross_bundle_identity_is_not_reconstructed(self):
+        cases = ["dev.aah.Navigation#phone", "dev.aah.Theme#compact"]
+        log = self.ui_log(cases)
+        key = "INSTRUMENTATION_STATUS: class=dev.aah.Navigation\r\n"
+        for invalid in (log.replace(key, "", 1), log.replace(key, key * 2, 1),
+                        log + "INSTRUMENTATION_STATUS: test=phone\r\n"):
+            with self.subTest(log=invalid), self.assertRaises(ValueError):
+                ci.check_instrumentation(invalid, 2, cases)
+
+    def test_empty_class_or_method_is_a_malformed_identity_not_an_absent_line(self):
+        cases = ["dev.aah.Navigation#phone"]
+        valid = self.ui_log(cases)
+        # Empty unrelated runner metadata is allowed; only class/test identify a case.
+        self.assertEqual(1, ci.check_instrumentation(
+            valid.replace("current=1", "stream="), 1, cases))
+        for key, value in (("class", "dev.aah.Navigation"), ("test", "phone")):
+            field = f"INSTRUMENTATION_STATUS: {key}="
+            line = field + value + "\r\n"
+            for blank in ("", " \t"):
+                empty = field + blank + "\r\n"
+                for invalid in (valid.replace(line, line + empty, 1),  # blank duplicate
+                                valid.replace(line, empty, 1),         # blank required value
+                                valid + empty):                        # dangling after success
+                    with self.subTest(key=key, blank=blank, log=invalid), self.assertRaisesRegex(
+                            ValueError, f"Empty {key} in UI test status"):
+                        ci.check_instrumentation(invalid, 1, cases)
+
+    def test_single_case_uses_junit_singular_and_rejects_duplicate_summaries(self):
+        cases = ["dev.aah.Navigation#phone"]
+        log = self.ui_log(cases)
+        self.assertEqual(1, ci.check_instrumentation(log, 1, cases))
+        for invalid in (log.replace("1 test", "1 tests"),
+                        log.replace("OK (1 test)", "OK (1 test)\r\nOK (1 test)")):
+            with self.subTest(log=invalid), self.assertRaises(ValueError):
+                ci.check_instrumentation(invalid, 1, cases)

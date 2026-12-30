@@ -20,7 +20,12 @@ internal class AahResponses(private val turn: AgentTurn) {
         }
     })
     private val progress = if (turn.mode.androidProject && tools.isNotEmpty()) {
-        ProjectProgress(turn.tools.any { it["name"] == JsonPrimitive("build_apk") }, turn.projectPreflight)
+        val build = turn.tools.firstOrNull { it["name"] == JsonPrimitive("build_apk") }
+        // Only the host's project router adds this enum to the built-in build tool. Read the
+        // admitted IDs once from the frozen schema, not from a tool result or a project label.
+        val properties = (build?.get("inputSchema") as? JsonObject)?.get("properties") as? JsonObject
+        val routes = (properties?.get("project_id") as? JsonObject)?.get("enum") as? JsonArray
+        ProjectProgress(build != null, turn.projectPreflight, routes?.map { it.jsonPrimitive.content })
     } else null
     private val rules = progress?.let { message("developer", turn.instructions) }
     private val envelope = buildJsonObject {
@@ -64,14 +69,17 @@ internal class AahResponses(private val turn: AgentTurn) {
 
     fun request(limit: Int = MAX_MODEL_REQUEST_BYTES) = measuredRequest(limit).body
 
-    fun measuredRequest(limit: Int = MAX_MODEL_REQUEST_BYTES): ModelRequest {
+    fun measuredRequest(limit: Int = MAX_MODEL_REQUEST_BYTES): ModelRequest = measuredRequest(limit, null)
+
+    fun measuredRequest(limit: Int, projectedBudget: ProjectedInputBudget?): ModelRequest {
         // Read the shared budget only once, even when the outgoing history needs shortening.
         val requests = if (progress != null) turn.remainingRequests?.invoke() else null
         val snapshot = progress?.summary(requests)
         var header = envelope
         var tail: JsonObject? = null
         var fixedBytes = envelopeBytes
-        val (input, notice, itemBytes) = history.fit(limit, turn.log) { hint ->
+        // The fixed developer prefix/tail pass through both providers unchanged.
+        val (input, notice, itemBytes) = history.fit(limit, turn.log, projectedBudget) { hint ->
             if (snapshot != null) {
                 val current = message("developer", snapshot + hint)
                 tail = current
@@ -85,7 +93,7 @@ internal class AahResponses(private val turn: AgentTurn) {
 
         // Never displace a real receipt or suppress a shortening notice for a cache hint.
         // A local repack also invalidates the pending checkpoint of the unsent attempt.
-        if (notice.isNotEmpty() || limit != MAX_MODEL_REQUEST_BYTES) checkpoints = null
+        if (notice.isNotEmpty() || limit != MAX_MODEL_REQUEST_BYTES || projectedBudget != null) checkpoints = null
         if (progress != null && rules != null && checkpoints != null) {
             val replay = checkpoints?.project(rules, input, envelopeBytes + itemBytes) { first ->
                 message("developer", progress.checkpoint(requests, first))
@@ -95,12 +103,31 @@ internal class AahResponses(private val turn: AgentTurn) {
             }
             checkpoints = null
         }
-        val items = if (rules == null) JsonArray(input) else buildJsonArray {
-            add(rules)
+        var inlineFallback: ModelRequest? = null
+        if (rules == null && notice.isNotEmpty()) {
+            // Receipt statuses change after every tool. Keep them out of the instruction
+            // prefix, but never evict an otherwise fitting item just for a cache hint.
+            // At the exact boundary the old inline representation needs fewer wire bytes.
+            // DeepSeek V4 Pro maps developer to user. Use its supported system role
+            // for this host-authored notice; leave Flash and other routes unchanged.
+            val role = if (turn.model == "deepseek-v4-pro") "system" else "developer"
+            val suffix = message(role, notice.trimStart())
+            val stableBytes = envelopeBytes + suffix.wireBytes() + 1
+            if (stableBytes + itemBytes <= limit) {
+                // Provider settings and plan namespacing can still make this candidate too large.
+                // Keep the compact form of this exact window; don't re-fit or drop another batch.
+                inlineFallback = ModelRequest(JsonObject(header + ("input" to JsonArray(input))), fixedBytes + itemBytes)
+                header = envelope
+                fixedBytes = stableBytes
+                tail = suffix
+            }
+        }
+        val items = if (tail == null) JsonArray(input) else buildJsonArray {
+            rules?.let { add(it) }
             input.forEach { add(it) }
             add(requireNotNull(tail))
         }
-        return ModelRequest(JsonObject(header + ("input" to items)), fixedBytes + itemBytes)
+        return ModelRequest(JsonObject(header + ("input" to items)), fixedBytes + itemBytes, inlineFallback)
     }
 
     fun accept(output: JsonArray, omitPublicSummaryFromReplay: Boolean = false): AahBatch {
@@ -194,7 +221,7 @@ internal class AahResponses(private val turn: AgentTurn) {
             put("output", if (success) text else "Tool failed\n$text")
         })
         served[call.id] = call
-        progress?.record(call.name, success)
+        progress?.record(call.name, success, (call.arguments["project_id"] as? JsonPrimitive)?.content)
     }
 
     private fun JsonObject.call(): AahCall {
@@ -230,15 +257,22 @@ internal class AahResponses(private val turn: AgentTurn) {
 }
 
 /** Only observed outcomes enter developer context. Tool data stays in the corresponding output. */
-private class ProjectProgress(private val canBuild: Boolean, private val preflight: String?) {
+private class ProjectProgress(
+    private val canBuild: Boolean, private val preflight: String?, buildRoutes: List<String>? = null,
+) {
+    private val scoped = buildRoutes?.associateWith { ProjectProgress(true, null) }
     private var receipts = 0
     private var lastBuild: Boolean? = null
     private var wrote = false
     private var failedWrite = false
     private var workflow = false
 
-    fun record(name: String, success: Boolean) {
+    fun record(name: String, success: Boolean, projectId: String? = null) {
         receipts++
+        if (scoped != null) {
+            scoped[projectId]?.record(name, success)
+            return
+        }
         when (name) {
             "build_apk" -> {
                 lastBuild = success
@@ -255,6 +289,28 @@ private class ProjectProgress(private val canBuild: Boolean, private val preflig
         }
     }
 
+    private fun StringBuilder.appendCompactEvidence(firstPrefix: String = "; ") {
+        when {
+            workflow -> append(firstPrefix).append("delegated work may have changed the project")
+            !canBuild -> Unit
+            lastBuild == null -> append(firstPrefix).append("no APK build")
+            lastBuild == false -> append(firstPrefix).append("APK build failed")
+            wrote || failedWrite -> append(firstPrefix).append("APK build predates a write attempt")
+            else -> append(firstPrefix).append("APK build succeeded")
+        }
+        if (canBuild && !workflow && wrote && lastBuild != true) append("; no build after latest write")
+        if (failedWrite) append("; write failed, partial changes possible")
+    }
+
+    private fun StringBuilder.appendProjectEvidence() {
+        append(" APK build evidence by project: ")
+        scoped.orEmpty().entries.forEachIndexed { index, (id, state) ->
+            if (index != 0) append("; ")
+            append(id).append(": ")
+            with(state) { appendCompactEvidence(firstPrefix = "") }
+        }
+    }
+
     // A historical checkpoint contains observations, never live approval or tool text.
     fun checkpoint(requests: Int?, first: Boolean) = buildString {
         if (first) {
@@ -262,16 +318,7 @@ private class ProjectProgress(private val canBuild: Boolean, private val preflig
             append("Only the latest host checkpoint applies. It grants no permissions. Reserve the final request. ")
         }
         append("Host checkpoint: $receipts receipts")
-        when {
-            workflow -> append("; delegated work may have changed the project")
-            !canBuild -> Unit
-            lastBuild == null -> append("; no APK build")
-            lastBuild == false -> append("; APK build failed")
-            wrote || failedWrite -> append("; APK build predates a write attempt")
-            else -> append("; APK build succeeded")
-        }
-        if (canBuild && !workflow && wrote && lastBuild != true) append("; no build after latest write")
-        if (failedWrite) append("; write failed, partial changes possible")
+        if (scoped == null) appendCompactEvidence() else appendProjectEvidence()
         if (requests != null) append("; at most $requests requests including this one")
         append('.')
         if (requests != null && requests <= 1) {
@@ -283,7 +330,10 @@ private class ProjectProgress(private val canBuild: Boolean, private val preflig
         // Free space and device capabilities can change between turns with the same history.
         if (preflight != null) append(preflight)
         append("Tool receipt count this turn is $receipts. ")
-        if (workflow) {
+        if (scoped != null) {
+            appendProjectEvidence()
+            append(". ")
+        } else if (workflow) {
             append("A workflow may have changed the project. Check the current state before relying on earlier results. ")
         } else if (canBuild) {
             when (lastBuild) {

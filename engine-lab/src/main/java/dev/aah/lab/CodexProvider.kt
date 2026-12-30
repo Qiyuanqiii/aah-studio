@@ -234,6 +234,18 @@ class CodexProvider @JvmOverloads internal constructor(
     /** The Kotlin engine stays in process. Only the Rust client needs a loopback server. */
     private suspend fun respond(measured: ModelRequest): AahResponse {
         val askForSummary = requestPublicSummary()
+        val inline = measured.inlineFallback ?: return respond(measured, askForSummary)
+        return try {
+            respond(measured, askForSummary)
+        } catch (failure: AahRequestFailure) {
+            // Only a preflight failure, before credentials, reservation or a POST, can
+            // select the smaller form. Never retry an upstream error or a consumed call.
+            if (!failure.localInputTooLarge) throw failure
+            respond(inline, askForSummary)
+        }
+    }
+
+    private suspend fun respond(measured: ModelRequest, askForSummary: Boolean): AahResponse {
         val request = measured.body
         val inputBytes = measured.wireBytes
         val body: ByteArray
@@ -249,11 +261,6 @@ class CodexProvider @JvmOverloads internal constructor(
             val envelope = Json.parseToJsonElement(payload.toString()) as JsonObject
             val filtered = request["input"]?.let { JsonObject(envelope + ("input" to it)) } ?: envelope
             body = filtered.toString().toByteArray(Charsets.UTF_8)
-            if (body.size > MAX_MODEL_REQUEST_BYTES) {
-                val overhead = body.size - inputBytes
-                throw AahRequestFailure(413, "本地模型请求加上模型设置后超过 512 KiB，未发送",
-                    localInputLimit = MAX_MODEL_REQUEST_BYTES - overhead)
-            }
         } catch (_: JSONException) {
             throw rejectLocalRequest()
         } catch (_: IllegalArgumentException) {
@@ -262,7 +269,7 @@ class CodexProvider @JvmOverloads internal constructor(
             throw AahRequestFailure(recordFailure(failure.reason).status)
         }
         return try {
-            val call = newCall(body)
+            val call = newCall(body, inputBytes)
             // EngineSession runs on IO. Interrupt a blocked read immediately on pause/cancel.
             suspendCancellableCoroutine { continuation ->
                 continuation.invokeOnCancellation { call.cancel() }
@@ -280,6 +287,12 @@ class CodexProvider @JvmOverloads internal constructor(
                 })
             }
         } catch (failure: ModelFailure) {
+            // newCall also checks the final ChatGPT plan bytes. An unsent preferred
+            // candidate is not a terminal provider error while its inline form is available.
+            if (measured.inlineFallback != null && failure.reason.kind == RelayFailureKind.LOCAL_REQUEST &&
+                failure.reason.status == 413) {
+                throw AahRequestFailure(413, failure.reason.detail, localInputTooLarge = true)
+            }
             throw AahRequestFailure(recordFailure(failure.reason).status)
         }
     }
@@ -299,10 +312,10 @@ class CodexProvider @JvmOverloads internal constructor(
         return newCall(body)
     }
 
-    private fun newCall(body: ByteArray): Call {
+    private fun newCall(body: ByteArray, measuredInputBytes: Int? = null): Call {
         val request = Request.Builder().url(settings.responsesUrl)
         try {
-            request.configureModelRequest(settings, body, allowed)
+            request.configureModelRequest(settings, body, allowed, measuredInputBytes)
         } catch (failure: PlanFailure) {
             val detail = failure.message.orEmpty()
             if (failure.tooLarge) throw ModelFailure(RelayFailure(RelayFailureKind.LOCAL_REQUEST, 413, detail))
@@ -497,15 +510,36 @@ class CodexProvider @JvmOverloads internal constructor(
     }
 }
 
-internal fun Request.Builder.configureModelRequest(settings: ProviderSettings, body: ByteArray, allowed: Set<String>) {
+internal fun Request.Builder.configureModelRequest(settings: ProviderSettings, body: ByteArray, allowed: Set<String>) =
+    configureModelRequest(settings, body, allowed, measuredInputBytes = null)
+
+internal fun Request.Builder.configureModelRequest(
+    settings: ProviderSettings, body: ByteArray, allowed: Set<String>, measuredInputBytes: Int?,
+) {
     val plan = settings.chatGpt
-    val wire = if (plan == null) body else {
-        val input = Json.parseToJsonElement(body.toString(Charsets.UTF_8)) as? JsonObject ?: throw IllegalArgumentException()
-        chatGptRequest(input, plan.model, allowed).toByteArray(Charsets.UTF_8).also {
-            // Adding a namespace may grow an otherwise valid envelope. Bound the final wire bytes independently.
-            if (it.size > MAX_MODEL_REQUEST_BYTES)
-                throw PlanFailure("ChatGPT 模型请求超过 512 KiB，未发送", tooLarge = true)
+    val input = plan?.let {
+        Json.parseToJsonElement(body.toString(Charsets.UTF_8)) as? JsonObject ?: throw IllegalArgumentException()
+    }
+    val wire = if (plan == null) body else chatGptRequest(requireNotNull(input), plan.model, allowed).toByteArray(Charsets.UTF_8)
+    // Kotlin owns the replay window and can repack once. The Rust relay's 413 stays terminal.
+    val largest = maxOf(body.size, wire.size)
+    if (largest > MAX_MODEL_REQUEST_BYTES) {
+        val detail = if (plan == null) "本地模型请求加上模型设置后超过 512 KiB，未发送"
+            else "ChatGPT 模型请求超过 512 KiB，未发送"
+        if (measuredInputBytes != null) {
+            // The filter changes only the envelope. Plan serialization additionally rewrites
+            // individual inputs: dropping an old call also drops its namespace. Separate the
+            // fixed charge from the variable one instead of charging deleted calls again.
+            val rawLimit = minOf(MAX_MODEL_REQUEST_BYTES, MAX_MODEL_REQUEST_BYTES - (body.size - measuredInputBytes))
+            val projected = input?.let { original ->
+                val delta = { item: JsonObject -> planInputDelta(item, allowed) }
+                val historyDelta = (original.getValue("input") as JsonArray).sumOf { delta(it as JsonObject) }
+                val fixed = wire.size - measuredInputBytes - historyDelta
+                ProjectedInputBudget(MAX_MODEL_REQUEST_BYTES - fixed, delta)
+            }
+            throw AahRequestFailure(413, detail, localInputLimit = rawLimit, projectedBudget = projected)
         }
+        throw PlanFailure(detail, tooLarge = true)
     }
     url(settings.responsesUrl)
     val credential = if (plan == null) settings.key else plan.authorization(settings.responsesUrl)
@@ -692,10 +726,20 @@ internal fun readResponsesEvents(
         val received = if (usageDetails != null) nanoTime() else 0L
         val event = try {
             val parsed = Json.parseToJsonElement(frame.toString()) as? JsonObject ?: invalidEvent()
-            if (offered !is PlanTools) parsed else offered.localEvent(parsed).also {
+            if (offered !is PlanTools) parsed else {
+                val normalized = try {
+                    offered.localEvent(parsed)
+                } catch (failure: PlanFailure) {
+                    // Plan normalization maps provider errors to safe UI messages before forwarding.
+                    // A failed response can still report billed usage, just like a failed BYOK call.
+                    if (parsed.string("type") == "response.failed")
+                        reportUnsuccessfulUsage(parsed["response"] as? JsonObject, "failed")
+                    throw failure
+                }
                 // Rust gets only verified, flat local tool names, just like the Kotlin engine.
-                writeLine("data: $it")
+                writeLine("data: $normalized")
                 writeLine("")
+                normalized
             }
         } catch (_: SerializationException) {
             invalidEvent()

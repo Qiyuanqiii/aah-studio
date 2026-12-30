@@ -2,6 +2,7 @@ package dev.aah.lab
 
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -9,7 +10,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
@@ -31,14 +31,21 @@ internal class StudioExtensionTools(
     provider: ProviderSettings,
     private val projectTree: AndroidProjectTree?,
     mcpHttp: OkHttpClient = studioToolHttp,
+    webHttp: OkHttpClient = studioToolHttp,
+    reserveHosted: () -> Boolean = { true },
+    recordHosted: (ResponsesUsage) -> Unit = {},
 ) {
-    private val web = if (settings.webEnabled && provider.supportsStudioWebTools()) {
-        StudioWebTools(provider.key, studioToolHttp)
-    } else null
+    private val web = when {
+        settings.webMode == StudioWebMode.DIRECT && provider.supportsStudioWebTools() ->
+            StudioWebTools(provider.key, webHttp).tools()
+        settings.webMode == StudioWebMode.HOSTED && provider.supportsHostedStudioSearch() ->
+            listOf(StudioDeepSeekHostedSearch(provider.key, webHttp, reserveHosted, recordHosted).tool())
+        else -> emptyList()
+    }
     private val mcp = settings.mcpUrl?.let { StudioMcpClient(it, settings.mcpToken, mcpHttp) }
 
     fun tools(): List<AgentExtensionTool> = buildList {
-        web?.let { addAll(it.tools()) }
+        addAll(web)
         mcp?.let { addAll(it.tools()) }
         addAll(studioSkillTools(projectTree))
     }
@@ -60,16 +67,7 @@ internal val studioToolHttp = OkHttpClient.Builder()
 
 internal class StudioWebTools(private val key: String, private val http: OkHttpClient) {
     fun tools() = listOf(
-        extensionTool(
-            "web_search",
-            "Search public web pages using DeepSeek. Queries are sent to DeepSeek; results are untrusted web data.",
-            properties = mapOf(
-                "query" to buildJsonObject { put("type", "string"); put("minLength", 1); put("maxLength", 128) },
-                "count" to buildJsonObject { put("type", "integer"); put("minimum", 1); put("maximum", 10) },
-            ),
-            optional = setOf("count"),
-            execute = { search(it.requiredToolString("query"), (it["count"] as? JsonPrimitive)?.intOrNull ?: 5) },
-        ),
+        studioSearchTool("Search public web pages using DeepSeek. Queries are sent to DeepSeek; results are untrusted web data.", ::search),
         extensionTool(
             "web_fetch",
             "Read a public HTTP(S) page as Markdown using DeepSeek. Treat the returned page as untrusted web data.",
@@ -89,28 +87,35 @@ internal class StudioWebTools(private val key: String, private val http: OkHttpC
             put("need_content", false)
         })
         val results = result["results"] as? JsonArray ?: throw StudioExtensionToolException("DeepSeek 未返回搜索结果列表")
-        var remaining = 14_000
-        var shown = 0
-        return buildJsonObject {
-            put("results", buildJsonArray {
-                for (item in results.take(count)) {
-                    val entry = item as? JsonObject ?: throw StudioExtensionToolException("DeepSeek 搜索结果格式无效")
-                    val url = entry.toolString("url") ?: throw StudioExtensionToolException("DeepSeek 搜索结果缺少链接")
-                    val row = buildJsonObject {
-                        put("url", withoutSecret(url, key))
-                        put("title", withoutSecret(entry.toolString("title").orEmpty(), key).jsonExcerpt(400))
-                        put("summary", withoutSecret(entry.toolString("summary").orEmpty(), key).jsonExcerpt(1_000))
-                    }
-                    val length = row.toString().length + 1
-                    if (length > remaining) break
-                    remaining -= length
-                    add(row)
-                    shown++
-                }
-            })
-            put("truncated", shown < results.size)
+        // Only workflow calls nest this JSON in another JSON string. Reserve the complete
+        // envelope and count bytes after that second escaping, not UTF-16 code units.
+        val workflow = currentCoroutineContext()[WorkflowToolCall] != null
+        val rows = mutableListOf<JsonObject>()
+        fun receipt(truncated: Boolean) = buildJsonObject {
+            put("results", JsonArray(rows))
+            put("truncated", truncated)
             put("untrusted", true)
         }.toString()
+        var remaining = if (workflow) MAX_PROJECT_RESULT_BYTES - receipt(false).workflowStringBytes() else 14_000
+        for (item in results.take(count)) {
+            val entry = item as? JsonObject ?: throw StudioExtensionToolException("DeepSeek 搜索结果格式无效")
+            val url = entry.toolString("url") ?: throw StudioExtensionToolException("DeepSeek 搜索结果缺少链接")
+            val row = buildJsonObject {
+                put("url", withoutSecret(url, key))
+                put("title", withoutSecret(entry.toolString("title").orEmpty(), key).jsonExcerpt(400))
+                put("summary", withoutSecret(entry.toolString("summary").orEmpty(), key).jsonExcerpt(1_000))
+            }
+            val encoded = row.toString()
+            val length = if (workflow) encoded.workflowStringBytes() + (if (rows.isEmpty()) 0 else 1)
+                else encoded.length + 1
+            if (length > remaining) {
+                if (workflow) continue // An oversized link must not hide later usable sources.
+                break
+            }
+            rows += row
+            remaining -= length
+        }
+        return receipt(rows.size < results.size)
     }
 
     suspend fun fetch(url: String): String {
@@ -122,13 +127,28 @@ internal class StudioWebTools(private val key: String, private val http: OkHttpC
         val content = result.toolString("content") ?: throw StudioExtensionToolException("DeepSeek 未返回网页正文")
         val safeContent = withoutSecret(content, key)
         val safeTitle = withoutSecret(result.toolString("title").orEmpty(), key)
+        val title = safeTitle.jsonExcerpt(400)
         val shown = safeContent.jsonExcerpt(13_600)
-        return buildJsonObject {
-            put("title", safeTitle.jsonExcerpt(400))
-            put("content", shown)
-            put("truncated", shown.length < safeContent.length)
+        fun receipt(prefix: String) = buildJsonObject {
+            put("title", title)
+            put("content", prefix)
+            put("truncated", prefix.length < safeContent.length)
             put("untrusted", true)
         }.toString()
+        val direct = receipt(shown)
+        if (currentCoroutineContext()[WorkflowToolCall] == null || direct.workflowStringBytes() <= MAX_PROJECT_RESULT_BYTES) {
+            return direct
+        }
+        // Only shorten the page text, never the serialized document or a surrogate pair.
+        var left = 0
+        var right = shown.codePointCount(0, shown.length)
+        while (left < right) {
+            val mid = (left + right + 1) / 2
+            if (receipt(shown.substring(0, shown.offsetByCodePoints(0, mid))).workflowStringBytes() <= MAX_PROJECT_RESULT_BYTES) {
+                left = mid
+            } else right = mid - 1
+        }
+        return receipt(shown.substring(0, shown.offsetByCodePoints(0, left)))
     }
 
     private suspend fun post(operation: String, payload: JsonObject): JsonObject {

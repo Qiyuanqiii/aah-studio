@@ -109,7 +109,9 @@ internal class StudioMcpSetup(
         return job
     }
 
-    fun save(webEnabled: Boolean, onSave: (StudioExtensionSettings) -> Unit) {
+    fun save(webEnabled: Boolean, onSave: (StudioExtensionSettings) -> Unit) = save(StudioWebMode.legacy(webEnabled), onSave)
+
+    fun save(webMode: StudioWebMode, onSave: (StudioExtensionSettings) -> Unit) {
         if (!canSave) return
         try {
             // Use the exact validated destination and credential. A web-only change never needs a network request.
@@ -118,7 +120,7 @@ internal class StudioMcpSetup(
                 endpoint.isBlank() -> StudioExtensionSettings()
                 else -> verified?.takeIf { it.address == endpoint }?.settings ?: return
             }
-            onSave(StudioExtensionSettings(webEnabled, active.mcpEndpoint, active.mcpToken))
+            onSave(StudioExtensionSettings(webMode, active.mcpEndpoint, active.mcpToken))
             cancel()
             token = ""
         } catch (_: Exception) {

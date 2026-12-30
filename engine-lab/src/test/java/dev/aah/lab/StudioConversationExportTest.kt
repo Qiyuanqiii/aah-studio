@@ -110,6 +110,18 @@ class StudioConversationExportTest {
         assertThrows(IllegalStateException::class.java) {
             runBlocking { preview.render(StudioExportFormat.MARKDOWN) }
         }
+        val selected = root.newFile().apply { writeText("existing document") }
+        var opens = 0
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                writeVerifiedConversation(root.newFolder(), { preview.writeTo(it, StudioExportFormat.MARKDOWN) }) {
+                    opens++
+                    selected.outputStream()
+                }
+            }
+        }
+        assertEquals("existing document", selected.readText())
+        assertEquals(0, opens)
     }
 
     @Test fun cycleAtAnExactPageBoundaryCannotLookLikeACompleteConversation() {
