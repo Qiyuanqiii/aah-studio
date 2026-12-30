@@ -142,24 +142,29 @@ private val fileEdit = Regex(
     RegexOption.IGNORE_CASE,
 )
 private val plainBuildAction = Regex(
-    """run (?:(?:the )?tests|(?:\./gradlew )?(:[A-Za-z][A-Za-z0-9_-]{0,63}):(?:test|build))|build (?:the |this )?(?:app|project)""",
-    RegexOption.IGNORE_CASE,
+    """(?i:run) (?:(?i:(?:the )?tests)|(?:\./gradlew )?(:[A-Za-z][A-Za-z0-9_-]{0,63}:(?:test|build)))|""" +
+        """(?i:build (?:the |this )?(?:app|project))""",
 )
 
-internal fun preflightInstruction(task: String): String {
-    if (task.length > 512) return task // This shortcut is for two short instructions, not a document.
+// A match is affirmative even when its module is named "no-op". A null target means the default build.
+internal class PreflightBuildInstruction(val target: String?)
+
+internal fun certifiedPreflightBuild(task: String): PreflightBuildInstruction? {
+    if (task.length > 512) return null
     val pair = instructionBoundary.split(task.trim().removeSuffix("."), limit = 3)
-    if (pair.size != 2) return task
+    if (pair.size != 2) return null
     for (i in pair.indices) {
         val negative = restriction.matchEntire(pair[i].trim())?.groupValues?.get(1) ?: continue
-        val command = pair[1 - i].trim()
-        val action = plainBuildAction.matchEntire(command) ?: continue
-        if (fileEdit.matches(negative)) return command
-        val excludedModule = plainBuildAction.matchEntire(negative)?.groups?.get(1)?.value ?: continue
-        val requestedModule = action.groups[1]?.value ?: continue
-        if (!excludedModule.equals(requestedModule, ignoreCase = true)) return command
+        val action = plainBuildAction.matchEntire(pair[1 - i].trim()) ?: continue
+        val target = action.groups[1]?.value
+        if (fileEdit.matches(negative)) return PreflightBuildInstruction(target)
+        val excluded = plainBuildAction.matchEntire(negative)?.groups?.get(1)?.value ?: continue
+        // Gradle accepts project and task abbreviations. Don't infer independence from different spellings.
+        // Only certify "don't run :A:build; run :B:test" with different initial letters in A and B.
+        if (target != null && excluded.endsWith(":build") && target.endsWith(":test") &&
+            !excluded[1].equals(target[1], ignoreCase = true)) return PreflightBuildInstruction(target)
     }
-    return task
+    return null
 }
 
 internal fun StudioTaskRecord.needsProjectBuild(): Boolean {
@@ -172,7 +177,8 @@ internal fun StudioTaskRecord.needsProjectBuild(): Boolean {
         "apk", "install", "verify" -> return true
         "source", "files" -> return false
     }
-    return clauses.split(preflightInstruction(task)).any { part ->
+    if (certifiedPreflightBuild(task) != null) return true
+    return clauses.split(task).any { part ->
         val text = buildRequestText(part)
         !noExecution.containsMatchIn(text) && (buildDelivery.containsMatchIn(text) || runTests.containsMatchIn(text) ||
             gradleTask.containsMatchIn(text) || englishAction.containsMatchIn(text))

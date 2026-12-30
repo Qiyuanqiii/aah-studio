@@ -29,6 +29,7 @@ private val quotedString = Regex(""""[^"]*"|'[^']*'""")
 internal fun StudioTaskRecord.dependencyTasks(hasApp: () -> Boolean): List<String>? {
     if (!needsProjectBuild()) return emptyList()
     if (run?.kind == RunKind.BUILD) return null
+    certifiedPreflightBuild(task)?.let { return it.target?.let(::listOf) }
     val selected = mutableListOf<String>()
     var explicit = false
     val defaultPrefix by lazy {
@@ -38,7 +39,7 @@ internal fun StudioTaskRecord.dependencyTasks(hasApp: () -> Boolean): List<Strin
             null // An optional lookup cannot decide whether the excluded path is in scope.
         }
     }
-    val commands = preflightInstruction(task).lineSequence().flatMap { commandBoundary.splitToSequence(buildRequestText(it)) }
+    val commands = task.lineSequence().flatMap { commandBoundary.splitToSequence(buildRequestText(it)) }
     for (request in commands) {
         val exclusions = excludedTask.findAll(request).map {
             val path = it.groupValues[1]

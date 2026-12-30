@@ -108,4 +108,65 @@ class StudioBuildIntentClausesTest {
         assertSame(ready, result)
         record.checkBuildPrerequisites(result) {}
     }
+
+    @Test fun aCertifiedModuleNameIsAnOperandNotAProseNegation() {
+        val ready = checkGradleBuild(WorkerInstall.VERIFIED, { WorkerReadiness(1, "8.11.1", "present", "present") },
+            { "distributionUrl=https://example.invalid/gradle-8.11.1-bin.zip" })
+        for ((text, module) in mapOf(
+            "Do not run :if-then:build; run :no-op:test" to "no-op",
+            "Do not run :and-then:build; Run ./gradlew :no-op:test" to "no-op",
+            "Do not run :but:build; run :read-only:test" to "read-only",
+            "Run :but:test. Do not edit build.gradle.kts." to "but",
+        )) {
+            val record = task(text)
+            val selected = record.dependencyTasks { error("explicit target") }
+            assertEquals(text, listOf(":$module:test"), selected)
+            assertEquals(RunPhase.REVIEW, assertThrows(text, TaskHold::class.java) {
+                record.checkBuildPrerequisites(ProjectBuildPreflight.unknown) {}
+            }.phase)
+            val reads = mutableListOf<String>()
+            val coordinate = "dev.fixture:$module:1.0"
+            val result = ready.checkDirectDependencies(selected, { error("explicit target") }, { path ->
+                reads += path
+                if (path == "$module/build.gradle") "dependencies { testImplementation '$coordinate' }" else null
+            }) { hashes -> DirectCacheReport(1, "8.11.1", "present", hashes) }
+            assertEquals(text, listOf("$module/build.gradle"), reads.filter { '/' in it })
+            assertEquals(text, listOf(coordinate), result.unindexed)
+            assertEquals(RunPhase.REVIEW, assertThrows(text, TaskHold::class.java) {
+                record.checkBuildPrerequisites(result) {}
+            }.phase)
+        }
+    }
+
+    @Test fun abbreviationsAndPotentiallyOverlappingModuleTasksUseTheOriginalParser() {
+        for (text in listOf("Do not run :leg:test. Run :legacy:test.", // :leg may select :legacy
+            "Do not run :mAL:test. Run :my-awesome-library:test.",
+            "Do not run :leg:te. Run :legacy:test.",
+            "Do not run :leg:build. Run :legacy:test.",
+            "Do not run :legacy:test. Run :app:build.")) {
+            val record = task(text)
+            assertFalse(text, record.needsProjectBuild())
+            assertEquals(text, emptyList<String>(), record.dependencyTasks { error("no lookup") })
+            record.checkBuildPrerequisites(ProjectBuildPreflight.unknown) {}
+        }
+        // Fallback is not a blanket veto: the original parser regards the semicolon as a new clause.
+        val record = task("Do not run :leg:test; Run :legacy:test.")
+        assertEquals(listOf(":leg:test", ":legacy:test"), record.dependencyTasks { error("explicit targets") })
+        assertThrows(TaskHold::class.java) { record.checkBuildPrerequisites(ProjectBuildPreflight.unknown) {} }
+    }
+
+    @Test fun savedFactsAndManualRunKindsStillTakePriorityOverTheCertifiedCommand() {
+        val record = task("Do not run :if-then:build; run :no-op:test")
+        val run = record.run!!
+        for (state in listOf(null, run.copy(kind = RunKind.TEST), run.withFacts("goal" to "source"),
+            run.withFacts("goal" to "files"), run.withFacts("version" to "1"))) {
+            assertEquals(emptyList<String>(), record.copy(run = state).dependencyTasks { error("no lookup") })
+            record.copy(run = state).checkBuildPrerequisites(ProjectBuildPreflight.unknown) {}
+        }
+        val pending = record.copy(run = run.withFacts("goal" to "source", "version" to "1", "needsTests" to "true"))
+        assertEquals(listOf(":no-op:test"), pending.dependencyTasks { error("explicit target") })
+        val manual = record.copy(run = run.copy(kind = RunKind.BUILD))
+        assertNull(manual.dependencyTasks { error("manual default") })
+        assertThrows(TaskHold::class.java) { manual.checkBuildPrerequisites(ProjectBuildPreflight.unknown) {} }
+    }
 }
