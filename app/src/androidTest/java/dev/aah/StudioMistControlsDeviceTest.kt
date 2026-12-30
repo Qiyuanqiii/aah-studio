@@ -18,7 +18,7 @@ import kotlin.math.roundToInt
 
 /** Uses the real settings and slider semantics; confined to an opt-in isolated emulator. */
 @RunWith(AndroidJUnit4::class)
-class StudioMistControlsDeviceTest : StudioUiFixture() {
+class StudioMistControlsDeviceTest : StudioWallpaperUiFixture() {
     private val chinese get() = app.resources.configuration.locales[0]?.language == "zh"
     private val opacity get() = if (chinese) "玻璃不透明度" else "Glass opacity"
     private val depth get() = if (chinese) "玻璃深度" else "Glass depth"
@@ -92,7 +92,8 @@ class StudioMistControlsDeviceTest : StudioUiFixture() {
             rangeInfo != null && actionList.any { it.id == setProgress.id }
 
     private fun slider(label: String): AccessibilityNodeInfo = try {
-        scrollTo(label)
+        expandWallpaperSettings()
+        themeItem(label)
         val node = find(label) { it.isAdjustableSlider() }
         assertEquals("The label and seek action must be on the same node", label, node.text?.toString())
         assertEquals("One adjustable node per label", 1, current().count { it.matches(label) && it.isAdjustableSlider() })

@@ -1,6 +1,11 @@
 package dev.aah
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.os.Build
 import dev.aah.lab.R
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
@@ -8,10 +13,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 
 /** Opt in on an isolated emulator. Only the theme is changed, then restored. No model is needed. */
 @RunWith(AndroidJUnit4::class)
-class StudioThemeDeviceTest : StudioUiFixture() {
+class StudioThemeDeviceTest : StudioWallpaperUiFixture() {
     private fun openSettings() {
         if (current().any { it.matches("打开导航") }) click("打开导航")
         click("设置")
@@ -55,6 +61,21 @@ class StudioThemeDeviceTest : StudioUiFixture() {
                 if (width >= 800) assertTrue("The tablet rail must stay visible", rail)
                 if (width < 600) assertTrue("A phone should show only the selected page", !rail)
                 selectRadio("雾透")
+                // The compact page still exposes wallpaper choice. Disclosure is UI-only:
+                // opening, closing and reopening it must not write any theme preference.
+                val saved = preferences.all.toMap()
+                assertDisclosure(false)
+                capture("appearance-compact")
+                expandWallpaperSettings()
+                val opacity = if (app.resources.configuration.locales[0]?.language == "zh") "玻璃不透明度" else "Glass opacity"
+                themeItem(opacity)
+                find(opacity) { it.rangeInfo != null }
+                capture("appearance-expanded")
+                themeItem(advanced)
+                click(advanced)
+                assertDisclosure(false)
+                assertTrue(current().none { it.matches(opacity) })
+                assertEquals(saved, preferences.all)
                 if (!rail) {
                     click(app.getString(R.string.studio_settings_back))
                 }
@@ -65,6 +86,97 @@ class StudioThemeDeviceTest : StudioUiFixture() {
             }
         } finally {
             assertTrue(preferences.edit().putString("mode", original).commit())
+        }
+    }
+
+    /** Real storage + real gallery/system controls, only on an explicitly disposable phone install. */
+    @Test fun advancedPhotoAndSystemControlsKeepBothCropsAndEffects() {
+        assumeTrue(args.getString("studioUi") == "true" && args.getString("studioUiEmpty") == "true")
+        assumeTrue(Build.VERSION.SDK_INT >= 34 && app.resources.configuration.screenWidthDp < 600)
+        val prefs = app.getSharedPreferences("studio-theme", Context.MODE_PRIVATE)
+        val values = mapOf(
+            "mode" to "sketchbook", "sketchbook-system-wallpaper" to false,
+            "sketchbook-system-wallpaper-brightness" to 37,
+            "photo-transparency" to 36, "photo-blur" to 18,
+            "photo-crop-portrait" to "0.3,0.4,1.5", "photo-crop-landscape" to "0.7,0.6,2.0",
+        )
+        val old = prefs.all.filterKeys { it in values }
+        fun write(valuesToSet: Map<String, *>) {
+            val edit = prefs.edit()
+            for (key in values.keys) {
+                when (val value = valuesToSet[key]) {
+                    is String -> edit.putString(key, value)
+                    is Int -> edit.putInt(key, value)
+                    is Boolean -> edit.putBoolean(key, value)
+                    null -> edit.remove(key)
+                    else -> error("Unexpected fixture type for $key")
+                }
+            }
+            assertTrue(edit.commit())
+        }
+        check(old.values.all { it is String || it is Int || it is Boolean })
+        // Do not read, replace or delete an existing user's wallpaper.
+        val file = File(app.noBackupFilesDir, "studio-workspace.webp")
+        check(file.createNewFile()) { "Refusing to overwrite existing wallpaper" }
+        try {
+            val bitmap = Bitmap.createBitmap(360, 240, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(bitmap)
+                canvas.drawColor(Color.rgb(71, 87, 129))
+                canvas.drawCircle(180f, 125f, 65f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(244, 190, 101) })
+                file.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, it)) }
+            } finally {
+                bitmap.recycle()
+            }
+            write(values)
+            withStudio(phone = true) {
+                openThemes()
+                val crop = app.getString(R.string.photo_crop)
+                val alpha = app.getString(R.string.photo_transparency)
+                val blur = app.getString(R.string.photo_blur)
+                val brightness = app.getString(R.string.wallpaper_brightness)
+                val source = if (app.resources.configuration.locales[0]?.language == "zh") "使用系统壁纸" else "Use system wallpaper"
+                fun progress(label: String, expected: Float) {
+                    themeItem(label)
+                    find(label) { it.rangeInfo?.current == expected }
+                }
+                assertDisclosure(false)
+                themeItem(app.getString(R.string.photo_replace))
+                capture("wallpaper-photo-compact")
+                expandWallpaperSettings()
+                progress(alpha, 36f)
+                progress(blur, 18f)
+                capture("wallpaper-photo-controls")
+                themeItem(crop)
+                click(crop)
+                val zoom = app.getString(R.string.photo_crop_zoom)
+                progress(zoom, 1.5f)
+                val landscape = app.getString(R.string.photo_crop_landscape)
+                themeItem(landscape)
+                click(landscape)
+                progress(zoom, 2f)
+                back() // Do not apply the editor draft.
+                themeItem(advanced)
+                click(advanced)
+                assertDisclosure(false)
+
+                // Enable only the app's opt-in while its Settings dialog is open.
+                themeItem(source)
+                click(source)
+                find(source) { it.isCheckable && it.chosen() }
+                assertDisclosure(false)
+                expandWallpaperSettings()
+                progress(brightness, 37f)
+                themeItem(source)
+                click(source)
+                find(source) { it.isCheckable && !it.chosen() }
+                progress(alpha, 36f)
+                progress(blur, 18f)
+                assertEquals(values, prefs.all.filterKeys { it in values })
+            }
+        } finally {
+            write(old)
+            check(file.delete()) { "Disposable wallpaper fixture was not removed" }
         }
     }
 

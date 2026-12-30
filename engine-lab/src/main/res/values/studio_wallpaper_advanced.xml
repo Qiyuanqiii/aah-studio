@@ -1,0 +1,8 @@
+<resources>
+    <string name="wallpaper_advanced">高级外观设置</string>
+    <string name="wallpaper_advanced_open">已展开</string>
+    <string name="wallpaper_advanced_closed">已折叠</string>
+    <string name="wallpaper_advanced_show">展开高级设置</string>
+    <string name="wallpaper_advanced_hide">收起高级设置</string>
+    <string name="wallpaper_glass_paused">系统高对比度已开启；暂用实底，保留你的雾透设置。</string>
+</resources>

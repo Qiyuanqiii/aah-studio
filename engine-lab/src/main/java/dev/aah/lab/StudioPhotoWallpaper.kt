@@ -14,6 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,6 +29,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -117,6 +119,62 @@ internal fun studioPhotoVisible(
 
 @Composable
 internal fun StudioPhotoSettings(photo: StudioPhotoWallpaper) {
+    val visual = LocalStudioVisuals.current
+    val system = LocalStudioSystemWallpaper.current
+    val usingSystem = !visual.highContrast && system.selected(Build.VERSION.SDK_INT)
+    val image = photo.image?.takeUnless { usingSystem || visual.highContrast }
+    val mist = visual.mode == StudioThemeMode.MIST
+    // This is presentation state, never a theme preference. Re-entering the page starts compact.
+    var expanded by rememberSaveable { mutableStateOf(false) }
+
+    StudioPhotoSource(photo, usingSystem, visual.highContrast, if (expanded) null else image)
+    if (mist && visual.highContrast) {
+        Text(stringResource(R.string.wallpaper_glass_paused), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (!usingSystem && image == null && !mist) return
+    WallpaperDisclosure(expanded) { expanded = !expanded }
+    if (!expanded) return
+
+    if (usingSystem) StudioWallpaperBrightness(visual.mode, system)
+    if (mist) StudioMistControls(LocalStudioMistAppearance.current, visual.highContrast)
+    if (image != null) {
+        var editing by remember(image) { mutableStateOf(false) }
+        StudioPhotoControls(image, photo) { editing = true }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(enabled = !photo.busy, onClick = { editing = true }) {
+                Text(stringResource(R.string.photo_crop))
+            }
+            TextButton(enabled = !photo.busy && photo.effects != StudioPhotoEffects(),
+                onClick = { photo.saveEffects(StudioPhotoEffects()) }) {
+                Text(stringResource(R.string.photo_reset_effects))
+            }
+        }
+        if (editing) StudioPhotoCropDialog(image, photo, dismiss = { editing = false })
+    }
+}
+
+@Composable
+private fun WallpaperDisclosure(expanded: Boolean, onToggle: () -> Unit) {
+    val state = stringResource(if (expanded) R.string.wallpaper_advanced_open else R.string.wallpaper_advanced_closed)
+    val action = stringResource(if (expanded) R.string.wallpaper_advanced_hide else R.string.wallpaper_advanced_show)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .studioControl(MaterialTheme.shapes.medium, onClickLabel = action, onClick = onToggle)
+            .semantics { stateDescription = state }
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(stringResource(R.string.wallpaper_advanced), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        StudioMark(if (expanded) StudioSymbol.Down else StudioSymbol.Chevron, Modifier.size(16.dp),
+            MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun StudioPhotoSource(
+    photo: StudioPhotoWallpaper, usingSystem: Boolean, highContrast: Boolean, thumbnail: ImageBitmap?,
+) {
     val context = LocalContext.current.applicationContext
     val picker = rememberLauncherForActivityResult(PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -126,22 +184,25 @@ internal fun StudioPhotoSettings(photo: StudioPhotoWallpaper) {
         }
     }
     val image = photo.image
-    var editing by remember(image) { mutableStateOf(false) }
-    val highContrast = LocalStudioVisuals.current.highContrast
     val colors = MaterialTheme.colorScheme
     HorizontalDivider(color = colors.outlineVariant)
     Text(stringResource(R.string.photo_title), Modifier.semantics { heading() },
         style = MaterialTheme.typography.titleMedium)
-    if (!highContrast && LocalStudioSystemWallpaper.current.selected(Build.VERSION.SDK_INT)) {
+    if (usingSystem) {
         Text(stringResource(R.string.photo_system_active), style = MaterialTheme.typography.bodyMedium,
             color = colors.onSurfaceVariant)
         return
     }
     Text(stringResource(R.string.photo_hint), style = MaterialTheme.typography.bodyMedium,
         color = colors.onSurfaceVariant)
-    if (image != null && !highContrast) {
-        StudioPhotoControls(image, photo) { editing = true }
-        if (editing) StudioPhotoCropDialog(image, photo, dismiss = { editing = false })
+    if (thumbnail != null) {
+        val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val label = stringResource(R.string.photo_preview)
+        // The collapsed thumbnail is a preview, not a second way into a hidden editor.
+        Box(Modifier.height(72.dp).widthIn(max = 160.dp).aspectRatio(photoPreviewAspect(photo, landscape))
+            .clip(MaterialTheme.shapes.medium).semantics { contentDescription = label }) {
+            StudioPhotoBackground(StudioPhotoFrame(thumbnail, photo.effects, photo.crops.get(landscape)))
+        }
     }
     if (highContrast) Text(stringResource(R.string.photo_paused), style = MaterialTheme.typography.bodyMedium)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -157,15 +218,6 @@ internal fun StudioPhotoSettings(photo: StudioPhotoWallpaper) {
                 image == null -> R.string.photo_choose
                 else -> R.string.photo_replace
             }))
-        }
-        if (image != null && !highContrast) {
-            TextButton(enabled = !photo.busy, onClick = { editing = true }) {
-                Text(stringResource(R.string.photo_crop))
-            }
-            TextButton(enabled = !photo.busy && photo.effects != StudioPhotoEffects(),
-                onClick = { photo.saveEffects(StudioPhotoEffects()) }) {
-                Text(stringResource(R.string.photo_reset_effects))
-            }
         }
         if (image != null || photo.error != 0) {
             TextButton(enabled = !photo.busy, onClick = {

@@ -115,14 +115,12 @@ internal fun StudioThemePicker() {
         }
     }
     StudioWallpaperControls(current.mode, current.highContrast, mist.opacity)
-    if (current.mode == StudioThemeMode.MIST) StudioMistControls(mist, current.highContrast)
 }
 
 @Composable
-private fun StudioMistControls(appearance: StudioMistAppearance, highContrast: Boolean) {
+internal fun StudioMistControls(appearance: StudioMistAppearance, highContrast: Boolean) {
     val save = LocalStudioMistSave.current
     val chinese = LocalConfiguration.current.locales[0]?.language == "zh"
-    val colors = MaterialTheme.colorScheme
     var draft by remember(appearance, highContrast) { mutableStateOf(appearance) }
     val preview = remember(draft, highContrast) {
         studioVisuals(StudioThemeMode.MIST, systemDark = true, highContrast = highContrast, mist = draft)
@@ -133,11 +131,6 @@ private fun StudioMistControls(appearance: StudioMistAppearance, highContrast: B
     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(if (chinese) "雾透调节" else "Frosted glass",
             Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-        if (highContrast) {
-            Text(if (chinese) "系统高对比度已开启；暂用实底，保留你的雾透设置。"
-                else "System high contrast uses a solid background. Your glass settings are kept.",
-                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-        }
         val controls: @Composable (Modifier) -> Unit = { modifier ->
             Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 StudioPercentSlider(opacityLabel, draft.opacity, !highContrast,
@@ -205,23 +198,21 @@ private fun StudioWallpaperControls(mode: StudioThemeMode, highContrast: Boolean
         Text(label, Modifier.weight(1f).clearAndSetSemantics {}, style = MaterialTheme.typography.labelLarge)
         Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (checked && enabled) {
-            var brightness by remember(mode, wallpaper) { mutableStateOf(wallpaper.brightness) }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(Modifier.weight(1f)) {
-                    StudioPercentSlider(stringResource(R.string.wallpaper_brightness), brightness, true,
-                        onChange = { brightness = it },
-                        onCommit = { wallpaper.copy(brightness = brightness).save(context, mode) })
-                }
-                TextButton(enabled = brightness != mode.defaultWallpaperBrightness, onClick = {
-                    brightness = mode.defaultWallpaperBrightness
-                    wallpaper.copy(brightness = brightness).save(context, mode)
-                }) { Text(stringResource(R.string.wallpaper_reset_brightness)) }
-            }
-        }
+    Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+internal fun StudioWallpaperBrightness(mode: StudioThemeMode, wallpaper: StudioSystemWallpaper) {
+    val context = LocalContext.current.applicationContext
+    var brightness by remember(mode, wallpaper) { mutableStateOf(wallpaper.brightness) }
+    Column(Modifier.fillMaxWidth()) {
+        StudioPercentSlider(stringResource(R.string.wallpaper_brightness), brightness, true,
+            onChange = { brightness = it },
+            onCommit = { wallpaper.copy(brightness = brightness).save(context, mode) })
+        TextButton(enabled = brightness != mode.defaultWallpaperBrightness, onClick = {
+            brightness = mode.defaultWallpaperBrightness
+            wallpaper.copy(brightness = brightness).save(context, mode)
+        }) { Text(stringResource(R.string.wallpaper_reset_brightness)) }
     }
 }
 
