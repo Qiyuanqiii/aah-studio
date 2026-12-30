@@ -63,11 +63,13 @@ class StudioLocalizedCallbacksDeviceTest : StudioUiFixture() {
             gesture.quoteThroughVisibleToolbar(if (uiChinese) "引用所选文字" else "Quote selection") {
                 capture("mixed-native-quote-" + if (uiChinese) "zh" else "en")
             }
-            find(if (uiChinese) "引用片段 · AAH" else "Quoted selection · AAH")
+            val title = if (uiChinese) "引用片段 · AAH" else "Quoted selection · AAH"
+            find(title)
             find(part)
-            click(if (uiChinese) "移除引用" else "Remove quote")
+            removeQuote(composerLabel, if (uiChinese) "移除引用" else "Remove quote", title)
             find(ISOLATED_REPLY)
             assertEquals(tasks, StudioPublicWorkRecordFixture.taskIdentitySnapshot(app))
+            capture("mixed-quote-removed-" + if (uiChinese) "zh" else "en")
         }
     }
 

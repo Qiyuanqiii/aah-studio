@@ -150,6 +150,33 @@ abstract class StudioUiFixture {
         ui.waitForIdle(180, 5000)
     }
 
+    /**
+     * Accessibility ACTION_CLICK reports dispatch, not completion of Compose's next frame.
+     * Keep negative UI assertions strict: wait for the live composer and both quote
+     * indicators to remain absent together, rather than querying a stale tree once.
+     */
+    protected fun awaitQuoteRemoved(composer: String, remove: String, title: String? = null) {
+        var absentSince: Long? = null
+        val deadline = SystemClock.uptimeMillis() + 12_000
+        while (SystemClock.uptimeMillis() < deadline) {
+            val nodes = current()
+            val ready = nodes.any { it.matches(composer) && it.control()?.isEditable == true } &&
+                nodes.none { it.matches(remove) || (title != null && it.matches(title)) }
+            val now = SystemClock.uptimeMillis()
+            absentSince = if (ready) absentSince ?: now else null
+            if (absentSince?.let { now - it >= 350 } == true) return
+            SystemClock.sleep(80)
+        }
+        error("Quote removal did not settle in the visible composer: $remove / $title")
+    }
+
+    /** Tap the actual 48dp close control once after its layout settles; never retry a missed tap. */
+    protected fun removeQuote(composer: String, remove: String, title: String) {
+        find(title)
+        tap(remove)
+        awaitQuoteRemoved(composer, remove, title)
+    }
+
     // Drafts survive Activity.finish() and the CI phone/tablet profiles share one install.
     // Only remove the draft created by the current scenario, through the composer.
     protected fun clearComposerDraft() {

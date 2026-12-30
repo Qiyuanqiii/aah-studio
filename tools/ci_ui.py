@@ -163,7 +163,7 @@ def main(*, save_fixture=False):
             for tag in ("en-US", "zh-CN"):
                 shell("cmd", "locale", "set-app-locales", "dev.aah", "--locales", tag)
                 lang = tag.split("-")[0]
-                shots = {f"locale-{lang}-{part}" for part in ("appearance", "message-actions", "save-destinations", "native-selection", "native-quote-toolbar", "selection-draft", "clipped-selection-feedback")}
+                shots = {f"locale-{lang}-{part}" for part in ("appearance", "message-actions", "save-destinations", "native-selection", "native-quote-toolbar", "selection-draft", "selection-removed", "clipped-selection-feedback")}
                 exercise("phone", ["StudioMessageSaveDeviceTest#localizedSurfacesKeepOriginalMessageText"],
                          "1080x2340", "440", 393, shots, save_fixture=True, surface_locale=tag)
                 if has_private_language_host():
@@ -171,7 +171,7 @@ def main(*, save_fixture=False):
                     # A missing, skipped or failed instrumentation case still fails the normal exact gate.
                     opposite = "zh" if lang == "en" else "en"
                     exercise("phone", ["StudioLocalizedCallbacksDeviceTest#templateLoadErrorFollowsPresentationLanguageNotActivityResources"],
-                             "1080x2340", "440", 393, {f"callback-locale-{opposite}", f"mixed-native-quote-{opposite}"},
+                             "1080x2340", "440", 393, {f"callback-locale-{opposite}", f"mixed-native-quote-{opposite}", f"mixed-quote-removed-{opposite}"},
                              save_fixture=True, surface_locale=tag, callback_fixture=True)
         finally:
             shell("cmd", "locale", "set-app-locales", "dev.aah")

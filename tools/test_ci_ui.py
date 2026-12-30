@@ -144,7 +144,7 @@ class SelectionGateTest(unittest.TestCase):
                                    "1080x2340", "440", 393, {"message-actions-save", "message-save-choices"}, save_fixture=True))
         for actual, tag in [(english, "en-US"), (chinese, "zh-CN")]:
             lang = tag.split("-")[0]
-            required = {f"locale-{lang}-{s}" for s in ("appearance", "message-actions", "save-destinations", "native-selection", "native-quote-toolbar", "selection-draft", "clipped-selection-feedback")}
+            required = {f"locale-{lang}-{s}" for s in ("appearance", "message-actions", "save-destinations", "native-selection", "native-quote-toolbar", "selection-draft", "selection-removed", "clipped-selection-feedback")}
             self.assertEqual(actual, call("phone", ["StudioMessageSaveDeviceTest#localizedSurfacesKeepOriginalMessageText"],
                                           "1080x2340", "440", 393, required, save_fixture=True, surface_locale=tag))
 
@@ -161,7 +161,7 @@ class SelectionGateTest(unittest.TestCase):
         for actual, tag, opposite in [(calls[2], "en-US", "zh"), (calls[4], "zh-CN", "en")]:
             self.assertEqual(actual, call("phone",
                 ["StudioLocalizedCallbacksDeviceTest#templateLoadErrorFollowsPresentationLanguageNotActivityResources"],
-                "1080x2340", "440", 393, {f"callback-locale-{opposite}", f"mixed-native-quote-{opposite}"},
+                "1080x2340", "440", 393, {f"callback-locale-{opposite}", f"mixed-native-quote-{opposite}", f"mixed-quote-removed-{opposite}"},
                 save_fixture=True, surface_locale=tag, callback_fixture=True))
 
     def test_callback_opt_in_is_not_sent_to_other_journeys_and_skip_cannot_pass(self):
