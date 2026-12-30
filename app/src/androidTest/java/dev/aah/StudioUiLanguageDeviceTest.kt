@@ -88,10 +88,16 @@ class StudioUiLanguageDeviceTest : StudioUiFixture() {
                 find(draft)
                 openLanguage("App language")
                 assertTrue(radio("English").chosen())
+                val restoredActivity = host()
                 click("Follow system")
                 find(systemTitle)
+                // English -> Follow system on an English device retains the same title.
+                // ACTION_CLICK completes before Compose republishes radio semantics; querying
+                // the already-visible title alone does not wait for the new selection.
+                find(follow) { it.radioControl()?.chosen() == true && !prefs.contains("choice") }
                 assertTrue(radio(follow).chosen())
                 assertFalse(prefs.contains("choice"))
+                assertSame(restoredActivity, host())
                 if (Build.VERSION.SDK_INT >= 33) {
                     // An actual system-managed app locale change, scoped to this disposable app.
                     // Do not change the device globally or depend on its default being English.
@@ -99,14 +105,18 @@ class StudioUiLanguageDeviceTest : StudioUiFixture() {
                     try {
                         manager.applicationLocales = LocaleList.forLanguageTags("zh-CN,en-US")
                         find("应用语言")
-                        assertTrue(radio("跟随系统").chosen())
+                        find("跟随系统") { it.radioControl()?.chosen() == true }
+                        assertSame(restoredActivity, host())
                         manager.applicationLocales = LocaleList.forLanguageTags("en-GB")
                         find("App language")
-                        assertTrue(radio("Follow system").chosen())
+                        find("Follow system") { it.radioControl()?.chosen() == true }
+                        assertSame(restoredActivity, host())
                     } finally {
                         manager.applicationLocales = osChoice
                     }
                     find(systemTitle)
+                    find(follow) { it.radioControl()?.chosen() == true }
+                    assertEquals(device, systemLocales())
                 }
                 click(if (followsChinese) "关闭设置" else "Close settings")
                 find(draft)
