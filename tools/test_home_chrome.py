@@ -134,3 +134,17 @@ class PlanEmulatorGuardTest(TestCase):
         restore = ("cmd", "locale", "set-app-locales", "dev.aah", "--user", "0")
         self.assertEqual(restore, calls[-1])
         self.assertEqual(restore, self.run_fixture(failure=True)[-1])
+
+
+class SafChromeGateTest(TestCase):
+    def test_both_languages_require_actual_text_zip_and_expired_artifacts(self):
+        case = "dev.aah.StudioSafDeviceTest#selectedExpiredAndRemoveLabelsFollowTheUiLanguage"
+        with patch.object(runner, "exercise_case") as execute:
+            for tag, language in (("en-US", "en"), ("zh-CN", "zh")):
+                execute.reset_mock()
+                runner.exercise(tag)
+                calls = [c for c in execute.call_args_list if c.args[1] == case]
+                self.assertEqual(1, len(calls))
+                self.assertEqual((tag, case, "phone", runner.SIZE, "440", 393,
+                    {f"home-saf-{status}-{language}" for status in ("text", "zip", "expired")},
+                    "home-saf"), calls[0].args)

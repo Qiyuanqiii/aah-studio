@@ -187,9 +187,9 @@ internal fun StudioSafChip(
     var details by remember(file) { mutableStateOf(false) }
     val name = file?.let { if (it.synthesizedName) stringResource(R.string.studio_home_attachment_unnamed) else it.displayName }
     val label = when {
-        file == null -> "附件已失效 · 重新选择"
-        file.isZip -> "ZIP · 已复制 · 仅本次"
-        else -> "文本 · 已复制 · 仅本次"
+        file == null -> stringResource(R.string.studio_home_saf_expired)
+        file.isZip -> stringResource(R.string.studio_home_saf_zip)
+        else -> stringResource(R.string.studio_home_saf_text)
     }
     val symbol = if (file == null) StudioSymbol.Warning else if (file.isZip) StudioSymbol.Package else StudioSymbol.File
     val colors = MaterialTheme.colorScheme
@@ -207,7 +207,7 @@ internal fun StudioSafChip(
                 Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
-            StudioIconButton(StudioSymbol.Close, "移除文本或 ZIP", enabled = enabled, onClick = remove)
+            StudioIconButton(StudioSymbol.Close, stringResource(R.string.studio_home_saf_remove), enabled = enabled, onClick = remove)
         }
     }
     if (details && file != null) {

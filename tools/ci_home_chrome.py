@@ -38,6 +38,9 @@ def exercise(tag):
     lang = tag.split("-")[0]
     exercise_case(tag, CASE, "phone", SIZE, "440", 393,
                   {f"home-chrome-{lang}", f"home-add-{lang}", f"home-clear-{lang}"}, "home-chrome")
+    exercise_case(tag, "dev.aah.StudioSafDeviceTest#selectedExpiredAndRemoveLabelsFollowTheUiLanguage",
+                  "phone", SIZE, "440", 393,
+                  {f"home-saf-text-{lang}", f"home-saf-zip-{lang}", f"home-saf-expired-{lang}"}, "home-saf")
     if lang == "en":
         exercise_case(tag, "dev.aah.StudioHomeChromeDeviceTest#wideRecentChatsAndHistoryShowTheSameDraftBadge",
                       "tablet", "1920x1200", "240", 1280,
