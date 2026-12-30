@@ -1,4 +1,5 @@
 """Read-only conversation receipt journey in CI's already seeded disposable message-fixture AVD."""
+import re
 import secrets
 import subprocess
 
@@ -10,15 +11,30 @@ else:
     from verify_ci_results import check_instrumentation
 
 
+PACKAGE = "dev.aah"
+
+
+def require_empty_locale():
+    raw = shell("cmd", "locale", "get-app-locales", PACKAGE, "--user", "0")
+    if not re.fullmatch(r"Locales for dev\.aah for user 0 are \[\]\.?", raw):
+        raise SystemExit("The disposable receipt fixture must have no per-app locale")
+
+
 def main():
     if (shell("getprop", "ro.kernel.qemu") != "1" or shell("getprop", "ro.product.cpu.abi") != "x86_64"
-            or adb("emu", "avd", "name").decode().splitlines()[0].strip() != "aah-message-save-ci"):
+            or shell("getprop", "ro.build.version.sdk") != "35" or shell("am", "get-current-user") != "0"
+            or adb("emu", "avd", "name").decode().splitlines()[:1] != ["aah-message-save-ci"]):
         raise SystemExit("The isolated CI fixture emulator is required")
-    # No reset of real state: both passes share this disposable seeded AVD. Only the first
-    # pass creates the synthetic example, and the second pass reopens that same record.
-    for language, locale in (("zh", "zh-CN"), ("en", "en-US")):
-        shell("cmd", "locale", "set-app-locales", "dev.aah", "--user", "0", "--locales", locale)
-        exercise(language)
+    # The two passes share only the guarded synthetic AAH fixture. Fail closed before
+    # writing any locale, then return this same installation to its original [] state.
+    require_empty_locale()
+    try:
+        for language, locale in (("zh", "zh-CN"), ("en", "en-US")):
+            shell("cmd", "locale", "set-app-locales", PACKAGE, "--user", "0", "--locales", locale)
+            exercise(language)
+    finally:
+        shell("cmd", "locale", "set-app-locales", PACKAGE, "--user", "0")
+        require_empty_locale()
 
 
 def exercise(language):

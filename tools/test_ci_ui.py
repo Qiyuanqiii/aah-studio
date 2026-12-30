@@ -161,7 +161,7 @@ class SelectionGateTest(unittest.TestCase):
         for actual, tag, opposite in [(calls[2], "en-US", "zh"), (calls[4], "zh-CN", "en")]:
             self.assertEqual(actual, call("phone",
                 ["StudioLocalizedCallbacksDeviceTest#templateLoadErrorFollowsPresentationLanguageNotActivityResources"],
-                "1080x2340", "440", 393, {f"callback-locale-{opposite}"},
+                "1080x2340", "440", 393, {f"callback-locale-{opposite}", f"mixed-native-quote-{opposite}"},
                 save_fixture=True, surface_locale=tag, callback_fixture=True))
 
     def test_callback_opt_in_is_not_sent_to_other_journeys_and_skip_cannot_pass(self):

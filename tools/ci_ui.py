@@ -171,7 +171,7 @@ def main(*, save_fixture=False):
                     # A missing, skipped or failed instrumentation case still fails the normal exact gate.
                     opposite = "zh" if lang == "en" else "en"
                     exercise("phone", ["StudioLocalizedCallbacksDeviceTest#templateLoadErrorFollowsPresentationLanguageNotActivityResources"],
-                             "1080x2340", "440", 393, {f"callback-locale-{opposite}"},
+                             "1080x2340", "440", 393, {f"callback-locale-{opposite}", f"mixed-native-quote-{opposite}"},
                              save_fixture=True, surface_locale=tag, callback_fixture=True)
         finally:
             shell("cmd", "locale", "set-app-locales", "dev.aah")

@@ -116,7 +116,9 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
         val copy = label("复制全文", "Copy full text")
         val save = label("保存", "Save")
 
-        withStudio(phone = true) {
+        val composerLabel = label("任务指令", "Task instructions")
+        val emptyHint = label("输入开发需求", "What would you like to build?")
+        withStudio(phone = true, composerDescription = composerLabel) {
             if (current().any { it.matches(label("打开导航", "Open navigation")) }) click(label("打开导航", "Open navigation"))
             click(label("设置", "Settings"))
             val appearance = label("主题", "Appearance")
@@ -147,7 +149,7 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             assertTrue("Missing the isolated seeded queue", originalTasks.isNotEmpty())
             val draft = "Existing offline draft, no send"
             fun editDraft(text: String) {
-                val field = requireNotNull(find("任务指令") { it.control()?.isEditable == true }.control())
+                val field = requireNotNull(find(composerLabel) { it.control()?.isEditable == true }.control())
                 assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
                 }))
@@ -202,7 +204,7 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             assertEquals(originalTasks, StudioPublicWorkRecordFixture.taskIdentitySnapshot(app))
             // The locale runner exercises both languages sequentially on the same guarded fixture.
             editDraft("")
-            find("输入开发需求")
+            find(emptyHint)
 
             // A genuinely short (<100 characters), six-line question is rendered with a five-line
             // bubble limit. Native Select all can still address the invisible backing characters.
@@ -247,7 +249,7 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             assertFalse(current().any { it.matches(app.getString(R.string.studio_quote_remove)) })
             assertEquals(originalTasks, StudioPublicWorkRecordFixture.taskIdentitySnapshot(app))
             editDraft("")
-            find("输入开发需求")
+            find(emptyHint)
         }
     }
 

@@ -31,11 +31,10 @@ class StudioUiLanguageDeviceTest : StudioUiFixture() {
         app.getSystemService(LocaleManager::class.java).systemLocales
     } else Resources.getSystem().configuration.locales
 
-    private fun openLanguage(title: String) {
-        // Some base revisions still have a Chinese-only shell entry. Assert the actual
-        // language in the settings dialog, not a system context used to generate a label.
-        listOf("打开导航", "Open navigation").firstOrNull { label -> current().any { it.matches(label) } }?.let(::click)
-        click(listOf("设置", "Settings").first { label -> current().any { it.matches(label) } })
+    private fun openLanguage(title: String, chinese: Boolean) {
+        val navigation = if (chinese) "打开导航" else "Open navigation"
+        if (current().any { it.matches(navigation) }) click(navigation)
+        click(if (chinese) "设置" else "Settings")
         scrollTo(title)
         click(title)
     }
@@ -60,15 +59,16 @@ class StudioUiLanguageDeviceTest : StudioUiFixture() {
                 assertEquals(tags, title, res.getString(R.string.studio_settings_title))
                 assertEquals(app.resources.configuration.screenWidthDp, res.configuration.screenWidthDp)
             }
-            withStudio(phone = true) {
+            val composerLabel = if (followsChinese) "任务指令" else "Task instructions"
+            withStudio(phone = true, composerDescription = composerLabel) {
                 val originalInstance = host()
-                find("连接模型后发送") { it.control()?.isEnabled == false }
-                val editor = requireNotNull(find("任务指令") { it.control()?.isEditable == true }.control())
+                find(if (followsChinese) "连接模型后发送" else "Connect a model to send") { it.control()?.isEnabled == false }
+                val editor = requireNotNull(find(composerLabel) { it.control()?.isEditable == true }.control())
                 assertTrue(editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                     putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, draft)
                 }))
                 find(draft)
-                openLanguage(systemTitle)
+                openLanguage(systemTitle, followsChinese)
                 assertTrue(radio(follow).chosen())
                 selectRadio("简体中文")
                 find("应用语言")
@@ -84,9 +84,9 @@ class StudioUiLanguageDeviceTest : StudioUiFixture() {
                 find(draft)
             }
             // A newly launched Activity must read storage, not reuse only the old composition state.
-            withStudio(phone = true) {
+            withStudio(phone = true, composerDescription = "Task instructions") {
                 find(draft)
-                openLanguage("App language")
+                openLanguage("App language", false)
                 assertTrue(radio("English").chosen())
                 val restoredActivity = host()
                 click("Follow system")
@@ -120,7 +120,9 @@ class StudioUiLanguageDeviceTest : StudioUiFixture() {
                 }
                 click(if (followsChinese) "关闭设置" else "Close settings")
                 find(draft)
-                clearComposerDraft()
+                click(if (followsChinese) "添加附件" else "Add attachment")
+                click(if (followsChinese) "清空草稿" else "Clear draft")
+                find(if (followsChinese) "已清空草稿" else "Draft cleared")
             }
         } finally {
             assertTrue(prefs.edit().remove("choice").commit())
