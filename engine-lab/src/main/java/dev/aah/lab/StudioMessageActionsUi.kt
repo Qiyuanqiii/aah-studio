@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
@@ -39,7 +40,7 @@ internal fun Modifier.messageMenu(open: () -> Unit): Modifier {
     }
 }
 
-private enum class MessagePanel { MENU, SELECT, SAVE, REPLACE }
+private enum class MessagePanel { MENU, SELECT, SAVE_TO, TEMPLATE, REPLACE }
 
 @Composable
 internal fun StudioMessageActions(
@@ -53,7 +54,11 @@ internal fun StudioMessageActions(
     fun toast(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
     when (panel) {
         MessagePanel.SELECT -> StudioTextDialog("选择文本", StudioSymbol.File, message.text, onClose = dismiss)
-        MessagePanel.SAVE -> StudioPromptLibraryDialog("", onDismiss = dismiss, sourceMessage = message, onInsert = {})
+        MessagePanel.SAVE_TO -> MessageSaveDestinations(bookmarked, onBookmark,
+            onTemplate = { panel = MessagePanel.TEMPLATE }, onBack = { panel = MessagePanel.MENU })
+        MessagePanel.TEMPLATE -> StudioPromptLibraryDialog("", onDismiss = dismiss, sourceMessage = message,
+            onSourceBack = { panel = if (onBookmark == null) MessagePanel.MENU else MessagePanel.SAVE_TO },
+            onInsert = {})
         MessagePanel.REPLACE -> AlertDialog(
             onDismissRequest = dismiss, title = { Text("替换当前草稿？") },
             text = { Text("将用这条消息替换输入框里的文字和引用。已选附件会保留，原消息不变。") },
@@ -69,11 +74,6 @@ internal fun StudioMessageActions(
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(message.author, color = colors.primary, style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.weight(1f).padding(start = 8.dp))
-                        if (onBookmark != null) TextButton(onClick = { onBookmark(!bookmarked) }) {
-                            StudioMark(if (bookmarked) StudioSymbol.StarFilled else StudioSymbol.Star, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (bookmarked) "移除书签" else "添加书签")
-                        }
                         StudioIconButton(StudioSymbol.Close, "关闭消息操作", onClick = dismiss)
                     }
                     Text(message.text.take(256), Modifier.padding(start = 8.dp, end = 8.dp, bottom = 16.dp),
@@ -99,8 +99,9 @@ internal fun StudioMessageActions(
                         if (message.fromUser) MessageButton(StudioSymbol.Edit, "重新编辑", enabled) {
                             if (hasDraft) panel = MessagePanel.REPLACE else onEdit(message.text)
                         }
-                        MessageButton(StudioSymbol.Bookmark, if (message.fromUser) "收藏为提示词" else "收藏回复") {
-                            panel = MessagePanel.SAVE
+                        MessageButton(StudioSymbol.Bookmark, stringResource(R.string.studio_message_save)) {
+                            // Some messages have no addressable turn. Keep template saving available.
+                            panel = if (onBookmark == null) MessagePanel.TEMPLATE else MessagePanel.SAVE_TO
                         }
                         MessageButton(StudioSymbol.Share, "分享") {
                             try {
@@ -117,6 +118,33 @@ internal fun StudioMessageActions(
             }
         }
     }
+}
+
+@Composable
+private fun MessageSaveDestinations(
+    bookmarked: Boolean, onBookmark: ((Boolean) -> Unit)?, onTemplate: () -> Unit, onBack: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onBack,
+        title = { Text(stringResource(R.string.studio_message_save_to)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (onBookmark != null) {
+                    ToolRow(
+                        stringResource(if (bookmarked) R.string.studio_message_unmark else R.string.studio_message_mark),
+                        if (bookmarked) StudioSymbol.StarFilled else StudioSymbol.Star,
+                        onClick = { onBookmark(!bookmarked) },
+                        supporting = stringResource(if (bookmarked) R.string.studio_message_unmark_hint
+                            else R.string.studio_message_mark_hint),
+                    )
+                    HorizontalDivider()
+                }
+                ToolRow(stringResource(R.string.studio_message_as_template), StudioSymbol.Bookmark,
+                    onClick = onTemplate, supporting = stringResource(R.string.studio_message_template_hint))
+            }
+        },
+        confirmButton = { TextButton(onClick = onBack) { Text(stringResource(R.string.studio_message_save_back)) } },
+    )
 }
 
 @Composable

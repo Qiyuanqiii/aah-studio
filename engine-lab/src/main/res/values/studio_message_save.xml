@@ -1,0 +1,14 @@
+<resources>
+    <string name="studio_message_save">保存</string>
+    <string name="studio_message_save_to">保存消息</string>
+    <string name="studio_message_mark">标记原文</string>
+    <string name="studio_message_unmark">移除书签</string>
+    <string name="studio_message_mark_hint">在当前对话中添加书签，以后可跳回这条消息。</string>
+    <string name="studio_message_unmark_hint">仅移除当前对话中的标记，不会删除原文或模板。</string>
+    <string name="studio_message_as_template">存为模板</string>
+    <string name="studio_message_template_hint">复制正文到提示词收藏夹，可编辑后保存，供各工作区复用。</string>
+    <string name="studio_message_save_back">返回</string>
+    <string name="studio_message_template_editor">存为提示词模板</string>
+    <string name="studio_message_template_saved">已保存到提示词收藏夹</string>
+    <string name="studio_message_bookmarks_empty">长按当前对话中的提问或回复，选择「保存 → 标记原文」，下次就能从这里定位原文。</string>
+</resources>

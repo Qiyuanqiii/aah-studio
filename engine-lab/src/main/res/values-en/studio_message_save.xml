@@ -1,0 +1,14 @@
+<resources>
+    <string name="studio_message_save">Save</string>
+    <string name="studio_message_save_to">Save message</string>
+    <string name="studio_message_mark">Bookmark original</string>
+    <string name="studio_message_unmark">Remove bookmark</string>
+    <string name="studio_message_mark_hint">Keep a bookmark in this conversation to return to the original message.</string>
+    <string name="studio_message_unmark_hint">Remove only this bookmark. The message and any saved templates stay unchanged.</string>
+    <string name="studio_message_as_template">Save as template</string>
+    <string name="studio_message_template_hint">Copy the text to the prompt library. Edit before saving; reuse it across workspaces.</string>
+    <string name="studio_message_save_back">Back</string>
+    <string name="studio_message_template_editor">Save as prompt template</string>
+    <string name="studio_message_template_saved">Saved to the prompt library</string>
+    <string name="studio_message_bookmarks_empty">Long-press a question or reply and choose Save → Bookmark original to find it here later.</string>
+</resources>

@@ -1,4 +1,5 @@
 """Run the opted-in Studio UI tests on one disposable, model-free Android 15 emulator."""
+import argparse
 from pathlib import Path
 import re
 import secrets
@@ -107,9 +108,12 @@ def screenshots(token, profile, size):
     return names
 
 
-def exercise(profile, cases, size, density, width, extra_shots):
+SHARED_SHOTS = {"draft", "tools", "approval-draft", "reasoning", "task-list", "settings-current-theme"}
+
+
+def exercise(profile, cases, size, density, width, extra_shots, *, save_fixture=False):
     token = f"{profile}-{secrets.token_hex(4)}"
-    log = OUTPUT / f"{profile}.log"
+    log = OUTPUT / ("message-save.log" if save_fixture else f"{profile}.log")
     configure(size, density, width, log)
     await_launcher()
     selection = ",".join("dev.aah." + case for case in cases)
@@ -117,22 +121,29 @@ def exercise(profile, cases, size, density, width, extra_shots):
         result = subprocess.run([
             "adb", "-e", "shell", "am", "instrument", "-w", "-r", "-e", "class", selection,
             "-e", "studioUi", "true", "-e", "studioUiEmpty", "true", "-e", "studioUiShots", "true",
-            "-e", "studioCiProfile", token, RUNNER,
+            "-e", "studioCiProfile", token, *(["-e", "studioSaveFixture", "true"] if save_fixture else []), RUNNER,
         ], stdout=out, stderr=subprocess.STDOUT, timeout=480)
     seen = screenshots(token, profile, size)
     result.check_returncode()
     check_instrumentation(log.read_text(encoding="utf-8"), len(cases), selection.split(","))
-    required = {"draft", "tools", "approval-draft", "reasoning", "task-list", "settings-current-theme"}
+    required = set() if save_fixture else SHARED_SHOTS
     if missing := (required | extra_shots) - seen:
         raise ValueError(f"Missing {profile} screenshots: {sorted(missing)}")
     print(f"- {profile} · {size} · {len(cases)} interaction tests passed · {len(seen)} screenshots")
 
 
-if __name__ == "__main__":
+def main(*, save_fixture=False):
     if shell("getprop", "ro.kernel.qemu") != "1" or shell("getprop", "ro.product.cpu.abi") != "x86_64":
         raise SystemExit("A disposable x86_64 emulator is required")
     OUTPUT.mkdir(parents=True, exist_ok=True)
     shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
+    if save_fixture:
+        # This mode runs alone, on the separate CI AVD; a regular invocation
+        # never seeds history. The fixture itself still refuses existing data.
+        exercise("phone", ["StudioMessageSaveDeviceTest#bookmarkAndTemplateAreSeparateDestinationsForTheSameMessage"],
+                 "1080x2340", "440", 393, {"message-actions-save", "message-save-choices"}, save_fixture=True)
+        return
+
     failures = []
     for args in [
         ("phone", PHONE, "1080x2340", "440", 393,
@@ -145,3 +156,8 @@ if __name__ == "__main__":
             failures.append(f"{args[0]}: {error}")
     if failures:
         raise SystemExit("\n".join(failures))
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--message-save", action="store_true", help="Run only the fresh-AVD message save scenario")
+    main(save_fixture=cli.parse_args().message_save)
