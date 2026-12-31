@@ -69,8 +69,14 @@ class StudioDeskLayoutTest {
         val horizontal = anchor.settle(Offset(0f, 0f), IntSize(900, 0))
         assertEquals(StudioDockAnchor(false, .75f), horizontal)
         assertEquals(anchor, anchor.settle(Offset.Zero, IntSize.Zero))
-        val saved = with(StudioDockAnchor.Saver) { SaverScope { true }.save(horizontal) }
-        val restored = requireNotNull(StudioDockAnchor.Saver.restore(requireNotNull(saved)))
-        assertEquals(Offset(0f, 225f), restored.offset(IntSize(1200, 300)))
+        for (sidebar in listOf(null, false, true)) {
+            val placement = StudioDeskPlacement(anchor)
+            placement.dock = horizontal
+            placement.expanded = sidebar
+            val saved = with(StudioDeskPlacement.Saver) { SaverScope { true }.save(placement) }
+            val restored = requireNotNull(StudioDeskPlacement.Saver.restore(requireNotNull(saved)))
+            assertEquals(Offset(0f, 225f), restored.dock.offset(IntSize(1200, 300)))
+            assertEquals(sidebar, restored.expanded)
+        }
     }
 }

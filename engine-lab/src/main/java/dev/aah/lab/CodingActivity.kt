@@ -148,6 +148,7 @@ open class CodingActivity : ComponentActivity() {
             StudioTheme(wallpaperShowing = wallpaperWindow.showing) {
                 StudioSystemBars(window)
                 val wide = LocalConfiguration.current.screenWidthDp >= 600
+                val deskPlacement = rememberSaveable(saver = StudioDeskPlacement.Saver) { StudioDeskPlacement() }
                 var deskTab by rememberSaveable { mutableStateOf(DeskTab.SESSION) }
                 val page = if (deskTab == DeskTab.SESSION) StudioPage.SESSION else StudioPage.PROJECTS
                 var drafting by rememberSaveable { mutableStateOf(false) }
@@ -278,7 +279,7 @@ open class CodingActivity : ComponentActivity() {
                 }
                 val inputKey = draftKey(namespace, displayedRecord?.sessionId)
                 val draft by remember(inputKey) { derivedStateOf { drafts[inputKey] } }
-                var composerExpanded by rememberSaveable(inputKey) { mutableStateOf(false) }
+                var composerExpanded by key(inputKey) { rememberSaveable { mutableStateOf(false) } }
                 val task = draft.text
                 val quote = draft.quote
                 fun changeTask(text: String) { drafts[inputKey] = drafts[inputKey].copy(text = text) }
@@ -924,6 +925,7 @@ open class CodingActivity : ComponentActivity() {
                 ) {
                     if (wide) {
                         StudioDeskFrame(
+                            placement = deskPlacement,
                             allowFold = !privateSurface,
                             projectName = project.name.takeIf { project.uri != null }, taskTitle = title,
                             target = target, targets = targets, panel = panel, overlays = overlays,

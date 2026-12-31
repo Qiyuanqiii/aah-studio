@@ -33,6 +33,7 @@ PHONE = [
     "StudioThemeDeviceTest#advancedPhotoAndSystemControlsKeepBothCropsAndEffects",
 ] + SHARED
 TABLET = [
+    "StudioDeskDockDeviceTest#cancellingProjectCreationKeepsTheSelectedTaskGroup",
     "StudioDeskDockDeviceTest#dockingAndFoldingKeepTheSameDraftAndReachableActions",
     "StudioInteractionPolishDeviceTest#wideComposerResizesWithoutLosingDraftOrCoveringActions",
     "StudioNavigationDeviceTest#wideSettingsKeepTheSelectedSectionInTheRail",

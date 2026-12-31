@@ -39,7 +39,6 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -136,11 +135,18 @@ internal data class StudioDockAnchor(val atEnd: Boolean = false, val fraction: F
         if (travel.width == 0) atEnd else point.x >= travel.width / 2f,
         if (travel.height == 0) fraction else (point.y / travel.height).coerceIn(0f, 1f),
     )
+}
+
+/** Preserve the user's placement when the phone layout temporarily replaces the desk. */
+@Stable
+internal class StudioDeskPlacement(anchor: StudioDockAnchor = StudioDockAnchor(), sidebar: Boolean? = null) {
+    var dock by mutableStateOf(anchor)
+    var expanded by mutableStateOf(sidebar)
 
     companion object {
-        val Saver = listSaver<StudioDockAnchor, Any>(
-            save = { listOf(it.atEnd, it.fraction) },
-            restore = { StudioDockAnchor(it[0] as Boolean, it[1] as Float) },
+        val Saver = listSaver<StudioDeskPlacement, Any?>(
+            save = { listOf(it.dock.atEnd, it.dock.fraction, it.expanded) },
+            restore = { StudioDeskPlacement(StudioDockAnchor(it[0] as Boolean, it[1] as Float), it[2] as Boolean?) },
         )
     }
 }
@@ -152,6 +158,7 @@ internal fun studioDockDrag(point: Offset, delta: Offset, travel: IntSize, rtl: 
 
 @Composable
 internal fun StudioDeskFrame(
+    placement: StudioDeskPlacement,
     projectName: String?,
     taskTitle: String,
     target: String,
@@ -182,8 +189,7 @@ internal fun StudioDeskFrame(
 ) {
     val colors = MaterialTheme.colorScheme
     val name = projectName?.takeIf { it.isNotBlank() }
-    var dock by rememberSaveable(stateSaver = StudioDockAnchor.Saver) { mutableStateOf(StudioDockAnchor()) }
-    var expanded by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val dock = placement.dock
     Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = colors.onSurface) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val layout = StudioDeskLayout(maxWidth, maxHeight)
@@ -193,7 +199,7 @@ internal fun StudioDeskFrame(
                 WindowInsets.ime.getBottom(density) == 0
             val permanentSidebar = layout.sidebarWidth > 0.dp
             // A fresh workspace has no recent list. Once toggled, keep the user's choice.
-            val showSidebar = permanentSidebar && (expanded ?: (taskTitle.isNotBlank() || sessions.isNotEmpty()))
+            val showSidebar = permanentSidebar && (placement.expanded ?: (taskTitle.isNotBlank() || sessions.isNotEmpty()))
             // The permanent rail has no drawer anchors. Do not carry its zero offset into a narrow window.
             val drawer = key(permanentSidebar) { rememberDrawerState(DrawerValue.Closed) }
             val scope = rememberCoroutineScope()
@@ -220,7 +226,7 @@ internal fun StudioDeskFrame(
                         if (drafting) onRestore() else onTab(DeskTab.SESSION)
                     },
                     onNew = { closeDrawer(); onNew() },
-                    onCreate = { closeDrawer(); onReturn(); onCreate() },
+                    onCreate = { closeDrawer(); onCreate() },
                     onOpen = { closeDrawer(); onOpen() },
                     onSettings = { closeDrawer(); onSettings() },
                     onTasks = { closeDrawer(); onTasks() },
@@ -275,9 +281,9 @@ internal fun StudioDeskFrame(
                     }
                     if (layout.dock) {
                         DeskDock(
-                            dock, layout.travel(viewport, density), onMove = { dock = it }, expanded = showSidebar && !folded,
+                            dock, layout.travel(viewport, density), onMove = { placement.dock = it }, expanded = showSidebar && !folded,
                             onToggle = {
-                                if (permanentSidebar) expanded = folded || !showSidebar else openDrawer()
+                                if (permanentSidebar) placement.expanded = folded || !showSidebar else openDrawer()
                                 folded = false
                             },
                             panel = panel?.first, draft = hasDraft(null), enabled = canChangeProject,

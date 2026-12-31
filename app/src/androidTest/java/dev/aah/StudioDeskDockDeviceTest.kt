@@ -1,5 +1,8 @@
 package dev.aah
 
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
@@ -20,6 +23,39 @@ import kotlin.math.abs
 /** Opt in on a fresh, isolated tablet emulator. No provider calls or external activity. */
 @RunWith(AndroidJUnit4::class)
 class StudioDeskDockDeviceTest : StudioUiFixture() {
+    @Test fun cancellingProjectCreationKeepsTheSelectedTaskGroup() {
+        val screen = app.resources.configuration
+        assumeTrue(args.getString("studioUiEmpty") == "true")
+        assumeTrue(screen.screenWidthDp >= 940 && screen.screenHeightDp >= 520)
+        withStudio {
+            val tasks = app.getString(R.string.studio_home_tasks)
+            tap(app.getString(R.string.studio_open_navigation))
+            tap(tasks)
+            find(tasks) { it.isHeading }
+            click("等我处理")
+            target("等我处理", selected = true)
+            val launches = mutableListOf<String?>()
+            val monitor = object : Instrumentation.ActivityMonitor() {
+                override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult {
+                    launches += intent.action
+                    return Instrumentation.ActivityResult(Activity.RESULT_CANCELED, null)
+                }
+            }
+            instrumentation.addMonitor(monitor)
+            try {
+                click(app.getString(R.string.studio_home_new_project))
+                instrumentation.waitForIdleSync()
+                assertEquals(listOf(Intent.ACTION_OPEN_DOCUMENT_TREE), launches)
+                find(tasks) { it.isHeading }
+                settledBounds("等我处理") { it.isSelected }
+                back()
+                find(app.getString(R.string.studio_home_task_input)) { it.control()?.isEditable == true }
+            } finally {
+                instrumentation.removeMonitor(monitor)
+            }
+        }
+    }
+
     @Test fun dockingAndFoldingKeepTheSameDraftAndReachableActions() {
         val screen = app.resources.configuration
         assumeTrue(args.getString("studioUiEmpty") == "true")
