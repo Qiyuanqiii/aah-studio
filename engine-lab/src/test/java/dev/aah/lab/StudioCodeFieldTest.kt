@@ -5,6 +5,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.CommitTextCommand
 import androidx.compose.ui.text.input.DeleteSurroundingTextCommand
+import androidx.compose.ui.text.input.DeleteSurroundingTextInCodePointsCommand
 import androidx.compose.ui.text.input.EditCommand
 import androidx.compose.ui.text.input.EditProcessor
 import androidx.compose.ui.text.input.FinishComposingTextCommand
@@ -102,7 +103,7 @@ class StudioCodeFieldTest {
         }
     }
 
-    @Test fun insertionWithInternalCursorOrExplicitReplacementIsNotReplayedAsAPlainCommit() {
+    @Test fun insertionWithInternalCursorOrNonmatchingSelectionIsNotReplayedAsAPlainCommit() {
         val initial = TextFieldValue("a\r\nb", TextRange(3))
         val ime = EditProcessor()
         fun stale(): StudioCodeEdits {
@@ -114,7 +115,7 @@ class StudioCodeFieldTest {
         val batch = ime.apply(listOf(CommitTextCommand("xy", 1), SetSelectionCommand(3, 3)))
         assertSame(batch, insertion.apply(batch))
         val selection = stale()
-        selection.apply(ime.apply(listOf(SetSelectionCommand(0, 1))))
+        selection.apply(ime.apply(listOf(SetSelectionCommand(0, 2))))
         val replacingSelection = ime.apply(listOf(CommitTextCommand("xyz", 0)))
         assertSame(replacingSelection, selection.apply(replacingSelection))
     }
@@ -272,6 +273,117 @@ class StudioCodeFieldTest {
         assertEquals("abcdef", trace.expected.text)
     }
 
+    @Test fun removingOneResidualAfterSeveralCorrectionsDoesNotRestoreTheOthers() {
+        val orders = listOf("bcd", "bdc", "cbd", "cdb", "dbc", "dcb")
+        for (order in orders) for (directions in 0..7) for (removalOrder in orders) {
+            val initial = TextFieldValue("a\r\nb\r\nc\r\nd", TextRange(0))
+            val ime = EditProcessor().also { it.reset(initial, null) }
+            val edits = StudioCodeEdits(initial)
+            var rawValue = initial
+            fun send(command: EditCommand): TextFieldValue {
+                rawValue = ime.apply(listOf(command))
+                return edits.apply(rawValue)
+            }
+            fun move(marker: Char, adjustment: Int = 0) {
+                val p = rawValue.text.indexOf(marker) + adjustment
+                send(SetSelectionCommand(p, p))
+            }
+            for ((i, marker) in order.withIndex()) {
+                val backward = directions and (1 shl i) != 0
+                move(marker, if (backward) 0 else -2)
+                send(if (backward) backspace else forwardDelete)
+            }
+            assertEquals("abcd", edits.accepted.text)
+            for (marker in removalOrder) {
+                val backward = directions and (1 shl order.indexOf(marker)) != 0
+                move(marker, if (backward) 0 else -1)
+                assertEquals(TextFieldValue("abcd", TextRange(marker - 'a')),
+                    send(if (backward) backspace else forwardDelete))
+            }
+            assertEquals("abcd", rawValue.text)
+            move('c')
+            assertEquals(TextFieldValue("ab!cd", TextRange(3)), send(CommitTextCommand("!", 1)))
+        }
+    }
+
+    @Test fun separateExactSelectionReplacementDoesNotRestoreStaleBreaks() {
+        for (reverse in listOf(false, true)) for (replacement in listOf("", "X", "🚀", "字")) {
+            val trace = CorrectionTrace("a\r\nbcde🚀\r\nf", 3)
+            trace.send(backspace)
+            trace.select('f')
+            trace.send(backspace)
+            trace.select(if (reverse) 'e' else 'd', if (reverse) 'd' else 'e')
+            trace.send(CommitTextCommand(replacement, 1))
+            assertEquals("abc${replacement}e🚀f", trace.expected.text)
+            // A separate selection of a whole supplementary character is also exact.
+            val rawEmoji = trace.source.text.indexOf("🚀", trace.source.text.indexOf('e'))
+            val acceptedEmoji = trace.expected.text.indexOf("🚀", trace.expected.text.indexOf('e'))
+            trace.send(SetSelectionCommand(rawEmoji + 2, rawEmoji),
+                SetSelectionCommand(acceptedEmoji + 2, acceptedEmoji))
+            trace.send(CommitTextCommand("", 1))
+            assertEquals("abc${replacement}ef", trace.expected.text)
+        }
+    }
+
+    @Test fun directionalDeletionAfterRelativeCommitUsesDisplayedCaret() {
+        for (compose in listOf(false, true)) {
+            val backward = CorrectionTrace("az\r\nb", 4)
+            backward.send(backspace)
+            if (compose) {
+                backward.send(SetComposingTextCommand("X", -1))
+                backward.send(FinishComposingTextCommand())
+            } else backward.send(CommitTextCommand("X", -1))
+            backward.send(backspace)
+            assertEquals(TextFieldValue("zXb", TextRange(0)), backward.expected)
+            backward.send(CommitTextCommand("!", 1))
+            assertEquals("!zXb", backward.expected.text)
+
+            val forward = CorrectionTrace("az\r\nby", 2)
+            forward.send(forwardDelete)
+            if (compose) {
+                forward.send(SetComposingTextCommand("X", 2))
+                forward.send(FinishComposingTextCommand())
+            } else forward.send(CommitTextCommand("X", 2))
+            forward.send(forwardDelete)
+            assertEquals(TextFieldValue("azXb", TextRange(4)), forward.expected)
+            forward.send(CommitTextCommand("!", 1))
+            assertEquals("azXb!", forward.expected.text)
+        }
+    }
+
+    @Test fun ambiguousResidualAndUnicodeDirectionalDeletionsKeepAcceptedText() {
+        val residual = beforeImeReset("abc\r\nxyz", 5)
+        val corrected = residual(backspace)
+        assertEquals(TextFieldValue("abcxyz", TextRange(3)), corrected)
+        // The raw range contains both a visible character and an already-removed
+        // CR. It cannot tell us to delete one or two visible characters.
+        assertEquals(corrected, residual(DeleteSurroundingTextCommand(2, 0)))
+
+        val selectedResidual = beforeImeReset("a\r\nb\r\nc", 3)
+        selectedResidual(backspace)
+        selectedResidual(SetSelectionCommand(5, 5))
+        selectedResidual(backspace)
+        val correctedSelection = selectedResidual(SetSelectionCommand(3, 4))
+        assertEquals(TextFieldValue("abc", TextRange(2)), correctedSelection)
+        assertEquals(correctedSelection, selectedResidual(CommitTextCommand("", 1)))
+
+        fun unicodeDeletion(command: EditCommand): Pair<TextFieldValue, TextFieldValue> {
+            val initial = TextFieldValue("a🚀z\r\nb", TextRange(6))
+            val ime = EditProcessor().also { it.reset(initial, null) }
+            val edits = StudioCodeEdits(initial)
+            edits.apply(ime.apply(listOf(backspace)))
+            val before = edits.apply(ime.apply(listOf(CommitTextCommand("X", -1))))
+            assertEquals(TextFieldValue("a🚀zXb", TextRange(3)), before)
+            val raw = ime.apply(listOf(command))
+            // One raw ASCII unit could be a UTF-16 unit or a complete code point;
+            // the displayed preceding character is a two-unit emoji.
+            assertEquals(before, edits.apply(raw))
+            return raw to before
+        }
+        assertEquals(unicodeDeletion(DeleteSurroundingTextCommand(1, 0)),
+            unicodeDeletion(DeleteSurroundingTextInCodePointsCommand(1, 0)))
+    }
+
     @Test fun opaqueSnapshotAfterMultipleCorrectionsResynchronizesTheOffsetMap() {
         val initial = TextFieldValue("a\rb\rc", TextRange(2))
         val ime = EditProcessor()
@@ -397,7 +509,7 @@ class StudioCodeFieldTest {
         assertEquals(TextFieldValue("aZd", TextRange(0)), send(CommitTextCommand("Z", -1)))
     }
 
-    @Test fun explicitSelectionsAndOpaqueComposingBatchesPassThrough() {
+    @Test fun verifiedSelectedCompositionReplaysButOpaqueComposingBatchesPassThrough() {
         val initial = TextFieldValue("a\r\nb", TextRange(3))
         val ime = EditProcessor()
         fun stale(): StudioCodeEdits {
@@ -407,7 +519,7 @@ class StudioCodeFieldTest {
         val edits = stale()
         edits.apply(ime.apply(listOf(SetSelectionCommand(0, 1))))
         val selected = ime.apply(listOf(SetComposingTextCommand("x", 1)))
-        assertSame(selected, edits.apply(selected))
+        assertEquals(TextFieldValue("xb", TextRange(1), TextRange(0, 1)), edits.apply(selected))
 
         // Another visible range changed in this callback, not the verified old caret.
         val batchEdits = stale()

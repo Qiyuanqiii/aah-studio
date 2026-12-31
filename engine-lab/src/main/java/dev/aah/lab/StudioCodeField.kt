@@ -411,19 +411,22 @@ internal class StudioCodeEdits(initial: TextFieldValue) {
         )
     }
 
-    // SetComposingText and CommitText replace the active composition, or insert at the caret.
-    // A TextFieldValue has no command history: do not infer a replacement for an explicit
-    // selection, a composition crossing our correction, or a change outside this exact span.
+    // SetComposingText and CommitText replace the active composition or the prior
+    // selection. A nonempty selected span is eligible only when both snapshots
+    // already contain that exact corresponding selection, not after a guessed batch.
     private fun replacementAfterCorrection(next: TextFieldValue): CodeEditReplay? {
-        if (!raw.selection.collapsed || !accepted.selection.collapsed || !next.selection.collapsed) return null
-        // Without an active composition the only verifiable replacement is an insertion.
-        // Deletions use the more conservative range-mapping rule below.
-        if (raw.composition == null && next.text.length <= raw.text.length) return null
+        if (!next.selection.collapsed) return null
+        val explicit = !raw.selection.collapsed && raw.composition == null && accepted.composition == null &&
+            mapOffset(raw.selection.start) == accepted.selection.start &&
+            mapOffset(raw.selection.end) == accepted.selection.end &&
+            (accepted.selection.collapsed || raw.selection.reversed == accepted.selection.reversed)
+        if (!explicit && (!raw.selection.collapsed || !accepted.selection.collapsed)) return null
+        // Without a composition or verified selection the only replacement is an insertion.
+        // Directional deletions use the more conservative range-mapping rule below.
+        if (!explicit && raw.composition == null && next.text.length <= raw.text.length) return null
         val oldSpan = raw.composition ?: raw.selection
         val target = accepted.composition ?: accepted.selection
-        if ((raw.composition == null) != (accepted.composition == null) ||
-            oldSpan.length != target.length ||
-            !raw.text.regionMatches(oldSpan.min, accepted.text, target.min, oldSpan.length)) return null
+        if ((raw.composition == null) != (accepted.composition == null)) return null
 
         val start = oldSpan.min
         val suffix = raw.text.length - oldSpan.max
@@ -432,6 +435,16 @@ internal class StudioCodeEdits(initial: TextFieldValue) {
         if (end < start || !next.text.regionMatches(0, raw.text, 0, start) ||
             !next.text.regionMatches(end, raw.text, oldSpan.max, suffix) ||
             composing != null && (composing.min != start || composing.max != end)) return null
+        val matching = oldSpan.length == target.length &&
+            raw.text.regionMatches(start, accepted.text, target.min, oldSpan.length)
+        if (!matching) {
+            // A separately selected stale range can be cleared just like a stale
+            // directional deletion. It is not evidence to remove any visible text.
+            if (explicit && end == start && composing == null && next.selection.start == start)
+                return CodeEditReplay(accepted, CodeEditSpan(start, oldSpan.max, 0),
+                    CodeEditSpan(target.min, target.min, 0))
+            return null
+        }
         // A single CommitText/SetComposingText places its cursor at/before the start
         // or at/after the end. A strictly internal cursor proves another operation
         // (for example, a batched SetSelection). Do not replay such a snapshot.
@@ -458,23 +471,43 @@ internal class StudioCodeEdits(initial: TextFieldValue) {
         val start = raw.selection.start
         val end = next.selection.start
         val text = accepted.text
-        // A second key press and clearing the residual CR or LF can produce identical snapshots.
-        // Never infer a deletion of adjacent text from a character we already removed.
-        if (next.text == text || count >= 0 || start != end && start + count != end) return null
+        if (count >= 0 || start != end && start + count != end) return null
         val until = end - count
         if (!raw.unchangedOutside(end, until, next)) return null
         val rawEdit = CodeEditSpan(end, until, 0)
-        if (raw.text.splitsPair(end) || raw.text.splitsPair(until)) {
-            val caret = accepted.selection.start
-            return CodeEditReplay(accepted, rawEdit, CodeEditSpan(caret, caret, 0))
-        }
-        // Verify the source range in literal UTF-16 coordinates. Snapping a deletion
-        // endpoint inside a CRLF would prevent preserveCodeLineBreaks from seeing it.
+        // Verify the source range in literal UTF-16 coordinates. Snapping an endpoint
+        // inside a CRLF would hide the half-deletion from lineBreakCorrection.
         val from = mapOffset(end)
         val to = mapOffset(until)
-        if (to - from != until - end || !text.regionMatches(from, raw.text, end, to - from)) return null
-        return CodeEditReplay(TextFieldValue(text.removeRange(from, to), TextRange(from)),
-            rawEdit, CodeEditSpan(from, to, 0))
+        fun keepAccepted() = CodeEditReplay(accepted, rawEdit, CodeEditSpan(from, from, 0))
+        // A second key press and clearing the residual CR or LF can be indistinguishable.
+        // If that raw range is already absent (or no longer matches an exact visible
+        // range), absorb the observed raw deletion without reviving old corrections.
+        if (raw.text.splitsPair(end) || raw.text.splitsPair(until) ||
+            to - from != until - end || !text.regionMatches(from, raw.text, end, to - from))
+            return keepAccepted()
+
+        val caret = accepted.selection.start
+        val backward = start != end
+        val first = if (backward) (caret + count).coerceAtLeast(0) else caret
+        val last = if (backward) caret else (caret.toLong() - count).coerceAtMost(text.length.toLong()).toInt()
+        if (first == last) return keepAccepted()
+        if (first != from || last != to) {
+            // The previous verified relative IME cursor may not be a corresponding
+            // document offset. Replay the observed direction/width at the displayed
+            // caret, but never infer a wider keypress from a clipped callback.
+            // An absolute cursor snapped out of a CRLF/surrogate is not such a cursor.
+            if (caret == position(start) || text.splitsPair(first) || text.splitsPair(last))
+                return keepAccepted()
+            // Code-point and UTF-16 deletion commands can yield the same raw callback.
+            // When the target differs, do not guess across a surrogate pair.
+            val sameUnits = last - first == until - end &&
+                text.regionMatches(first, raw.text, end, until - end)
+            if (!sameUnits && ((end until until).any { Character.isSurrogate(raw.text[it]) } ||
+                    (first until last).any { Character.isSurrogate(text[it]) })) return keepAccepted()
+        }
+        return CodeEditReplay(TextFieldValue(text.removeRange(first, last), TextRange(first)),
+            rawEdit, CodeEditSpan(first, last, 0))
     }
 }
 
