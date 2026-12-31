@@ -114,13 +114,17 @@ def screenshots(token, profile, size):
 SHARED_SHOTS = {"draft", "tools", "approval-draft", "reasoning", "task-list", "settings-current-theme"}
 
 
-def exercise(profile, cases, size, density, width, extra_shots, *, save_fixture=False, surface_locale=None, callback_fixture=False):
+def exercise(profile, cases, size, density, width, extra_shots, *, save_fixture=False, surface_locale=None,
+             callback_fixture=False, find_content_dp=None):
     if surface_locale is not None and (not save_fixture or surface_locale not in {"en-US", "zh-CN"}):
         raise ValueError("Locale evidence requires the isolated message fixture")
     if callback_fixture and not surface_locale:
         raise ValueError("Callback evidence requires a host locale")
+    if find_content_dp is not None and (not surface_locale or callback_fixture or not 0 < find_content_dp < width):
+        raise ValueError("Find layout evidence requires a separate locale fixture with a content width")
     token = f"{profile}-{secrets.token_hex(4)}"
-    log = OUTPUT / (f"callback-{surface_locale}.log" if callback_fixture else
+    log = OUTPUT / (f"find-{find_content_dp}dp.log" if find_content_dp is not None else
+                    f"callback-{surface_locale}.log" if callback_fixture else
                     f"surface-{surface_locale}.log" if surface_locale else
                     "message-save.log" if save_fixture else f"{profile}.log")
     configure(size, density, width, log)
@@ -132,7 +136,8 @@ def exercise(profile, cases, size, density, width, extra_shots, *, save_fixture=
             "-e", "studioUi", "true", "-e", "studioUiEmpty", "true", "-e", "studioUiShots", "true",
             "-e", "studioCiProfile", token, *(["-e", "studioSaveFixture", "true"] if save_fixture else []),
             *(["-e", "studioSurfaceLocale", surface_locale] if surface_locale else []),
-            *(["-e", "studioCallbackFixture", "true"] if callback_fixture else []), RUNNER,
+            *(["-e", "studioCallbackFixture", "true"] if callback_fixture else []),
+            *(["-e", "studioFindContentDp", str(find_content_dp)] if find_content_dp is not None else []), RUNNER,
         ], stdout=out, stderr=subprocess.STDOUT, timeout=480)
     seen = screenshots(token, profile, size)
     result.check_returncode()
@@ -167,7 +172,15 @@ def main(*, save_fixture=False):
             for tag in ("en-US", "zh-CN"):
                 shell("cmd", "locale", "set-app-locales", "dev.aah", "--locales", tag)
                 lang = tag.split("-")[0]
-                shots = {f"locale-{lang}-{part}" for part in ("appearance", "message-actions", "save-destinations", "native-selection", "native-quote-toolbar", "selection-draft", "selection-removed", "clipped-selection-feedback")}
+                if lang == "zh":
+                    # At 2 px/dp the frame insets and the 560dp content threshold are exact.
+                    # The normal locale run following these restores the phone for receipt tests.
+                    for width in (591, 592, 599):
+                        content = width - 32
+                        exercise("phone", ["StudioMessageSaveDeviceTest#conversationFindUsesTheAvailableDialogWidth"],
+                                 f"{width * 2}x2400", "320", width, {f"find-{content}dp"},
+                                 save_fixture=True, surface_locale=tag, find_content_dp=content)
+                shots = {f"locale-{lang}-{part}" for part in ("appearance", "message-actions", "save-destinations", "native-selection", "native-quote-toolbar", "selection-draft", "selection-removed", "clipped-selection-feedback", "conversation-find")}
                 exercise("phone", ["StudioMessageSaveDeviceTest#localizedSurfacesKeepOriginalMessageText"],
                          "1080x2340", "440", 393, shots, save_fixture=True, surface_locale=tag)
                 if has_private_language_host():

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="studio_find_input">Search text</string>
+    <string name="studio_find_clear">Clear search</string>
+    <string name="studio_find_previous">Previous match</string>
+    <string name="studio_find_next">Next match</string>
+    <string name="studio_find_count">%1$d / %2$d</string>
+    <string name="studio_find_match_count">Match %1$d of %2$d</string>
+    <string name="studio_find_empty">Search your questions and AAH replies in this chat</string>
+    <string name="studio_find_no_results">No matches in this chat</string>
+    <string name="studio_find_read_failed">Could not load messages. Tap to retry.</string>
+    <string name="studio_find_updated">Message changed. Search again.</string>
+    <string name="studio_find_question">Your question</string>
+    <string name="studio_find_reply">AAH reply</string>
+    <string name="studio_find_excerpt">Excerpt</string>
+</resources>
