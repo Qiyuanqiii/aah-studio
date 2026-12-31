@@ -83,6 +83,58 @@ class StudioCodeFieldTest {
         }
     }
 
+    @Test fun plainCommitBeforeAndAfterCompositionPreservesRelativeCursor() {
+        for ((caret, remove) in listOf(3 to backspace, 1 to forwardDelete)) {
+            val compositionCursors = listOf<Int?>(null, -1, 2)
+            for (compositionCursor in compositionCursors) for (cursor in -5..5) {
+                val send = beforeImeReset("a\r\nb", caret)
+                val reference = EditProcessor()
+                reference.reset(send(remove), null)
+                val prefix = if (compositionCursor == null) emptyList() else listOf(
+                    SetComposingTextCommand("n", compositionCursor), FinishComposingTextCommand())
+                val commands = prefix + listOf(CommitTextCommand("!", cursor),
+                    CommitTextCommand("🙂", -1), CommitTextCommand("字", 2), CommitTextCommand("z", 1))
+                for (command in commands) {
+                    assertEquals("caret=$caret compositionCursor=$compositionCursor command=$command",
+                        reference.apply(listOf(command)), send(command))
+                }
+            }
+        }
+    }
+
+    @Test fun insertionWithInternalCursorOrExplicitReplacementIsNotReplayedAsAPlainCommit() {
+        val initial = TextFieldValue("a\r\nb", TextRange(3))
+        val ime = EditProcessor()
+        fun stale(): StudioCodeEdits {
+            ime.reset(initial, null)
+            return StudioCodeEdits(initial).also { it.apply(ime.apply(listOf(backspace))) }
+        }
+        val insertion = stale()
+        // No single CommitText places the cursor strictly inside its inserted text.
+        val batch = ime.apply(listOf(CommitTextCommand("xy", 1), SetSelectionCommand(3, 3)))
+        assertSame(batch, insertion.apply(batch))
+        val selection = stale()
+        selection.apply(ime.apply(listOf(SetSelectionCommand(0, 1))))
+        val replacingSelection = ime.apply(listOf(CommitTextCommand("xyz", 0)))
+        assertSame(replacingSelection, selection.apply(replacingSelection))
+    }
+
+    @Test fun plainRelativeCommitKeepsAbsoluteSelectionCoordinatesAndNewlineCorrection() {
+        val send = beforeImeReset("abc\r\nxyz", 5)
+        send(backspace)
+        assertEquals(TextFieldValue("abcnxyz", TextRange(0)), send(CommitTextCommand("n", -3)))
+        assertEquals(TextFieldValue("abcnxyz", TextRange(2, 6)), send(SetSelectionCommand(2, 7)))
+
+        val newline = beforeImeReset("a\rb\rc", 2)
+        assertEquals(TextFieldValue("a\r\r\nb\rc", TextRange(4)), newline(CommitTextCommand("\n", 1)))
+        assertEquals(TextFieldValue("a\r\r\nb\rc", TextRange(6)), newline(SetSelectionCommand(5, 5)))
+        // This replay itself needs another line-ending correction; its corrected caret
+        // (not the intermediate replacement end) is the new anchor.
+        assertEquals(TextFieldValue("a\r\r\nb\r\r\nc", TextRange(8)), newline(CommitTextCommand("\n", 1)))
+        assertEquals(TextFieldValue("a\r\r\nb\r\r\nc", TextRange(9)), newline(SetSelectionCommand(7, 7)))
+        assertEquals(TextFieldValue("a\r\r\nb\r\r\nc!", TextRange(10)), newline(CommitTextCommand("!", 1)))
+    }
+
     @Test fun compositionAndSelectionUpdatesBeforeImeResetUseCorrectedOffsets() {
         for ((caret, remove) in listOf(3 to backspace, 1 to forwardDelete)) {
             val send = beforeImeReset("a\r\nb", caret)

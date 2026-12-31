@@ -324,14 +324,15 @@ internal class StudioCodeEdits(initial: TextFieldValue) {
         if (stale && raw.text == next.text) {
             if (raw != next) accepted = selectionAfterCorrection(next)
         } else {
-            val composing = if (stale && (raw.composition != null || accepted.composition != null ||
-                    next.composition != null)) composingEditAfterCorrection(next) else null
-            val input = if (stale) composing?.value ?: editAfterCorrection(next) else next
+            val replacement = if (stale) replacementAfterCorrection(next) else null
+            val input = if (stale) replacement?.value ?: deletionAfterCorrection(next) else next
             accepted = if (input == null) next else preserveCodeLineBreaks(accepted, input)
-            // The composition's cursor can be relative rather than a corresponding
-            // document offset. Anchor later explicit selection updates to the edit span.
-            rawAnchor = composing?.rawEnd ?: next.selection.start
-            acceptedAnchor = composing?.acceptedEnd ?: accepted.selection.start
+            // An IME cursor can be relative rather than a corresponding document offset.
+            // Anchor later explicit selections to the verified edit span, unless this
+            // edit itself caused another line-ending correction.
+            val anchor = replacement?.takeIf { it.value.text == accepted.text }
+            rawAnchor = anchor?.rawEnd ?: next.selection.start
+            acceptedAnchor = anchor?.acceptedEnd ?: accepted.selection.start
         }
         raw = next
         return accepted
@@ -362,13 +363,16 @@ internal class StudioCodeEdits(initial: TextFieldValue) {
         )
     }
 
-    private data class ComposingReplay(val value: TextFieldValue, val rawEnd: Int, val acceptedEnd: Int)
+    private data class ReplacementReplay(val value: TextFieldValue, val rawEnd: Int, val acceptedEnd: Int)
 
     // SetComposingText and CommitText replace the active composition, or insert at the caret.
     // A TextFieldValue has no command history: do not infer a replacement for an explicit
     // selection, a composition crossing our correction, or a change outside this exact span.
-    private fun composingEditAfterCorrection(next: TextFieldValue): ComposingReplay? {
+    private fun replacementAfterCorrection(next: TextFieldValue): ReplacementReplay? {
         if (!raw.selection.collapsed || !accepted.selection.collapsed || !next.selection.collapsed) return null
+        // Without an active composition the only verifiable replacement is an insertion.
+        // Deletions use the more conservative range-mapping rule below.
+        if (raw.composition == null && next.text.length <= raw.text.length) return null
         val oldSpan = raw.composition ?: raw.selection
         val target = accepted.composition ?: accepted.selection
         if ((raw.composition == null) != (accepted.composition == null) ||
@@ -382,35 +386,33 @@ internal class StudioCodeEdits(initial: TextFieldValue) {
         if (end < start || !next.text.regionMatches(0, raw.text, 0, start) ||
             !next.text.regionMatches(end, raw.text, oldSpan.max, suffix) ||
             composing != null && (composing.min != start || composing.max != end)) return null
+        // A single CommitText/SetComposingText places its cursor at/before the start
+        // or at/after the end. A strictly internal cursor proves another operation
+        // (for example, a batched SetSelection). Do not replay such a snapshot.
+        if (next.selection.start > start && next.selection.start < end) return null
 
         val text = accepted.text.replaceRange(target.min, target.max, next.text.substring(start, end))
-        // A composing replacement's cursor position is relative to its replacement, not
+        // The IME cursor position is relative to its replacement, not
         // an absolute position in the stale document. Count the UTF-16 displacement
         // from the verified start even when the cursor passes over the old CR or LF.
         // If the stale IME clipped at its document edge, the command's original distance
         // is not recoverable; carry only the observed displacement, then clamp again.
         val cursor = (target.min.toLong() + next.selection.start - start).coerceIn(0L, text.length.toLong()).toInt()
         val targetEnd = target.min + (end - start)
-        return ComposingReplay(TextFieldValue(text, TextRange(cursor),
+        return ReplacementReplay(TextFieldValue(text, TextRange(cursor),
             composing?.let { TextRange(target.min, targetEnd) }), end, targetEnd)
     }
 
     // Only replay a verified change at the old caret.
-    private fun editAfterCorrection(next: TextFieldValue): TextFieldValue? {
+    private fun deletionAfterCorrection(next: TextFieldValue): TextFieldValue? {
         if (!raw.hasPlainCaret() || !accepted.hasPlainCaret() || !next.hasPlainCaret()) return null
         val count = next.text.length - raw.text.length
         val start = raw.selection.start
         val end = next.selection.start
-        val at = accepted.selection.start
         val text = accepted.text
-        if (count > 0) {
-            if (end != start + count || !raw.unchangedOutside(start, start, next)) return null
-            return TextFieldValue(text.replaceRange(at, at, next.text.substring(start, end)), TextRange(at + count))
-        }
-
         // A second key press and clearing the residual CR or LF can produce identical snapshots.
         // Never infer a deletion of adjacent text from a character we already removed.
-        if (next.text == text || count == 0 || start != end && start + count != end) return null
+        if (next.text == text || count >= 0 || start != end && start + count != end) return null
         val until = end - count
         if (!raw.unchangedOutside(end, until, next)) return null
         if (raw.text.splitsPair(end) || raw.text.splitsPair(until)) return accepted
