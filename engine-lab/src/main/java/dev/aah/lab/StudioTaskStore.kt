@@ -123,6 +123,8 @@ internal data class StudioTaskSummary(
     val match: String? = null,
 )
 
+internal data class StudioConversationHead(val changeId: String, val title: String, val updatedAtMillis: Long)
+
 internal data class StudioTaskRecord(
     val scope: StudioTaskScope,
     val task: String,
@@ -442,6 +444,12 @@ internal class StudioTaskStore @JvmOverloads constructor(
         read().summaries(scope)
     }
 
+    // A rename leaves the turn ID unchanged. Read the title and turn metadata together.
+    fun conversationHead(scope: StudioTaskScope, id: String): StudioConversationHead? = synchronized(lock) {
+        val state = read()
+        state.scoped(scope, id)?.let { StudioConversationHead(it.changeId, state.displayTitle(it), it.updatedAtMillis) }
+    }
+
     // Keep display preferences outside task records. Running jobs can still write older snapshots.
     fun updateConversation(scope: StudioTaskScope, id: String, pinned: Boolean? = null,
         title: String? = null): List<StudioTaskSummary> = synchronized(lock) {
@@ -708,8 +716,10 @@ internal class StudioTaskStore @JvmOverloads constructor(
         val latestSessionId: String?, val records: List<StudioTaskRecord>,
         val pins: Set<String> = emptySet(), val names: Map<String, String> = emptyMap(),
     ) {
+        fun displayTitle(record: StudioTaskRecord) = names[record.sessionId] ?: record.sessionTitle
+
         fun summaries(scope: StudioTaskScope) = records.filter { it.scope == scope }.map {
-            StudioTaskSummary(it.sessionId, names[it.sessionId] ?: it.sessionTitle, it.status,
+            StudioTaskSummary(it.sessionId, displayTitle(it), it.status,
                 it.updatedAtMillis, it.sessionId in pins, it.sessionTitle)
         }.sortedByDescending { it.pinned }
 
