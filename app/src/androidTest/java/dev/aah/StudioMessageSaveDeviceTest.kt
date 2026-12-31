@@ -141,6 +141,7 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             click(label("历史对话", "Conversation history"))
             click(ISOLATED)
             find(ISOLATED_REPLY) // A locale switch must not translate chat content.
+            checkConversationFind(::label, ::shot)
             openMessage(ISOLATED_REPLY)
             for (action in listOf(copy, label("引用整条消息", "Quote whole message"), save, label("分享", "Share"))) find(action)
             assertFalse(current().any { it.matches(label("Copy full text", "复制全文")) ||
@@ -258,6 +259,45 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             editDraft("")
             find(emptyHint)
         }
+    }
+
+    private fun checkConversationFind(label: (String, String) -> String, shot: (String) -> Unit) {
+        val title = label("搜索当前对话", "Search this chat")
+        val input = label("输入关键词", "Search text")
+        val empty = label("搜索这段对话中的提问和 AAH 回复", "Search your questions and AAH replies in this chat")
+        val first = label("第 1 处，共 2 处", "Match 1 of 2")
+        fun enter(query: String) {
+            val field = requireNotNull(find(input) { it.control()?.isEditable == true }.control())
+            assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query)
+            }))
+        }
+
+        click(title)
+        find(empty)
+        find(title)
+        enter("absent-in-this-fixture")
+        find(label("当前对话中没有匹配的内容", "No matches in this chat"))
+        click(label("清空搜索", "Clear search"))
+        find(empty)
+
+        enter("独立")
+        find(first)
+        find(label("我的提问", "Your question"))
+        find(ISOLATED)
+        val field = settledBounds("独立") { it.isEditable && it.isEnabled }
+        assertTrue("Match controls squeezed the search field",
+            field.width() >= app.resources.displayMetrics.widthPixels * 2 / 3)
+        click(label("上一处", "Previous match"))
+        find(label("第 2 处，共 2 处", "Match 2 of 2"))
+        find(label("AAH 回复", "AAH reply"))
+        find(ISOLATED_REPLY)
+        shot("conversation-find")
+        click(label("下一处", "Next match"))
+        find(first)
+        find(label("我的提问", "Your question"))
+        click(label("关闭", "Close"))
+        find(ISOLATED_REPLY)
     }
 
     private fun openMessage(text: String) {
