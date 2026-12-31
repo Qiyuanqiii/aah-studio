@@ -17,7 +17,7 @@ private const val MAX_REFERENCE_CHARS = 512
 private const val MAX_REFERENCES = 3 * MAX_OFFLINE_PREVIEW_ASSET_ENTRIES
 private val encodedSeparator = Regex("(?i)%2f|%5c")
 private val cssResource = Regex(
-    """(?i)\burl\(\s*(?:"([^"\\\r\n\f]{1,512})"|'([^'\\\r\n\f]{1,512})'|([^()\s'"]{1,512}))\s*\)|@import\s+(?:"([^"\\\r\n\f]{1,512})"|'([^'\\\r\n\f]{1,512})')""",
+    """(?i)\burl\(\s*(?:"([^"\\\r\n\f]{1,512})"|'([^'\\\r\n\f]{1,512})'|([^()\s'"]{1,512}))\s*\)|@import\s*(?:"([^"\\\r\n\f]{1,512})"|'([^'\\\r\n\f]{1,512})')""",
 )
 private val htmlAttributes = Regex("""([^\s/"'<>\x60=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+)))?""")
 
