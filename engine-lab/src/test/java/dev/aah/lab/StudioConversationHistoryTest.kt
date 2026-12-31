@@ -101,6 +101,15 @@ class StudioConversationHistoryTest {
         assertEquals(second, reopened.load())
     }
 
+    @Test fun searchSnippetUsesFirstLiteralMatchAndUtf16OffsetsAcrossCasePairs() = runBlocking {
+        // Deseret capital and small long I differ in the second UTF-16 code unit.
+        val reply = "𐐀xB" + "🧪".repeat(10) + "𐐀.B" + "z".repeat(60) + "𐐨.b"
+        add("search", reply)
+        val db = store()
+        val match = db.searchConversations(scope, db.recent(scope), "𐐨.b").single().match
+        assertEquals("…" + "🧪".repeat(9) + "𐐀.B" + "z".repeat(54) + "…", match)
+    }
+
     @Test fun searchSnippetDoesNotSplitEmojiAtEitherWindowEdge() = runBlocking {
         val reply = "😄" + "a".repeat(17) + "needle" + "b".repeat(53) + "😄"
         add("search", reply)

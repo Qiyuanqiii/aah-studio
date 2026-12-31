@@ -63,6 +63,48 @@ class StudioConversationFindTest {
         assertEquals(emptyList<Int>(), offsets("abc", ""))
         assertEquals(listOf(2, 6), offsets("🧪测试🧪测试", "测试"))
         assertEquals(listOf(2), offsets("AAaaAb", "aaab"))
+        assertEquals(listOf(2, 7), offsets("𐐀𐐀𐐀b𐐨𐐨B", "𐐨𐐨B"))
+    }
+
+    private fun observeReads(text: String, onRead: (Int) -> Unit) = object : CharSequence by text {
+        override fun get(index: Int): Char {
+            onRead(index)
+            return text[index]
+        }
+    }
+
+    @Test fun firstMatchSkipsRepeatedPrefixesAndStopsBeforeTheNextHit() = runBlocking {
+        val prefix = "🧪" + "a".repeat(8192)
+        val hit = "A".repeat(256) + "B"
+        val pattern = StudioFindPattern(hit.lowercase())
+        var reads = 0
+        var furthest = -1
+        val text = observeReads(prefix + hit + hit) { index ->
+            furthest = maxOf(furthest, index)
+            reads++
+        }
+        assertEquals(prefix.length, pattern.firstIndexIn(text))
+        assertEquals(prefix.length + hit.lastIndex, furthest)
+        assertTrue("Repeated prefixes caused $reads character reads", reads <= 3 * text.length)
+        assertEquals(-1, pattern.firstIndexIn(prefix))
+        assertEquals(-1, StudioFindPattern("").firstIndexIn(prefix))
+    }
+
+    @Test fun cancellationInterruptsFirstMatchEvenWithoutHits() = runBlocking {
+        // After the first character every code point starts at an odd UTF-16 offset.
+        val body = "x" + "🧪".repeat(16_384)
+        var lastRead = -1
+        val search = launch {
+            val text = observeReads(body) { index ->
+                lastRead = index
+                if (index == 1) cancel()
+            }
+            StudioFindPattern("🧪".repeat(128) + "b").firstIndexIn(text)
+            fail("Search returned after cancellation")
+        }
+        search.join()
+        assertTrue(search.isCancelled)
+        assertTrue(lastRead in 1 until body.lastIndex)
     }
 
     @Test fun denseArchiveSupportsFirstAndRepeatedLateJumpsWithBoundedHighlights() = runBlocking {

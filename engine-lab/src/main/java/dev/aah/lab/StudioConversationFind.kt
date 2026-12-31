@@ -43,26 +43,49 @@ private fun IntArray.lowerBound(value: Int): Int {
 internal class StudioFindPattern(private val term: String) {
     private val prefix = IntArray(term.length)
 
-    private fun advance(matched: Int, char: Char): Int {
+    // Compare whole code points (including supplementary case pairs), but keep every
+    // prefix length and match offset in UTF-16 units for snippets and highlights.
+    private fun fold(point: Int) = Character.toLowerCase(Character.toUpperCase(point))
+
+    private fun advance(matched: Int, point: Int): Int {
         var length = matched
-        while (length > 0 && !term[length].equals(char, ignoreCase = true)) length = prefix[length - 1]
-        return if (term[length].equals(char, ignoreCase = true)) length + 1 else 0
+        while (true) {
+            val expected = term.codePointAt(length)
+            if (expected == point || fold(expected) == fold(point)) return length + Character.charCount(expected)
+            if (length == 0) return 0
+            length = prefix[length - 1]
+        }
     }
 
     init {
-        for (i in 1 until term.length) prefix[i] = advance(prefix[i - 1], term[i])
+        var i = if (term.isEmpty()) 0 else Character.charCount(term.codePointAt(0))
+        while (i < term.length) {
+            val point = term.codePointAt(i)
+            val matched = advance(prefix[i - 1], point)
+            i += Character.charCount(point)
+            prefix[i - 1] = matched
+        }
     }
 
-    suspend fun scan(text: String, onMatch: ((Int) -> Unit)? = null): Int {
+    suspend fun firstIndexIn(text: CharSequence): Int {
+        scan(text) { return it }
+        return -1
+    }
+
+    suspend inline fun scan(text: CharSequence, onMatch: (Int) -> Unit = {}): Int {
         if (term.isEmpty() || term.length > text.length) return 0
         val context = currentCoroutineContext()
         var matched = 0
         var count = 0
-        for (i in text.indices) {
-            if (i % 1024 == 0) context.ensureActive()
-            matched = advance(matched, text[i])
+        var i = 0
+        var steps = 0
+        while (i < text.length) {
+            if (steps++ % 1024 == 0) context.ensureActive()
+            val point = Character.codePointAt(text, i)
+            i += Character.charCount(point)
+            matched = advance(matched, point)
             if (matched == term.length) {
-                onMatch?.invoke(i + 1 - matched)
+                onMatch(i - matched)
                 count++
                 matched = 0
             }
