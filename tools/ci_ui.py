@@ -29,6 +29,7 @@ PHONE = [
     "StudioInteractionPolishDeviceTest#taskGroupsExposeOnlyTheActiveTabAndKeepItAfterCancellingBudget",
     "StudioInteractionPolishDeviceTest#firstSendOpensModelDirectlyAndInvalidSettingsKeepTheDraft",
     "StudioThemeDeviceTest#switchingThemesIsImmediateExclusiveAndSurvivesRelaunch",
+    "StudioTaskTabResizeDeviceTest#selectedTaskGroupSurvivesBothLayoutsUntilThePanelCloses",
     "StudioThemeDeviceTest#advancedPhotoAndSystemControlsKeepBothCropsAndEffects",
 ] + SHARED
 TABLET = [

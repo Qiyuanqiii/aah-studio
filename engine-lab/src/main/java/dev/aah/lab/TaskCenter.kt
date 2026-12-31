@@ -96,12 +96,19 @@ internal fun StudioListSelectionMark(selected: Boolean, modifier: Modifier = Mod
 
 @Composable
 internal fun TaskCenter(queue: StudioQueue, records: List<StudioTaskRecord>, id: String,
+    tab: Int?, onTabChange: (Int) -> Unit,
     select: (String) -> Unit, close: () -> Unit, notifications: () -> Unit, version: (String) -> Unit,
     open: (StudioTaskRecord) -> Unit, composeTask: () -> Unit) {
+    val active = LocalStudioActive.current
     val selected = records.find { it.changeId == id }
-    var tab by rememberSaveable { mutableStateOf<Int?>(null) }
-    val group = selected?.phase?.group ?: tab ?: records.minOfOrNull { it.phase.group } ?: 0
-    LaunchedEffect(selected?.phase?.group) { selected?.let { tab = it.phase.group } }
+    val currentGroup = selected?.phase?.group ?: tab ?: records.minOfOrNull { it.phase.group } ?: 0
+    // The outgoing panel keeps drawing its last group after the shared filter resets.
+    var lastGroup by remember { mutableIntStateOf(currentGroup) }
+    if (active) SideEffect {
+        lastGroup = currentGroup
+        if (selected != null && tab != currentGroup) onTabChange(currentGroup)
+    }
+    val group = if (active) currentGroup else lastGroup
     var budget by rememberSaveable { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -121,8 +128,8 @@ internal fun TaskCenter(queue: StudioQueue, records: List<StudioTaskRecord>, id:
                     StudioChoices(listOf("执行中", "等我处理", "已结束"), group) {
                         // Re-selecting the visible group must not replace a chosen detail with its first row.
                         // A missing deep link can still be cleared by tapping the current group.
-                        if (it != group || selected == null) {
-                            tab = it
+                        if (active && (it != group || selected == null)) {
+                            onTabChange(it)
                             select("")
                         }
                     }
@@ -156,7 +163,7 @@ internal fun TaskCenter(queue: StudioQueue, records: List<StudioTaskRecord>, id:
             }
         }
     }
-    if (budget && LocalStudioActive.current) BudgetDialog { budget = false }
+    if (budget && active) BudgetDialog { budget = false }
 }
 
 @Composable
