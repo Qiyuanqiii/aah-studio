@@ -17,6 +17,8 @@ import kotlinx.coroutines.withContext
 internal fun ReplyBlock.codeFileName(): String {
     val extension = when (val label = codeLanguage()) {
         "Kotlin" -> if (language.lowercase().removePrefix("language-") == "kts") "kts" else "kt"
+        "Gradle Kotlin DSL" -> "gradle.kts"
+        "ProGuard" -> "pro"
         "Java" -> "java"
         "Python" -> "py"
         "JavaScript" -> "js"
@@ -28,7 +30,7 @@ internal fun ReplyBlock.codeFileName(): String {
         "Rust" -> "rs"
         "Markdown" -> "md"
         "JSX", "TSX", "JSON", "SQL", "XML", "HTML", "SVG", "CSS", "YAML",
-        "Dart", "C", "Go", "Swift" -> label.lowercase()
+        "Dart", "C", "Go", "Swift", "Gradle", "Groovy", "TOML", "Properties" -> label.lowercase()
         else -> "txt"
     }
     return "AAH-code.$extension"

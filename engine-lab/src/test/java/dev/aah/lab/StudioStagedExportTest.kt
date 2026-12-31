@@ -18,7 +18,10 @@ class StudioStagedExportTest {
     @Test fun changedPinnedPageCannotTruncateTheChosenDocument() {
         val cache = files.newFolder()
         val target = files.newFile().apply { writeText("previous document 🧪") }
-        val plan = StudioConversationExport("export", 1, 0, listOf(StudioExportPage("id", "previous digest"))) {
+        val plan = StudioConversationExport(
+            title = "export", turns = 1, missingReplies = 0, updatedAtMillis = 1L,
+            pages = listOf(StudioExportPage("id", "previous digest")),
+        ) {
             StudioConversationPage(listOf(StudioConversationTurn("id", "task", "late reply", StudioTaskStatus.COMPLETED, false)), null)
         }
         var opens = 0

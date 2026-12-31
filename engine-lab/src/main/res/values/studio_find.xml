@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="studio_find_input">输入关键词</string>
+    <string name="studio_find_clear">清空搜索</string>
+    <string name="studio_find_previous">上一处</string>
+    <string name="studio_find_next">下一处</string>
+    <string name="studio_find_count">%1$d / %2$d</string>
+    <string name="studio_find_match_count">第 %1$d 处，共 %2$d 处</string>
+    <string name="studio_find_empty">搜索这段对话中的提问和 AAH 回复</string>
+    <string name="studio_find_no_results">当前对话中没有匹配的内容</string>
+    <string name="studio_find_read_failed">读取失败，点此重试</string>
+    <string name="studio_find_updated">消息已更新，重新搜索</string>
+    <string name="studio_find_question">我的提问</string>
+    <string name="studio_find_reply">AAH 回复</string>
+    <string name="studio_find_excerpt">节选</string>
+</resources>

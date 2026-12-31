@@ -59,6 +59,8 @@
     <string name="studio_template_repeat_hint">同名变量只需填写一次。</string>
     <string name="studio_template_name_hint">变量名最多 40 字，以文字、数字或下划线开头，可包含空格、点和短横线。</string>
     <string name="studio_template_default_hint">默认值最多 128 字，不能包含竖线和花括号。</string>
+    <string name="studio_template_position_error">请返回正文移动光标，或用空格隔开。变量不能紧跟 $ 或 {，也不能紧贴 } 的左侧。</string>
+    <string name="studio_template_variable_size_error">插入变量后正文会超过 %1$d 字。请缩短正文、变量名或默认值。</string>
     <string name="studio_template_insert_variable">插入变量</string>
     <string name="studio_message_more_self">我的消息：更多操作</string>
     <string name="studio_message_more_reply">AAH 回复：更多操作</string>

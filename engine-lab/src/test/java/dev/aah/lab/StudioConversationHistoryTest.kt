@@ -36,13 +36,66 @@ class StudioConversationHistoryTest {
         assertEquals("first request", store().recent(scope).first().task)
     }
 
+    @Test fun tabbedQuestionCanRestoreItsOriginalTitleWithoutChangingTheText() {
+        val question = "\n  Gradle\tbuild  \nkeep\tthis line"
+        val id = add(question).sessionId
+        val renamed = store().updateConversation(scope, id, title = "新标题").single()
+        assertEquals("新标题", renamed.task)
+        store().updateConversation(scope, id, title = renamed.originalTitle)
+        assertEquals("Gradle build", store().recent(scope).single().task)
+        assertEquals(question, store().load(scope, id)?.task)
+    }
+
+    @Test fun controlOnlyOriginalTitleIsNeutralAndRestorableAfterReopening() {
+        assertEquals("…", StudioTaskRecord(scope, " \n\t ").sessionTitle)
+        val question = "\u0001\t\n \u007f"
+        val id = add(question).sessionId
+        val renamed = store().updateConversation(scope, id, title = "新对话").single()
+        assertEquals("新对话", renamed.task)
+        assertEquals("…", renamed.originalTitle)
+        store().updateConversation(scope, id, title = renamed.originalTitle)
+        val reopened = store().recent(scope).single()
+        assertEquals("…", reopened.task)
+        assertEquals("…", reopened.originalTitle)
+        assertEquals(question, store().load(scope, id)?.task)
+    }
+
+    @Test fun literalTitlesAreNotTreatedAsPlaceholders() {
+        val id = add("新对话").sessionId
+        val renamed = store().updateConversation(scope, id, title = "…").single()
+        assertEquals("…", renamed.task)
+        assertEquals("新对话", renamed.originalTitle)
+        store().updateConversation(scope, id, title = renamed.originalTitle)
+        assertEquals("新对话", store().recent(scope).single().task)
+    }
+
+    @Test fun originalTitleCountsCodePointsAndTrimsWhitespaceAtTheLimit() {
+        val prefix = "a".repeat(119)
+        assertEquals(prefix + "🧪", StudioTaskRecord(scope, prefix + "🧪b").sessionTitle)
+        assertEquals(prefix, StudioTaskRecord(scope, prefix + " b").sessionTitle)
+    }
+
+    @Test fun legacyTitleIsRestoredFromTheFirstTurnAfterReopening() {
+        val oldTitle = "first\tquestion"
+        val first = add(oldTitle, "answer")
+        val next = first.forNext("follow-up", scope, false).copy(sessionTitle = oldTitle)
+        store().save(next.complete("reply", scope))
+        store().updateConversation(scope, first.sessionId, title = "renamed")
+        val row = store().recent(scope).single()
+        assertEquals("first question", row.originalTitle)
+        store().updateConversation(scope, row.sessionId, title = row.originalTitle)
+        assertEquals("first question", store().recent(scope).single().task)
+        val turns = store().conversationPage(scope, row.sessionId).turns
+        assertEquals(listOf(oldTitle to "answer", "follow-up" to "reply"), turns.map { it.task to it.reply })
+    }
+
     @Test fun refusesWrongScopeAndInvalidNames() {
         val id = add("private").sessionId
         for (other in listOf(scope.copy(model = "other"), scope.copy(target = "other"), scope.copy(planProfile = "other"))) {
             assertThrows(IllegalStateException::class.java) { store().updateConversation(other, id, true) }
             assertTrue(store().recent(other).isEmpty())
         }
-        for (invalid in listOf(" ", "a\nb", "😄".repeat(121))) {
+        for (invalid in listOf(" ", "a\nb", "a\tb", "😄".repeat(121))) {
             assertThrows(IllegalArgumentException::class.java) { store().updateConversation(scope, id, title = invalid) }
         }
         store().updateConversation(scope, id, title = "😄".repeat(120))
