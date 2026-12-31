@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="studio_diff_added_line">新增第 %1$d 行，%2$s</string>
+    <string name="studio_diff_removed_line">删除第 %1$d 行，%2$s</string>
+    <string name="studio_diff_no_newline">无换行</string>
+    <string name="studio_diff_empty_line">空行</string>
+    <string name="studio_diff_trailing">尾随 %1$s</string>
+    <plurals name="studio_diff_spaces">
+        <item quantity="other">%1$d 个空格</item>
+    </plurals>
+    <plurals name="studio_diff_tabs">
+        <item quantity="other">%1$d 个制表符</item>
+    </plurals>
+    <string name="studio_diff_space">空格</string>
+    <string name="studio_diff_tab">制表符</string>
+    <string name="studio_diff_omitted">中间省略</string>
+</resources>
