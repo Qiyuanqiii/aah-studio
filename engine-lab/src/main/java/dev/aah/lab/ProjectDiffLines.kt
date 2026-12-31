@@ -11,6 +11,35 @@ internal class LineDiff(old: String, new: String) {
     val edits = HistogramDiff().apply { setFallbackAlgorithm(null) }.diff(ProjectDiffLines.Comparator, before, after)
 }
 
+/** Keep the selectable source intact, including whitespace. Only the hint is abbreviated. */
+internal data class ProjectDiffLine(val content: String, val ending: String) {
+    val trailingSpaces: Int
+    val trailingTabs: Int
+    val trailingPreview: String
+
+    init {
+        var spaces = 0
+        var tabs = 0
+        for (i in content.indices.reversed()) {
+            when (content[i]) {
+                ' ' -> spaces++
+                '\t' -> tabs++
+                else -> break
+            }
+        }
+        trailingSpaces = spaces
+        trailingTabs = tabs
+        val count = spaces + tabs
+        val start = content.length - count
+        val sample = when {
+            count == 0 -> ""
+            count <= 16 -> content.substring(start)
+            else -> content.substring(start, start + 8) + "…" + content.takeLast(8)
+        }
+        trailingPreview = sample.replace(' ', '·').replace('\t', '→')
+    }
+}
+
 /** UTF-16 offsets of physical lines. A line includes its terminator, so newline-only edits remain visible. */
 internal class ProjectDiffLines(private val text: String) : Sequence() {
     private val starts = IntList().apply {
@@ -30,15 +59,15 @@ internal class ProjectDiffLines(private val text: String) : Sequence() {
 
     override fun size() = starts.size() - 1
 
-    fun displayLine(index: Int): String {
+    fun displayLine(index: Int): ProjectDiffLine {
         val start = starts.get(index)
         val end = starts.get(index + 1)
-        return when (text[end - 1]) {
-            '\r' -> text.substring(start, end - 1) + "␍"
-            '\n' -> if (end - start >= 2 && text[end - 2] == '\r') text.substring(start, end - 2) + "␍␊"
-                else text.substring(start, end - 1)
-            else -> text.substring(start, end) + " ⟨无行尾换行⟩"
+        val ending = when (text[end - 1]) {
+            '\r' -> "\r"
+            '\n' -> if (end - start >= 2 && text[end - 2] == '\r') "\r\n" else "\n"
+            else -> ""
         }
+        return ProjectDiffLine(text.substring(start, end - ending.length), ending)
     }
 
     companion object Comparator : SequenceComparator<ProjectDiffLines>() {

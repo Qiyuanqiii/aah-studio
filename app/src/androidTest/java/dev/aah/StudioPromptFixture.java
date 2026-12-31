@@ -7,6 +7,7 @@ import java.util.List;
 
 import dev.aah.lab.AgentExtensionTool;
 import dev.aah.lab.StudioAgentTaskProgress;
+import dev.aah.lab.StudioApprovalPrompt;
 import dev.aah.lab.StudioQueue;
 import dev.aah.lab.StudioTaskExecution;
 import dev.aah.lab.StudioTaskScope;
@@ -14,6 +15,7 @@ import dev.aah.lab.StudioTaskStore;
 import dev.aah.lab.StudioTaskStoreKt;
 import dev.aah.lab.TaskMode;
 import kotlin.Unit;
+import kotlin.coroutines.Continuation;
 
 /** Drive the production prompt controller with a private test store, without submitting a task. */
 public final class StudioPromptFixture {
@@ -29,6 +31,13 @@ public final class StudioPromptFixture {
 
     public static List<AgentExtensionTool> tools(Context context, File file) {
         return StudioQueue.Companion.get(context).getInteractions().tools(execution(file));
+    }
+
+    // Request a UI decision only. No tool or task is attached to this prompt.
+    static Object requestApproval(Context context, String title, String message, Continuation<? super String> answer) {
+        StudioApprovalPrompt prompt = new StudioApprovalPrompt(title, message, java.util.Collections.emptyList(),
+                false, null, null, null, null, null, false);
+        return StudioQueue.Companion.get(context).foreground().requestApproval$engine_lab(prompt, answer);
     }
 
     // Publish only to the UI state flow. Do not register a job or write to the real task store.

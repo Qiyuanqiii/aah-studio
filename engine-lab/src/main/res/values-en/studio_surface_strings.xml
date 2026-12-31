@@ -59,6 +59,8 @@
     <string name="studio_template_repeat_hint">Variables with the same name only need to be filled in once.</string>
     <string name="studio_template_name_hint">Use up to 40 characters. Start with a letter, digit, or underscore; spaces, periods, and hyphens are also allowed.</string>
     <string name="studio_template_default_hint">Use up to 128 characters. Default values cannot contain vertical bars or braces.</string>
+    <string name="studio_template_position_error">Move the cursor or add a space in the prompt. A variable cannot go directly after $ or {, or directly before }.</string>
+    <string name="studio_template_variable_size_error">Adding this variable would exceed %1$d characters. Shorten the prompt, variable name, or default value.</string>
     <string name="studio_template_insert_variable">Insert variable</string>
     <string name="studio_message_more_self">More actions for my message</string>
     <string name="studio_message_more_reply">More actions for AAH reply</string>
