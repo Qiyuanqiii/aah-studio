@@ -43,6 +43,7 @@ private fun IntArray.lowerBound(value: Int): Int {
 internal class StudioFindPattern(private val term: String) {
     // A query may only match titles or be longer than every body. Publish a complete table
     // only after a body actually needs it; a cancelled build must not poison a later scan.
+    // Empty is a compiled marker for malformed UTF-16; an empty query never builds a table.
     @Volatile private var cachedPrefix: IntArray? = null
 
     // One budget for all comparisons, including the failure links inside a single advance.
@@ -69,11 +70,16 @@ internal class StudioFindPattern(private val term: String) {
         }
     }
 
+    private fun isUnpairedSurrogate(point: Int) = point in Character.MIN_SURROGATE.code..Character.MAX_SURROGATE.code
+
     private fun buildPrefix(checks: Checkpoints): IntArray {
+        val first = term.codePointAt(0)
+        if (isUnpairedSurrogate(first)) return IntArray(0)
         val prefix = IntArray(term.length)
-        var i = Character.charCount(term.codePointAt(0))
+        var i = Character.charCount(first)
         while (i < term.length) {
             val point = term.codePointAt(i)
+            if (isUnpairedSurrogate(point)) return IntArray(0)
             val matched = advance(prefix, prefix[i - 1], point, checks)
             i += Character.charCount(point)
             prefix[i - 1] = matched
@@ -96,31 +102,50 @@ internal class StudioFindPattern(private val term: String) {
         if (term.isEmpty() || term.length > text.length) return 0
         val checks = Checkpoints(checkActive)
         var count = 0
-        // A one-unit UTF-16 query can match either half of a pair in Kotlin's String search.
-        // Comparing code points here would silently drop a result when pasted text ends mid-pair.
-        if (term.length == 1 && term[0].isSurrogate()) {
-            for (i in text.indices) {
-                checks.step()
-                if (text[i] == term[0]) {
-                    onMatch(i)
-                    count++
-                }
-            }
-            return count
-        }
-
         val prefix = cachedPrefix ?: buildPrefix(checks).also { cachedPrefix = it }
+        if (prefix.isEmpty()) return scanUtf16Windows(text, 0, checkActive, onMatch)
+
         var matched = 0
         var i = 0
+        var nextStart = 0
         while (i < text.length) {
             val point = Character.codePointAt(text, i)
+            if (isUnpairedSurrogate(point)) {
+                // No pre-scan: a first hit can still return before reaching malformed text.
+                // Earlier windows ending before this malformed unit were already searched.
+                // Reconsider only windows which can include it, after the last emitted hit.
+                val start = maxOf(nextStart, i - term.length + 1)
+                return count + scanUtf16Windows(text, start, checkActive, onMatch)
+            }
             i += Character.charCount(point)
             matched = advance(prefix, matched, point, checks)
             if (matched == term.length) {
                 onMatch(i - matched)
                 count++
+                nextStart = i
                 matched = 0
             }
+        }
+        return count
+    }
+
+    // A malformed UTF-16 unit can match a window boundary. Use the runtime's same
+    // region comparison as String.indexOf(ignoreCase=true), including its case-pair
+    // handling. Cancellation is checked around each window, no longer once per body.
+    private inline fun scanUtf16Windows(
+        text: CharSequence, start: Int, checkActive: () -> Unit, onMatch: (Int) -> Unit,
+    ): Int {
+        var count = 0
+        var i = start
+        while (i <= text.length - term.length) {
+            checkActive()
+            val found = text.regionMatches(i, term, 0, term.length, ignoreCase = true)
+            checkActive()
+            if (found) {
+                onMatch(i)
+                count++
+                i += term.length
+            } else i++
         }
         return count
     }

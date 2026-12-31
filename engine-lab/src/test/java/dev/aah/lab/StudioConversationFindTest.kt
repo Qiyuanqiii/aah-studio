@@ -140,16 +140,57 @@ class StudioConversationFindTest {
         assertFalse("No later input character can deliver the cancellation", returned)
     }
 
-    @Test fun isolatedSurrogateQueryRetainsLiteralUtf16Offsets() = runBlocking {
-        val text = "\ud801\udc00/\ud801/\udc00/\ud801\udc28"
-        for (term in listOf("\ud801", "\udc00", "\udc28", "\udfff")) {
-            val expected = text.indices.filter { text.indexOf(term, it, ignoreCase = true) == it }
-            val pattern = StudioFindPattern(term)
-            val actual = mutableListOf<Int>()
-            assertEquals(expected.size, pattern.scan(text) { actual.add(it) })
-            assertEquals(expected, actual)
-            assertEquals(expected.firstOrNull() ?: -1, pattern.firstIndexIn(text))
+    @Test fun malformedSurrogateQueriesRetainKotlinStringWindowSemantics() = runBlocking {
+        val text = "a𐐀a" + "\ud801\udc00/\ud801/\udc00/\ud801\udc28"
+        assertEquals(2, StudioFindPattern("\udc00a").firstIndexIn("a𐐀a"))
+        assertEquals(0, StudioFindPattern("a\ud801").firstIndexIn("a𐐀a"))
+        // The platform String is the oracle, including a valid query on malformed text,
+        // an initial valid hit before malformed text, and mixed surrogate boundaries.
+        for (body in listOf(text, "\ud801\udc00\ud801\ud801\udc00",
+            "𐐨a\ud801\udc00\ud801\ud801\udc00", "a𐐀a𐐀a")) {
+            for (term in listOf("\ud801", "\udc00", "\udc28", "\udfff", "\udc00a", "a\ud801",
+                "\ud801\ud801\udc00", "A\ud801/", "\udc00\ud801", "𐐨a")) {
+                val expected = mutableListOf<Int>()
+                var start = 0
+                while (start <= body.length - term.length) {
+                    val index = body.indexOf(term, start, ignoreCase = true)
+                    if (index < 0) break
+                    expected += index
+                    start = index + term.length
+                }
+                val pattern = StudioFindPattern(term)
+                val actual = mutableListOf<Int>()
+                assertEquals(expected.size, pattern.scan(body) { actual.add(it) })
+                assertEquals(expected, actual)
+                assertEquals(expected.firstOrNull() ?: -1, pattern.firstIndexIn(body))
+            }
         }
+        val validHit = "a𐐀a"
+        val observed = observeReads(validHit + "\ud801") { index ->
+            assertTrue("A first hit must not pre-scan the malformed tail", index < validHit.length)
+        }
+        assertEquals(1, StudioFindPattern("𐐨").firstIndexIn(observed))
+    }
+
+    @Test fun cancellationStopsMalformedQueryBetweenWindowComparisons() = runBlocking {
+        val term = "a".repeat(4096) + "\ud801"
+        val pattern = StudioFindPattern(term)
+        val body = "a".repeat(32_768)
+        assertEquals(-1, pattern.firstIndexIn("a".repeat(term.length))) // cache malformed marker
+        var furthest = -1
+        var returned = false
+        val search = launch {
+            val observed = observeReads(body) { index ->
+                furthest = maxOf(furthest, index)
+                if (index == 1) cancel()
+            }
+            pattern.firstIndexIn(observed)
+            returned = true
+        }
+        search.join()
+        assertTrue(search.isCancelled)
+        assertFalse(returned)
+        assertTrue("No more than one window should be compared", furthest < term.length)
     }
 
     @Test fun denseArchiveSupportsFirstAndRepeatedLateJumpsWithBoundedHighlights() = runBlocking {
