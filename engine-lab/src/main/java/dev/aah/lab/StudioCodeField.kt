@@ -315,22 +315,71 @@ internal class StudioCodeEdits(initial: TextFieldValue) {
     var accepted = initial
         private set
 
+    // Keep the last text edit as the anchor even when the caret moves across repeated line breaks.
+    private var rawAnchor = initial.selection.start
+    private var acceptedAnchor = rawAnchor
+
     fun apply(next: TextFieldValue): TextFieldValue {
-        val input = if (raw == accepted) next else insertionAfterCorrection(next)
+        val stale = raw != accepted
+        if (stale && raw.text == next.text) {
+            if (raw != next) accepted = selectionAfterCorrection(next)
+        } else {
+            val input = if (stale) editAfterCorrection(next) else next
+            accepted = if (input == null) next else preserveCodeLineBreaks(accepted, input)
+            rawAnchor = next.selection.start
+            acceptedAnchor = accepted.selection.start
+        }
         raw = next
-        accepted = if (input == null) next else preserveCodeLineBreaks(accepted, input)
         return accepted
     }
 
-    // Only replay an unambiguous insertion at the old caret. Leave other IME updates untouched.
-    private fun insertionAfterCorrection(next: TextFieldValue): TextFieldValue? {
+    private fun String.splitsPair(at: Int) =
+        at in 1 until length && Character.isSurrogatePair(this[at - 1], this[at])
+
+    private fun position(offset: Int): Int {
+        val text = accepted.text
+        // Match unchanged text from either end. Inside the edit, anchor to the corrected caret.
+        val tail = raw.text.length - offset
+        val at = when {
+            offset < rawAnchor && raw.text.regionMatches(0, text, 0, offset) -> minOf(offset, acceptedAnchor)
+            offset > rawAnchor && raw.text.regionMatches(offset, text, text.length - tail, tail) ->
+                maxOf(text.length - tail, acceptedAnchor)
+            else -> (acceptedAnchor + offset - rawAnchor).coerceIn(0, text.length)
+        }
+        return if (text.splitsPair(at) || text.startsWith("\r\n", at - 1)) at - 1 else at
+    }
+
+    private fun selectionAfterCorrection(next: TextFieldValue): TextFieldValue {
+        fun mapped(range: TextRange) = TextRange(position(range.start), position(range.end))
+        return accepted.copy(
+            selection = mapped(next.selection),
+            composition = next.composition?.let(::mapped)?.takeUnless { it.collapsed },
+        )
+    }
+
+    // Only replay a verified change at the old caret.
+    private fun editAfterCorrection(next: TextFieldValue): TextFieldValue? {
+        if (!raw.hasPlainCaret() || !accepted.hasPlainCaret() || !next.hasPlainCaret()) return null
         val count = next.text.length - raw.text.length
         val start = raw.selection.start
         val end = next.selection.start
-        if (count <= 0 || !raw.hasPlainCaret() || !next.hasPlainCaret() || end != start + count ||
-            !raw.unchangedOutside(start, start, next)) return null
         val at = accepted.selection.start
-        return TextFieldValue(accepted.text.replaceRange(at, at, next.text.substring(start, end)), TextRange(at + count))
+        val text = accepted.text
+        if (count > 0) {
+            if (end != start + count || !raw.unchangedOutside(start, start, next)) return null
+            return TextFieldValue(text.replaceRange(at, at, next.text.substring(start, end)), TextRange(at + count))
+        }
+
+        // A second key press and clearing the residual CR or LF can produce identical snapshots.
+        // Never infer a deletion of adjacent text from a character we already removed.
+        if (next.text == text || count == 0 || start != end && start + count != end) return null
+        val until = end - count
+        if (!raw.unchangedOutside(end, until, next)) return null
+        if (raw.text.splitsPair(end) || raw.text.splitsPair(until)) return accepted
+        val from = position(end)
+        val to = position(until)
+        if (to - from != until - end || !text.regionMatches(from, raw.text, end, to - from)) return null
+        return TextFieldValue(text.removeRange(from, to), TextRange(from))
     }
 }
 

@@ -7,6 +7,8 @@ import androidx.compose.ui.text.input.CommitTextCommand
 import androidx.compose.ui.text.input.DeleteSurroundingTextCommand
 import androidx.compose.ui.text.input.EditCommand
 import androidx.compose.ui.text.input.EditProcessor
+import androidx.compose.ui.text.input.FinishComposingTextCommand
+import androidx.compose.ui.text.input.SetComposingRegionCommand
 import androidx.compose.ui.text.input.SetComposingTextCommand
 import androidx.compose.ui.text.input.SetSelectionCommand
 import androidx.compose.ui.text.input.TextFieldValue
@@ -56,17 +58,20 @@ class StudioCodeFieldTest {
         }
     }
 
-    @Test fun typingBeforeImeResetKeepsTheCorrectedTextAndCaret() {
-        for ((caret, remove) in listOf(
-            3 to DeleteSurroundingTextCommand(1, 0),
-            1 to DeleteSurroundingTextCommand(0, 1),
-        )) {
-            val initial = TextFieldValue("a\r\nb", TextRange(caret))
-            val ime = EditProcessor()
-            ime.reset(initial, null)
-            val edits = StudioCodeEdits(initial)
-            fun send(command: EditCommand) = edits.apply(ime.apply(listOf(command)))
+    private fun beforeImeReset(text: String, caret: Int): (EditCommand) -> TextFieldValue {
+        val initial = TextFieldValue(text, TextRange(caret))
+        val ime = EditProcessor()
+        ime.reset(initial, null)
+        val edits = StudioCodeEdits(initial)
+        return { command -> edits.apply(ime.apply(listOf(command))) }
+    }
 
+    private val backspace = DeleteSurroundingTextCommand(1, 0)
+    private val forwardDelete = DeleteSurroundingTextCommand(0, 1)
+
+    @Test fun typingBeforeImeResetKeepsTheCorrectedTextAndCaret() {
+        for ((caret, remove) in listOf(3 to backspace, 1 to forwardDelete)) {
+            val send = beforeImeReset("a\r\nb", caret)
             val deleted = send(remove)
             assertEquals(TextFieldValue("ab", TextRange(1)), deleted)
             val insert = CommitTextCommand("x", 1)
@@ -78,12 +83,69 @@ class StudioCodeFieldTest {
         }
     }
 
-    @Test fun compositionAndAmbiguousBatchedReplacementsPassThrough() {
+    @Test fun compositionAndSelectionUpdatesBeforeImeResetUseCorrectedOffsets() {
+        for ((caret, remove) in listOf(3 to backspace, 1 to forwardDelete)) {
+            val send = beforeImeReset("a\r\nb", caret)
+            val corrected = TextFieldValue("ab", TextRange(1))
+            assertEquals(corrected, send(remove))
+            repeat(2) { assertEquals(corrected, send(FinishComposingTextCommand())) }
+            assertEquals(corrected.copy(composition = TextRange(1, 2)), send(SetComposingRegionCommand(2, 3)))
+            assertEquals(corrected, send(FinishComposingTextCommand()))
+            assertEquals(corrected.copy(selection = TextRange(2)), send(SetSelectionCommand(3, 3)))
+            assertEquals(corrected.copy(selection = TextRange(0, 2)), send(SetSelectionCommand(0, 3)))
+            assertEquals(corrected, send(SetSelectionCommand(1, 2)))
+        }
+        val enter = beforeImeReset("a\rb", 2)
+        enter(CommitTextCommand("\n", 1))
+        assertEquals(TextFieldValue("a\r\r\nb", TextRange(4)), enter(FinishComposingTextCommand()))
+        val move = beforeImeReset("\r\n\n", 0)
+        move(forwardDelete)
+        assertEquals(TextFieldValue("\n", TextRange(1)), move(SetSelectionCommand(2, 2)))
+        assertEquals(TextFieldValue("\n", TextRange(0)), move(SetSelectionCommand(1, 1)))
+    }
+
+    @Test fun deletingOnlyTheResidualCrOrLfNeverRemovesAdjacentText() {
+        for ((left, right) in listOf("a" to "b", "a🚀" to "😃b", "" to "b", "a" to "")) {
+            val at = left.length
+            val corrected = TextFieldValue(left + right, TextRange(at))
+            for ((caret, remove) in listOf(at + 2 to backspace, at to forwardDelete)) {
+                val initial = TextFieldValue("$left\r\n$right", TextRange(caret))
+                val ime = EditProcessor()
+                ime.reset(initial, null)
+                val edits = StudioCodeEdits(initial)
+                val partial = ime.apply(listOf(remove))
+                assertEquals(corrected, edits.apply(partial))
+                val repeated = ime.apply(listOf(remove))
+
+                // These commands produce the same callback as a second key press before reset.
+                ime.reset(partial, null)
+                val cleared = ime.apply(listOf(SetSelectionCommand(at, at + 1), CommitTextCommand("", 1)))
+                assertEquals(cleared, repeated)
+                assertEquals(corrected, edits.apply(repeated))
+            }
+        }
+    }
+
+    @Test fun visibleCharactersCanStillBeDeletedAfterCorrection() {
+        val send = beforeImeReset("a\r\nb", 3)
+        val corrected = send(backspace)
+        for (text in listOf("x", "🚀")) {
+            assertEquals("a${text}b", send(CommitTextCommand(text, 1)).text)
+            assertEquals(corrected, send(DeleteSurroundingTextCommand(text.length, 0)))
+        }
+        assertEquals(TextFieldValue("a", TextRange(1)), send(forwardDelete))
+        val forward = beforeImeReset("a\r\nb", 1)
+        forward(forwardDelete)
+        assertEquals(TextFieldValue("b", TextRange(0)), forward(backspace))
+        val afterReset = beforeImeReset(corrected.text, corrected.selection.start)
+        assertEquals(TextFieldValue("b", TextRange(0)), afterReset(backspace))
+    }
+
+    @Test fun composingTextAndAmbiguousBatchedReplacementsPassThrough() {
         val initial = TextFieldValue("a\r\nb", TextRange(3))
         val ime = EditProcessor()
         ime.reset(initial, null)
         val edits = StudioCodeEdits(initial)
-        val backspace = DeleteSurroundingTextCommand(1, 0)
         edits.apply(ime.apply(listOf(backspace)))
         val composing = ime.apply(listOf(SetComposingTextCommand("x", 1)))
         assertSame(composing, edits.apply(composing))
