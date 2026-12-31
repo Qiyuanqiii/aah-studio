@@ -209,12 +209,12 @@ internal fun StudioPlanSettings(
             catch (_: Exception) { error = "无法保存首次使用提示" }
             welcome = false
         }
-        AlertDialog(onDismissRequest = ::accept, title = { Text("已获准使用 ChatGPT 方案") },
+        StudioAlertDialog(onDismissRequest = ::accept, title = { Text("已获准使用 ChatGPT 方案") },
             text = { Text("选择模型并启用后，符合条件的请求将使用你的 ChatGPT 方案。可在 ChatGPT 设置中查看和管理用量。") },
             confirmButton = { TextButton(onClick = ::accept) { Text("知道了") } })
     }
     revoke?.let { profile ->
-        AlertDialog(onDismissRequest = { revoke = null }, title = { Text("退出 ${profile.label}？") },
+        StudioAlertDialog(onDismissRequest = { revoke = null }, title = { Text("退出 ${profile.label}？") },
             text = { Text("将尝试撤销授权并清除本机凭据，不会自动切换到其他账户或 API Key。") },
             confirmButton = { TextButton(onClick = {
                 revoke = null

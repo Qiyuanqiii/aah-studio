@@ -1,15 +1,15 @@
 package dev.aah.lab
 
-import androidx.compose.ui.res.stringResource
 import android.text.format.Formatter
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -140,10 +140,16 @@ internal fun StudioSession(
         val compact = maxHeight < 400.dp
         val short = maxHeight < 208.dp
         val visual = LocalStudioVisuals.current
+        // On a short or zoomed-in display, keep the shortcuts in the scrollable area
+        // so they can never squeeze the editor off screen when the keyboard opens.
+        val home = blank && maxHeight >= 480.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val shortcuts: @Composable () -> Unit = {
+            StudioStartActions(mode, project, controlsEnabled, onCreate, onOpen, { onSource(null) }, onBuild, onWorkspace)
+        }
         // A narrow desk tab clips at the edge of its content. Reserve just the outer ink
         // strokes; the phone already has gutters and the compact toolbar keeps its width.
         val gutter = when {
-            !wide -> if (short) 8.dp else 16.dp
+            !wide -> if (short || maxWidth < 360.dp) 8.dp else 12.dp
             !short && visual.mode == StudioThemeMode.SKETCHBOOK && !visual.highContrast -> 6.dp
             else -> 0.dp
         }
@@ -151,10 +157,27 @@ internal fun StudioSession(
         val preview = if (split && !closed && !running) {
             selected?.takeIf { it in files.paths } ?: files.featured
         } else null
-        Row(Modifier.widthIn(max = if (preview != null) 1340.dp else if (wide) 740.dp else 536.dp)
+        val reading = when {
+            short -> Modifier.studioGlass(StudioGlassRole.Reader, RoundedCornerShape(18.dp))
+            blank -> Modifier
+            else -> Modifier.padding(top = 4.dp, bottom = if (wide) 12.dp else 4.dp)
+                .studioGlass(StudioGlassRole.Reader)
+                .padding(horizontal = when {
+                    maxWidth < 360.dp -> 8.dp
+                    wide && preview == null && maxWidth >= 720.dp -> 24.dp
+                    else -> 12.dp
+                }, vertical = 4.dp)
+        }
+        val homeInset = (maxHeight * .07f).coerceAtMost(64.dp)
+        Row(Modifier.widthIn(max = when {
+            preview != null -> 1340.dp
+            wide && !blank -> 792.dp
+            wide -> 744.dp
+            else -> 536.dp
+        })
             .fillMaxSize().padding(horizontal = gutter),
-            horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            Column(Modifier.weight(1f).fillMaxHeight()) {
+            horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.weight(1f).fillMaxHeight().then(reading)) {
                 StudioConversationViewport(
                     modifier = Modifier.fillMaxWidth().weight(1f), scroll = scroll, blank = blank,
                     reader = reader,
@@ -163,9 +186,12 @@ internal fun StudioSession(
                         record?.status == StudioTaskStatus.COMPLETED && savedReply == null),
                     onReturnToLatest = { readingArchive = false },
                 ) {
-                    if (blank && !short) {
-                        StudioStart(mode, project, controlsEnabled, compact, wide,
-                            onCreate, onOpen, onFiles = { onSource(null) }, onBuild, onWorkspace)
+                    if (blank) {
+                        if (!short) {
+                            StudioStartHeading(mode, project, compact, wide)
+                            Spacer(Modifier.height(if (compact) 8.dp else 12.dp))
+                        }
+                        if (!home) shortcuts()
                     }
                     if (!blank && historySource != null && reader != null) {
                         StudioHistoricalConversation(historySource, reader, actionsFor) { readingArchive = true }
@@ -211,19 +237,30 @@ internal fun StudioSession(
                     // Keep the input and send controls reachable in very short windows.
                     if (short) StudioUsageStrip(record)
                 }
-                if (!short) StudioUsageStrip(record)
+                if (!short && !home) StudioUsageStrip(record)
                 key(draftKey) {
                     StudioComposer(task, changeTask, mode, controlsEnabled, running, resources, tools, attachments,
                         onRun, onCancel, onChangeRequirements, model, engine, onSettings, short, blank, inputFocus,
                         quote, { changeQuote(null) }, openBookmarks, reader?.bookmarks?.items?.size ?: 0,
                         Modifier.padding(top = if (short) 0.dp else 6.dp,
-                            bottom = if (short) 2.dp else if (wide) 16.dp else 6.dp))
+                            bottom = when {
+                                short -> 2.dp
+                                home -> 12.dp
+                                wide -> 16.dp
+                                else -> 6.dp
+                            }))
+                }
+                if (home) {
+                    shortcuts()
+                    Spacer(Modifier.height(8.dp))
+                    StudioUsageStrip(record)
+                    Spacer(Modifier.height(homeInset))
                 }
             }
             if (preview != null && projectUri != null) {
                 StudioPreviewPane(projectUri, preview, revision, onClose = { closed = true },
                     onEdit = { onSource(preview) }, enabled = controlsEnabled,
-                    modifier = Modifier.weight(.91f).fillMaxHeight().padding(bottom = 12.dp))
+                    modifier = Modifier.weight(.91f).fillMaxHeight().padding(top = 4.dp, bottom = 12.dp))
             }
         }
     }
@@ -274,25 +311,15 @@ private fun StudioTaskResult(
         if (reader?.initial?.pendingReply == true && reader.initial.seen == reader.latest && !running) {
             StudioUnreadDivider()
         }
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            DeskBrandMark(24.dp)
-            Column(Modifier.weight(1f).bookmarkTarget(reader, record?.changeId, false).studioPhotoBacking(12.dp, 10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (isLiveReply) {
-                    StudioReplyAuthor(reader, record?.changeId)
-                    key(record?.changeId, record?.run?.attempt, live?.requestId) { StudioLiveReply(visibleReply) }
-                } else {
-                    val message = remember(response, savedReply, awaitingRecord) {
-                        studioActionMessage(response, fromUser = false, fullText = savedReply, awaitingRecord = awaitingRecord)
-                    }
-                    val actions = message?.let(actionsFor)
-                    StudioReplyAuthor(reader, record?.changeId, actions)
-                    StudioArchivedReply(message?.text ?: visibleReply, reader, record?.changeId, actions)
-                }
+        val message = if (isLiveReply) null else remember(response, savedReply, awaitingRecord) {
+            studioActionMessage(response, fromUser = false, fullText = savedReply, awaitingRecord = awaitingRecord)
+        }
+        val actions = message?.let(actionsFor)
+        StudioReplyFrame(reader, record?.changeId, actions) {
+            if (isLiveReply) {
+                key(record?.changeId, record?.run?.attempt, live?.requestId) { StudioLiveReply(visibleReply) }
+            } else {
+                StudioArchivedReply(message?.text ?: visibleReply, reader, record?.changeId, actions)
             }
         }
     }
@@ -409,12 +436,17 @@ private fun StudioExecutionRecord(trace: String, running: Boolean, record: Studi
     val action = if (trace.isBlank()) Modifier else Modifier.studioControl(
         MaterialTheme.shapes.medium, pressedScale = .985f, onClickLabel = "查看执行日志",
     ) { reading = true }
-    val backing = if (failed) LocalStudioVisuals.current.readingPanel else Color.Transparent
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).background(backing, MaterialTheme.shapes.medium)
-        .then(action).padding(horizontal = 6.dp, vertical = 8.dp),
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .studioGlass(StudioGlassRole.Control, MaterialTheme.shapes.medium,
+            tint = if (failed) colors.errorContainer else Color.Unspecified)
+        .then(action).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         StudioMark(if (failed) StudioSymbol.Warning else if (phase == RunPhase.DONE) StudioSymbol.Check
-            else StudioSymbol.Terminal, Modifier.size(18.dp), if (failed) colors.error else colors.primary)
+            else StudioSymbol.Terminal, Modifier.size(18.dp), when {
+                failed -> colors.error
+                phase == RunPhase.DONE -> LocalStudioVisuals.current.success
+                else -> colors.primary
+            })
         Column(Modifier.weight(1f)) {
             Text(status, style = MaterialTheme.typography.labelLarge, color = if (failed) colors.error else colors.onSurface)
             if (stepProject != null) {
@@ -446,6 +478,14 @@ internal fun compactAttachmentWidth(width: Dp, height: Dp, hasTools: Boolean, ha
 // Leave one 48 dp target each for the draft and any inline attachment in a single-row composer.
 internal fun directCompactRequirementsAction(width: Dp, hasTools: Boolean): Boolean =
     width >= (if (hasTools) 288.dp else 240.dp)
+
+// The resize shortcut is secondary to model, bookmark, prompt, tools and send.
+// Leave room for all of those even at the largest localized labels.
+internal fun studioExpandedComposerHeight(width: Dp, height: Dp, fontScale: Float): Dp? {
+    val scale = fontScale.coerceAtLeast(1f)
+    if (width < 600.dp * scale || height < 440.dp * scale) return null
+    return (height * .34f).coerceIn(164.dp, 260.dp)
+}
 
 @Composable
 private fun StudioComposer(
@@ -480,6 +520,7 @@ private fun StudioComposer(
     val keyboard = LocalSoftwareKeyboardController.current
     val canSend = controlsEnabled && !running && task.isNotBlank()
     var field by remember { mutableStateOf(TextFieldValue(task, TextRange(task.length))) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
     val promptEnabled = controlsEnabled && LocalStudioActive.current
     var showPrompts by rememberSaveable(promptEnabled, mode) { mutableStateOf(false) }
     val openPrompts = {
@@ -495,13 +536,13 @@ private fun StudioComposer(
         }
     }
     var focused by remember { mutableStateOf(false) }
-    val stroke by animateColorAsState(if (focused) visual.composerFocus else visual.composerBorder,
+    val stroke by animateColorAsState(if (focused) visual.composerFocus else visual.composerFocus.copy(alpha = 0f),
         tween(150), label = "composer outline")
     fun send(): Boolean {
         if (!canSend) return false
         focus.clearFocus()
         keyboard?.hide()
-        return onRun()
+        return onRun().also { if (it) expanded = false }
     }
     val sendButton: @Composable () -> Unit = {
         val haptics = rememberStudioActionHaptics(canSend && model != null, mode)
@@ -513,8 +554,8 @@ private fun StudioComposer(
         }
         StudioIconButton(
             if (running) StudioSymbol.Stop else StudioSymbol.Send, action,
-            when { running -> colors.error; canSend -> visual.onAction; else -> visual.composerMuted },
-            when { running -> colors.errorContainer; canSend -> visual.action; else -> colors.surfaceContainer },
+            when { running -> colors.error; canSend -> colors.surface; else -> visual.composerMuted },
+            when { running -> colors.errorContainer; canSend -> colors.onSurface; else -> colors.surfaceContainer },
             onClick = {
                 if (running) onCancel()
                 else if (send()) haptics?.claim()?.invoke()
@@ -523,32 +564,39 @@ private fun StudioComposer(
             rim = if (canSend) visual.actionBorder else Color.Transparent,
         )
     }
-    val shape = when (visual.mode) {
-        StudioThemeMode.MIST -> RoundedCornerShape(18.dp)
-        StudioThemeMode.SKETCHBOOK -> MaterialTheme.shapes.large
-        else -> RoundedCornerShape(24.dp)
+    val shape = when {
+        visual.mode == StudioThemeMode.SKETCHBOOK -> MaterialTheme.shapes.large
+        short -> RoundedCornerShape(18.dp)
+        blank -> RoundedCornerShape(27.dp)
+        else -> RoundedCornerShape(20.dp)
     }
     Surface(
-        modifier.fillMaxWidth().studioInkFrame(shape, hatched = blank && !short),
+        modifier.fillMaxWidth().studioInkFrame(shape, hatched = blank && !short)
+            .border(2.dp, stroke, shape)
+            .studioGlass(StudioGlassRole.Composer, shape),
         shape = shape,
-        color = visual.composer,
+        color = Color.Transparent,
         contentColor = colors.onSurface,
-        border = BorderStroke(if (focused && visual.mode == StudioThemeMode.SKETCHBOOK) 2.dp else 1.dp, stroke),
-        shadowElevation = when {
-            visual.mode == StudioThemeMode.SKETCHBOOK || visual.mode == StudioThemeMode.MIST -> 0.dp
-            focused -> 3.dp
-            else -> 1.dp
-        },
     ) {
-        BoxWithConstraints(Modifier.padding(horizontal = 6.dp, vertical = if (short) 2.dp else 5.dp)) {
+        BoxWithConstraints(Modifier.padding(horizontal = if (short) 6.dp else 8.dp, vertical = when {
+            short -> 2.dp
+            blank -> 9.dp
+            else -> 6.dp
+        })) {
             val directChange = onChangeRequirements?.takeIf { !short || directCompactRequirementsAction(maxWidth, tools.isNotEmpty()) }
             val actions = if (onChangeRequirements != null && directChange == null) {
                 listOf(StudioProjectAction(StudioSymbol.Edit, changeDescription, run = onChangeRequirements)) + tools
             } else tools
+            val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+            // Count the two-line quote before deciding if the attachment chips get their own row.
+            val compactQuote = short && quote != null && maxHeight < 120.dp * scale
+            val quoteHeight = if (quote != null && !compactQuote) 64.dp * scale else 0.dp
             val inline = if (short) compactAttachmentWidth(
-                maxWidth, maxHeight, actions.isNotEmpty(), hasChangeRequirements = directChange != null,
+                maxWidth, maxHeight - quoteHeight, actions.isNotEmpty(), hasChangeRequirements = directChange != null,
             ) else null
-            val width = maxWidth / LocalDensity.current.fontScale
+            val width = maxWidth / scale
+            val expandedHeight = studioExpandedComposerHeight(maxWidth, maxHeight, scale)
+            val large = expanded && expandedHeight != null
             val directPrompts = !short && width >= 300.dp && directChange == null
             // Keep this choice available if closing the keyboard expands the toolbar.
             val promptLabel = stringResource(R.string.studio_home_prompts)
@@ -560,36 +608,43 @@ private fun StudioComposer(
             }
             val toolbarHeight = if (short) 0.dp else 48.dp
             val attachmentScroll = rememberScrollState()
-            val compactQuote = inline != null && maxHeight < 120.dp
+            val chips: @Composable () -> Unit = {
+                if (compactQuote) StudioIconButton(
+                    StudioSymbol.Quote, stringResource(R.string.studio_quote_remove), tint = colors.primary,
+                    fill = colors.primaryContainer, onClick = clearQuote,
+                )
+                attachments()
+            }
             Column {
                 if (quote != null && !compactQuote) QuotePreview(quote, clearQuote)
-                if (inline == null) Row(Modifier.fillMaxWidth().horizontalScroll(attachmentScroll)) { attachments() }
+                if (inline == null) Row(Modifier.fillMaxWidth().horizontalScroll(attachmentScroll)) { chips() }
                 Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
                     Row(Modifier.fillMaxWidth().padding(bottom = toolbarHeight), verticalAlignment = Alignment.CenterVertically) {
                         if (short) Spacer(Modifier.width(48.dp))
-                        if (inline != null) Row(Modifier.widthIn(max = inline).horizontalScroll(attachmentScroll)) {
-                            if (quote != null && compactQuote) {
-                                StudioIconButton(StudioSymbol.Quote, stringResource(R.string.studio_quote_remove), tint = colors.primary,
-                                    fill = colors.primaryContainer, onClick = clearQuote)
-                            }
-                            attachments()
-                        }
+                        if (inline != null) Row(Modifier.widthIn(max = inline).horizontalScroll(attachmentScroll)) { chips() }
                         BasicTextField(
                             value = if (field.text == task) field else TextFieldValue(task, TextRange(task.length)),
                             onValueChange = {
                                 field = it
                                 if (it.text != task) changeTask(it.text)
                             },
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(inputFocus).onFocusChanged { focused = it.hasFocus }
+                            modifier = Modifier.weight(1f)
+                                .then(if (expanded && expandedHeight != null) Modifier.height(expandedHeight)
+                                    else Modifier.heightIn(min = if (blank && !short) 56.dp else 48.dp))
+                                .focusRequester(inputFocus).onFocusChanged { focused = it.hasFocus }
                                 .semantics { contentDescription = fieldDescription },
                             enabled = controlsEnabled,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
-                            maxLines = if (short) 2 else 5,
+                            maxLines = when {
+                                short -> 2
+                                large -> Int.MAX_VALUE
+                                else -> 5
+                            },
                             cursorBrush = SolidColor(colors.primary),
                             decorationBox = { input ->
                                 Box(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                                     .padding(horizontal = if (short) 4.dp else 12.dp, vertical = 9.dp),
-                                    contentAlignment = Alignment.CenterStart) {
+                                    contentAlignment = if (large) Alignment.TopStart else Alignment.CenterStart) {
                                     if (task.isEmpty()) {
                                         Text(when (mode) {
                                             TaskMode.NEW_PROJECT -> stringResource(R.string.studio_home_hint_android)
@@ -611,33 +666,18 @@ private fun StudioComposer(
                     val anchor = if (short) Alignment.Center else Alignment.BottomCenter
                     Row(Modifier.fillMaxWidth().align(anchor), verticalAlignment = Alignment.CenterVertically) {
                         StudioActionMenu(additions, controlsEnabled) { state, open ->
-                            StudioIconButton(StudioSymbol.Plus, stringResource(R.string.studio_home_add_attachment), tint = visual.composerMuted,
+                            StudioIconButton(StudioSymbol.Plus, stringResource(R.string.studio_home_add_attachment),
+                                tint = colors.onSurface, fill = colors.onSurface.copy(alpha = if (visual.isDark) .12f else .07f),
                                 onClick = open, enabled = controlsEnabled, modifier = state)
                         }
-                        if (short) Spacer(Modifier.weight(1f)) else Box(Modifier.weight(1f)) {
-                            val label = when {
-                                model == null -> stringResource(R.string.studio_home_connect)
-                                width < 376.dp -> engine.title
-                                else -> "${engine.title} · $model"
+                        if (short) Spacer(Modifier.weight(1f)) else {
+                            if (!blank && width >= 320.dp) {
+                                Spacer(Modifier.padding(horizontal = 4.dp).width(1.dp).height(18.dp).background(colors.outlineVariant))
                             }
-                            Row(
-                                Modifier.heightIn(min = 48.dp)
-                                    .semantics { if (model != null && width < 376.dp) stateDescription = model }
-                                    .studioControl(MaterialTheme.shapes.medium, enabled = controlsEnabled, onClickLabel = stringResource(R.string.studio_home_model_settings)) {
-                                        focus.clearFocus()
-                                        keyboard?.hide()
-                                        onSettings()
-                                    }.padding(horizontal = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                val tint = when {
-                                    !controlsEnabled -> colors.onSurface.copy(alpha = .38f)
-                                    model == null -> colors.primary
-                                    else -> visual.composerMuted
-                                }
-                                if (model == null) StudioMark(StudioSymbol.Key, Modifier.size(17.dp), tint)
-                                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, color = tint,
-                                    style = MaterialTheme.typography.labelLarge)
+                            StudioComposerModel(model, engine, blank, controlsEnabled, Modifier.weight(1f)) {
+                                focus.clearFocus()
+                                keyboard?.hide()
+                                onSettings()
                             }
                         }
                         if (directPrompts && openBookmarks != null && width >= 530.dp) {
@@ -651,20 +691,21 @@ private fun StudioComposer(
                                 enabled = promptEnabled, onClick = openPrompts)
                         }
                         if (actions.isNotEmpty()) StudioActionMenu(actions, controlsEnabled) { state, open ->
-                            if (!short && width > 298.dp) {
+                            if (!short && width >= 352.dp) {
                                 Row(state.heightIn(min = 48.dp)
                                     .studioControl(MaterialTheme.shapes.medium, enabled = controlsEnabled, onClick = open)
                                     .padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                                     val tint = if (controlsEnabled) visual.composerMuted else colors.onSurface.copy(alpha = .38f)
                                     StudioMark(StudioSymbol.Terminal, Modifier.size(18.dp), tint)
                                     Spacer(Modifier.width(6.dp))
-                                    Text(stringResource(R.string.studio_home_tools), color = tint, style = MaterialTheme.typography.labelLarge)
+                                    Text(stringResource(R.string.studio_home_tools), color = tint, style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             } else StudioIconButton(StudioSymbol.Terminal, stringResource(R.string.studio_home_tools), tint = visual.composerMuted,
                                 enabled = controlsEnabled, onClick = open, modifier = state)
                         }
                         if (directChange != null) {
-                            if (!short && width >= 292.dp) {
+                            if (!short && width >= 352.dp) {
                                 Row(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                     .semantics { contentDescription = changeDescription }
                                     .studioControl(MaterialTheme.shapes.medium, onClick = directChange)
@@ -677,6 +718,11 @@ private fun StudioComposer(
                             } else StudioIconButton(StudioSymbol.Edit, changeDescription,
                                 tint = colors.primary, onClick = directChange)
                         }
+                        if (expandedHeight != null) StudioIconButton(
+                            if (large) StudioSymbol.Down else StudioSymbol.Fullscreen,
+                            stringResource(if (large) R.string.studio_home_collapse_input else R.string.studio_home_expand_input),
+                            tint = visual.composerMuted, enabled = controlsEnabled, onClick = { expanded = !expanded },
+                        )
                         sendButton()
                     }
                 }
@@ -686,19 +732,61 @@ private fun StudioComposer(
 }
 
 @Composable
+private fun StudioComposerModel(
+    model: String?, engine: AgentEngineKind, blank: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val visual = LocalStudioVisuals.current
+    val shape = if (blank) CircleShape else MaterialTheme.shapes.medium
+    // Let the trailing actions claim their actual widths before adding optional glyphs.
+    BoxWithConstraints(modifier) {
+        val room = maxWidth / LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val compact = room < 162.dp
+        val label = when {
+            model == null -> stringResource(R.string.studio_home_connect)
+            compact -> engine.title
+            else -> "${engine.title} · $model"
+        }
+        val tint = when {
+            !enabled -> colors.onSurface.copy(alpha = .38f)
+            model == null -> colors.primary
+            else -> visual.composerMuted
+        }
+        val chip = if (blank) Modifier.studioGlass(StudioGlassRole.Control, shape) else Modifier
+        Row(
+            Modifier.height(48.dp).widthIn(min = 48.dp)
+                .semantics { if (model != null && compact) stateDescription = model }
+                .studioControl(shape, enabled = enabled, onClickLabel = stringResource(R.string.studio_home_model_settings),
+                    onClick = onClick)
+                .padding(vertical = if (LocalDensity.current.fontScale > 1.5f) 1.dp else 6.dp)
+                .then(chip).padding(horizontal = if (compact) 6.dp else 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (room >= (if (model == null) 138.dp else 88.dp)) {
+                StudioMark(if (model == null) StudioSymbol.Key else StudioSymbol.Code, Modifier.size(17.dp), tint)
+            }
+            Text(label, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = tint, style = MaterialTheme.typography.labelLarge)
+            if (!compact) StudioMark(StudioSymbol.Chevron, Modifier.size(14.dp), tint)
+        }
+    }
+}
+
+@Composable
 internal fun StudioArtifactCard(project: ProjectSession, onClick: () -> Unit, current: Boolean = false, enabled: Boolean = true) {
     val artifact = project.apk ?: return
     val colors = MaterialTheme.colorScheme
-    val shape = MaterialTheme.shapes.large
+    val shape = if (LocalStudioVisuals.current.mode == StudioThemeMode.SKETCHBOOK) MaterialTheme.shapes.large
+        else RoundedCornerShape(16.dp)
     val interactions = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick, enabled = enabled, interactionSource = interactions,
         modifier = Modifier.fillMaxWidth().studioFocusRing(interactions, shape, enabled).alpha(if (enabled) 1f else .62f)
+            .studioGlass(StudioGlassRole.Panel, shape, clip = false)
             .semantics { contentDescription = "查看构建产物"; role = Role.Button },
-        color = LocalStudioVisuals.current.panel,
+        color = Color.Transparent,
         contentColor = colors.onSurface,
         shape = shape,
-        border = BorderStroke(1.dp, colors.outlineVariant),
     ) {
         Row(
             Modifier.fillMaxWidth().studioPressScale(interactions, enabled, pressedScale = .985f)

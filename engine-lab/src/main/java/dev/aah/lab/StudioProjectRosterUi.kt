@@ -27,7 +27,7 @@ internal fun StudioPrimaryOnlyDialog(
     project: String, reason: StudioPrimaryOnlyReason, enabled: Boolean, onClose: () -> Unit, onConfirm: () -> Unit,
 ) {
     val attachments = reason == StudioPrimaryOnlyReason.ATTACHMENTS
-    AlertDialog(
+    StudioAlertDialog(
         onDismissRequest = onClose,
         title = { Text("本轮只用主工程？") },
         text = {
@@ -45,7 +45,7 @@ internal fun StudioPrimaryOnlyDialog(
 
 @Composable
 internal fun StudioGrantRemovalDialog(removal: ProjectGrantRemoval, onClose: () -> Unit, onConfirm: () -> Unit) {
-    AlertDialog(
+    StudioAlertDialog(
         onDismissRequest = onClose,
         title = { Text(if (removal.workspace) "移除工作区授权？" else "移除工程授权？") },
         text = {
@@ -142,7 +142,7 @@ internal fun StudioProjectRosterDialog(
     val request = removingRequest
     val removing = request?.first?.let { expected -> secondary.firstOrNull { it.sameGrant(expected) } }
     if (request != null && removing != null && onRemove != null) {
-        AlertDialog(
+        StudioAlertDialog(
             onDismissRequest = { removingRequest = null },
             title = { Text("移除次工程？") },
             text = {

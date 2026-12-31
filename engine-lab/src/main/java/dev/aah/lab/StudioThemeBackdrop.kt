@@ -23,7 +23,23 @@ private val MistUpperGlow = Color(0xFF5A585B)
 /** The same local backdrop for the workbench and thumbnail; never sample another window. */
 @Composable
 internal fun Modifier.studioWindowBackground(visual: StudioVisuals = LocalStudioVisuals.current): Modifier {
-    if (visual.mode != StudioThemeMode.MIST || visual.highContrast) return background(visual.colors.background)
+    if (!visual.useGlass) return background(visual.colors.background)
+    if (visual.mode != StudioThemeMode.MIST) return drawWithCache {
+        if (size.isEmpty()) return@drawWithCache onDrawBehind {}
+        val dark = visual.isDark
+        val sky = Brush.linearGradient(if (dark) {
+            listOf(Color(0xFF192441), Color(0xFF23243B), Color(0xFF0C1427))
+        } else {
+            listOf(Color(0xFFDCE8FB), Color(0xFFF5F5FF), Color(0xFFDEE8FA))
+        })
+        val rose = mistGlow(.22f, .57f, .51f, if (dark) Color(0xFF463441) else Color(0xFFFDE8E5))
+        val blue = mistGlow(.77f, .26f, .42f, if (dark) Color(0xFF253B5B) else Color(0xFFC8DCFC))
+        onDrawBehind {
+            drawRect(sky)
+            rose()
+            blue()
+        }
+    }
     val tint = visual.mistBackdropTint
     // At full opacity, paint only the solid tint; never create gradient shaders.
     if (tint.alpha == 1f) return background(tint)

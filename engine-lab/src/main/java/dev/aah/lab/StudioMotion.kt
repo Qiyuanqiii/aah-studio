@@ -230,7 +230,9 @@ internal fun StudioSelectionStrip(
     }
     val placement = if (frame != null) Modifier.onPlaced { frame.stripCoordinates = it } else Modifier
     Row(modifier.horizontalScroll(scroll).selectableGroup().then(placement).drawBehind {
-        if (target != null) highlight?.value?.let { indicator(it) }
+        // onPlaced may already know the bounds before the first animation frame.
+        // Draw the selected fill in that same pass so inverse text always has a backing.
+        bounds[selected]?.let { indicator(highlight?.value ?: it) }
     }, horizontalArrangement = Arrangement.spacedBy(spacing)) {
         repeat(count) { i ->
             item(i, Modifier.onPlaced { bounds[i] = Rect(it.positionInParent(), it.size.toSize()) })
@@ -305,14 +307,15 @@ internal fun StudioChoices(
 @Composable
 internal fun <T : Any> StudioListDetail(wide: Boolean, listWidth: Dp, selected: T?, label: String,
     keyOf: (T) -> Any = { it }, list: @Composable () -> Unit, detail: @Composable (T) -> Unit) {
-    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-        if (wide) Box(Modifier.width(listWidth).fillMaxHeight()) { list() }
+    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (wide) Box(Modifier.width(listWidth).fillMaxHeight().studioGlass(StudioGlassRole.Panel)
+            .padding(horizontal = 6.dp, vertical = 4.dp)) { list() }
         StudioSwitch(selected, label, Modifier.weight(1f).fillMaxHeight(), layered = !wide,
             keyOf = { it?.let(keyOf) }, order = { if (it == null) 0 else 1 }) { entry ->
             if (entry != null) {
-                val visual = LocalStudioVisuals.current
-                val fill = if (wide && visual.mode == StudioThemeMode.MIST) visual.readingPanel else visual.colors.surface
-                Box(Modifier.fillMaxSize().background(fill)) { detail(entry) }
+                val surface = if (wide) Modifier.studioGlass(StudioGlassRole.Panel).padding(horizontal = 6.dp)
+                    else Modifier.background(MaterialTheme.colorScheme.surface)
+                Box(Modifier.fillMaxSize().then(surface)) { detail(entry) }
             } else if (!wide) list()
         }
     }

@@ -1,4 +1,5 @@
 <resources>
+    <string name="wallpaper_landscape">Show landscape artwork in the workspace</string>
     <string name="wallpaper_advanced">Advanced appearance settings</string>
     <string name="wallpaper_advanced_open">Expanded</string>
     <string name="wallpaper_advanced_closed">Collapsed</string>

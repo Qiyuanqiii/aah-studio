@@ -58,17 +58,20 @@ internal fun StudioPageFrame(title: String, back: () -> Unit, actions: @Composab
     val root = !detail && LocalConfiguration.current.screenWidthDp < 600
     val colors = MaterialTheme.colorScheme
     val visual = LocalStudioVisuals.current
-    // Both task and library destinations live under StudioDestinations. Use its
-    // window-sized glass backdrop rather than reprojecting it into this pane.
-    val glass = visual.mode == StudioThemeMode.MIST && !visual.highContrast
-    Surface(Modifier.fillMaxSize(),
-        color = if (glass) Color.Transparent else if (root) colors.background else colors.surface,
+    // Keep the shared Mist backdrop visible. Other pages need their own opaque backing
+    // during a slide so that text from the outgoing conversation cannot show through.
+    val backdrop = if (visual.mode == StudioThemeMode.MIST && visual.useGlass) Modifier
+        else Modifier.studioWindowBackground(visual)
+    Surface(Modifier.fillMaxSize().then(backdrop),
+        color = Color.Transparent,
         contentColor = if (root) colors.onBackground else colors.onSurface) {
         Box(Modifier.safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
             Column(Modifier.widthIn(max = 1100.dp).fillMaxSize()) {
                 // Keep Back and its title together; move the actions to the next line before hiding the title.
-                FlowRow(Modifier.fillMaxWidth().heightIn(min = if (root) 54.dp else 64.dp)
-                    .padding(start = if (root) 20.dp else 16.dp, end = if (root) 8.dp else 16.dp),
+                FlowRow(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
+                    .studioGlass(StudioGlassRole.Toolbar, elevated = false)
+                    .heightIn(min = if (root) 48.dp else 52.dp)
+                    .padding(start = if (root) 12.dp else 6.dp, end = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.Center) {
                     Row(Modifier.align(Alignment.CenterVertically).heightIn(min = 48.dp),
                         verticalAlignment = Alignment.CenterVertically) {
@@ -79,7 +82,8 @@ internal fun StudioPageFrame(title: String, back: () -> Unit, actions: @Composab
                     Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically,
                         content = actions)
                 }
-                Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = if (root) 20.dp else 16.dp),
+                Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 10.dp).padding(bottom = 6.dp)
+                    .studioGlass(StudioGlassRole.Reader).padding(horizontal = if (root) 10.dp else 6.dp, vertical = 6.dp),
                     content = content)
             }
         }
@@ -343,7 +347,7 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
     }
     if (!LocalStudioActive.current) return
     if (viewer == "取消任务" && item.status == StudioTaskStatus.RUNNING) {
-        AlertDialog(onDismissRequest = { viewer = "" }, containerColor = colors.surface, title = { Text("取消任务？") },
+        StudioAlertDialog(onDismissRequest = { viewer = "" }, title = { Text("取消任务？") },
             text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(item.task, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Text("将停止任务及关联的构建作业。已写入的更改会保留。")
@@ -428,7 +432,7 @@ private fun BudgetDialog(close: () -> Unit) {
     val prefs = LocalContext.current.getSharedPreferences("studio-budget", Context.MODE_PRIVATE)
     val options = listOf(Triple("requests", 48, 1..240), Triple("minutes", 30, 1..180), Triple("repairs", 3, 0..12))
     var values by rememberSaveable { mutableStateOf(options.map { prefs.getInt(it.first, it.second).toString() }) }
-    AlertDialog(onDismissRequest = close, containerColor = MaterialTheme.colorScheme.surface, title = { Text("新任务预算") }, text = {
+    StudioAlertDialog(onDismissRequest = close, title = { Text("新任务预算") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             options.forEachIndexed { i, (_, _, range) ->
                 val invalid = values[i].toIntOrNull() !in range

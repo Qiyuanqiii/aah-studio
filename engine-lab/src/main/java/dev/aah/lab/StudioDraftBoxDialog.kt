@@ -92,7 +92,7 @@ internal fun StudioDraftBoxDialog(
     }
 
     confirm?.let { entry ->
-        AlertDialog(onDismissRequest = { confirm = null }, title = { Text("清空这条草稿？") },
+        StudioAlertDialog(onDismissRequest = { confirm = null }, title = { Text("清空这条草稿？") },
             text = { Text("将移除「${entry.title}」中未发送的文字和引用，保留对话记录。") },
             confirmButton = {
                 TextButton(onClick = { clear(entry) }) { Text("清空", color = colors.error) }

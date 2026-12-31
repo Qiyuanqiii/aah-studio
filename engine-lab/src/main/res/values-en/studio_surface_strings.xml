@@ -24,6 +24,7 @@
     <string name="studio_message_replace_hint">This message will replace the draft text and quote. Attachments stay attached, and the original message will not change.</string>
     <string name="studio_message_replace_edit">Replace and edit</string>
     <string name="studio_cancel">Cancel</string>
+    <string name="studio_back">Back</string>
     <string name="studio_close">Close</string>
     <string name="studio_message_author_self">Me</string>
     <string name="studio_quote_read">View quote</string>

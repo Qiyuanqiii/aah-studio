@@ -7,6 +7,10 @@
     <string name="studio_home_files">Files</string>
     <string name="studio_home_build">Build</string>
     <string name="studio_home_close_nav">Close navigation</string>
+    <string name="studio_dock_move">Move shortcuts</string>
+    <string name="studio_dock_reset">Reset shortcut position</string>
+    <string name="studio_dock_fold">Fold workspace</string>
+    <string name="studio_dock_restore">Restore workspace</string>
     <string name="studio_home_private_workspace">Private workspace</string>
     <string name="studio_home_current_project">Current project</string>
     <string name="studio_home_new_project">New project</string>
@@ -14,6 +18,7 @@
     <string name="studio_home_new_chat">New chat</string>
     <string name="studio_home_resume_new_draft">New chat · Resume draft</string>
     <string name="studio_home_recent_chats">Recent chats</string>
+    <string name="studio_home_no_recent_chats">No recent chats yet</string>
     <string name="studio_home_search_chat">Search this chat</string>
     <string name="studio_home_new_android">New Android project</string>
     <string name="studio_home_choose_workspace">Choose workspace</string>
@@ -51,6 +56,8 @@
     <string name="studio_home_prompts">Prompt library</string>
     <string name="studio_home_bookmarks">Message bookmarks</string>
     <string name="studio_home_task_input">Task instructions</string>
+    <string name="studio_home_expand_input">Expand input</string>
+    <string name="studio_home_collapse_input">Collapse input</string>
     <string name="studio_home_hint_android">Describe the Android app you want to build</string>
     <string name="studio_home_hint_project">Describe what you want to change</string>
     <string name="studio_home_hint_code">What would you like to build?</string>

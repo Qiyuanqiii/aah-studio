@@ -19,7 +19,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -144,19 +143,10 @@ internal fun StudioHistoricalConversation(
                         readPage = readWork, knownSavedWork = true)
                 }
                 turn.reply?.let { reply ->
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        DeskBrandMark(24.dp)
-                        Column(Modifier.weight(1f).bookmarkTarget(reader, turn.changeId, false).studioPhotoBacking(12.dp, 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            val answer = remember(reply) { redactTaskText(reply) }
-                            val actions = actionsFor(turn.changeId, StudioMessage(answer, fromUser = false))
-                            StudioReplyAuthor(reader, turn.changeId, actions)
-                            StudioArchivedReply(answer, reader, turn.changeId, actions)
-                        }
+                    val answer = remember(reply) { redactTaskText(reply) }
+                    val actions = actionsFor(turn.changeId, StudioMessage(answer, fromUser = false))
+                    StudioReplyFrame(reader, turn.changeId, actions) {
+                        StudioArchivedReply(answer, reader, turn.changeId, actions)
                     }
                 }
             }

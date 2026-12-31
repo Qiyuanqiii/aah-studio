@@ -52,6 +52,11 @@ internal fun StudioUsageStrip(record: StudioTaskRecord?) {
         val context = stringResource(R.string.studio_home_usage_context)
         val value = SpanStyle(color = colors.onSurface)
         val label = buildAnnotatedString {
+            // Keep the localized empty-state announcement, without three placeholder counters.
+            if (record == null) {
+                append(status.description)
+                return@buildAnnotatedString
+            }
             append("$latest ")
             withStyle(value) { append(status.speed) }
             append(" · $cache ")

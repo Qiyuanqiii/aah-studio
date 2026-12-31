@@ -8,6 +8,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StudioComposerLayoutTest {
+    @Test fun expandInputRequiresBothToolbarRoomAndReadingSpace() {
+        assertNull(studioExpandedComposerHeight(599.dp, 800.dp, 1f))
+        assertNull(studioExpandedComposerHeight(740.dp, 439.dp, 1f))
+        assertNull(studioExpandedComposerHeight(360.dp, 800.dp, .85f))
+        assertNull(studioExpandedComposerHeight(740.dp, 800.dp, 1.25f))
+        assertNull(studioExpandedComposerHeight(720.dp, 480.dp, 1.2f))
+        assertEquals(164.dp, studioExpandedComposerHeight(600.dp, 440.dp, 1f))
+        assertEquals(204.dp, studioExpandedComposerHeight(720.dp, 600.dp, 1.2f))
+        assertEquals(260.dp, studioExpandedComposerHeight(740.dp, 1200.dp, 1f))
+    }
+
     @Test fun narrowKeyboardWindowMovesAttachmentsAboveInputWhenHeightAllows() {
         // 320 dp window minus 8 dp on each side of the card and 6 dp inside each edge.
         val width = 292.dp

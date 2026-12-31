@@ -9,9 +9,11 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -128,6 +130,20 @@ internal fun StudioPhotoSettings(photo: StudioPhotoWallpaper) {
     var expanded by rememberSaveable { mutableStateOf(false) }
 
     StudioPhotoSource(photo, usingSystem, visual.highContrast, if (expanded) null else image)
+    if (visual.useGlass && !usingSystem && image == null) {
+        val context = LocalContext.current
+        val landscape = LocalStudioLandscape.current
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(landscape, role = Role.Switch) {
+                saveStudioLandscape(context, it)
+            },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(stringResource(R.string.wallpaper_landscape), Modifier.weight(1f),
+                style = MaterialTheme.typography.labelLarge)
+            Switch(checked = landscape, onCheckedChange = null)
+        }
+    }
     if (mist && visual.highContrast) {
         Text(stringResource(R.string.wallpaper_glass_paused), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)

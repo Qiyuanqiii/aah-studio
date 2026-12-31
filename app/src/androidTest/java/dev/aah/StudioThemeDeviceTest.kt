@@ -18,6 +18,48 @@ import java.io.File
 /** Opt in on an isolated emulator. Only the theme is changed, then restored. No model is needed. */
 @RunWith(AndroidJUnit4::class)
 class StudioThemeDeviceTest : StudioWallpaperUiFixture() {
+    @Test fun builtInLandscapeCanBeHiddenWithoutChangingWallpaperOrTheme() {
+        assumeTrue(args.getString("studioUi") == "true" && args.getString("studioUiEmpty") == "true")
+        val preferences = app.getSharedPreferences("studio-theme", Context.MODE_PRIVATE)
+        val key = "studio-landscape"
+        val mode = preferences.getString("mode", null)
+        val original = preferences.all[key]
+        val label = app.getString(R.string.wallpaper_landscape)
+        check(original == null || original is Boolean)
+        check(!preferences.getBoolean("native-system-wallpaper", false))
+        check(!File(app.noBackupFilesDir, "studio-workspace.webp").exists())
+        fun expectLandscape(enabled: Boolean) {
+            themeItem(label)
+            find(label) { it.radioControl()?.chosen() == enabled }
+        }
+        try {
+            assertTrue(preferences.edit().putString("mode", "native").remove(key).commit())
+            val before = preferences.all.toMap()
+            withStudio {
+                capture("landscape-default")
+                openThemes()
+                expectLandscape(true)
+                click(label)
+                expectLandscape(false)
+                assertEquals(before + (key to false), preferences.all)
+                click(app.getString(R.string.studio_settings_close))
+                find(app.getString(R.string.studio_home_task_input))
+                capture("landscape-hidden")
+            }
+            withStudio {
+                openThemes()
+                expectLandscape(false)
+                click(label)
+                expectLandscape(true)
+                assertEquals(before + (key to true), preferences.all)
+            }
+        } finally {
+            val editor = preferences.edit().putString("mode", mode)
+            if (original is Boolean) editor.putBoolean(key, original) else editor.remove(key)
+            assertTrue(editor.commit())
+        }
+    }
+
     private fun openSettings() {
         if (current().any { it.matches(app.getString(R.string.studio_open_navigation)) }) click(app.getString(R.string.studio_open_navigation))
         click(app.getString(R.string.studio_settings_title))

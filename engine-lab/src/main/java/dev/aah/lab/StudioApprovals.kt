@@ -112,10 +112,7 @@ internal fun StudioApprovalDialog(
         else -> stringResource(R.string.studio_approval_allow_click)
     }
     Dialog(onDismissRequest = onDeny, properties = DialogProperties(decorFitsSystemWindows = false)) {
-        Surface(
-            Modifier.safeDrawingPadding().widthIn(max = 560.dp).fillMaxWidth(),
-            shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface,
-        ) {
+        StudioDialogSurface(Modifier.safeDrawingPadding().widthIn(max = 560.dp).fillMaxWidth()) {
             val content: @Composable () -> Unit = {
                 Text(if (prompt.calendarCreate) stringResource(R.string.studio_calendar_create_title) else prompt.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                 prompt.projectLabel?.takeIf { it.isNotBlank() }?.let { name ->

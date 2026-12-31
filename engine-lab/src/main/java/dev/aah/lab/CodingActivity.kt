@@ -916,9 +916,11 @@ open class CodingActivity : ComponentActivity() {
                 StudioDestinations(
                     panel?.first ?: page, showNavigation = !wide, onPage = ::navigate,
                     useWallpaper = wallpaperTint != null && wallpaperWindow.showing, photo = workspacePhoto,
+                    showLandscape = photo.image == null && !systemWallpaper.selected(Build.VERSION.SDK_INT),
                 ) {
                     if (wide) {
                         StudioDeskFrame(
+                            allowFold = !privateSurface,
                             projectName = project.name.takeIf { project.uri != null }, taskTitle = title,
                             target = target, targets = targets, panel = panel, overlays = overlays,
                             onHistory = history, onFind = find, onReturn = ::closePanel, sessions = recent,
@@ -928,7 +930,7 @@ open class CodingActivity : ComponentActivity() {
                             }?.sessionId, onSelect = ::selectSession,
                             tab = deskTab, onTab = { deskTab = it },
                             onWorkspaceSize = { photo.measure(landscape, it) },
-                            onNew = { newConversation() },
+                            onNew = { newConversation() }, onCreate = ::beginProject,
                             onTasks = { navigate(StudioPage.TASKS) }, onLibrary = { navigate(StudioPage.LIBRARY) },
                             onOpen = { chooseTree.launch(project.uri) }, onSettings = ::openSettings,
                             canChangeProject = controlsEnabled, drafting = drafting,

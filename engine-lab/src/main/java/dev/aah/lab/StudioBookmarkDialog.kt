@@ -62,7 +62,7 @@ internal fun StudioBookmarkDialog(
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { failed = true }
     }
-    AlertDialog(
+    StudioAlertDialog(
         onDismissRequest = dismiss,
         title = { Text(stringResource(R.string.studio_bookmarks)) },
         text = {

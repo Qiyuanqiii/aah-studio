@@ -22,6 +22,7 @@ SHARED = [
     "StudioThemeDeviceTest#settingsNavigationShowsCurrentThemeAndDescription",
 ]
 PHONE = [
+    "StudioThemeDeviceTest#builtInLandscapeCanBeHiddenWithoutChangingWallpaperOrTheme",
     "StudioUiLanguageDeviceTest#switchingLanguageKeepsTheDraftAndRestoresTheDeviceDefault",
     "StudioNavigationDeviceTest#phoneTabHighlightMovesWithBothIconAndLabel",
     "StudioNavigationDeviceTest#singleComposerKeepsDraftAcrossDestinations",
@@ -32,6 +33,8 @@ PHONE = [
     "StudioThemeDeviceTest#advancedPhotoAndSystemControlsKeepBothCropsAndEffects",
 ] + SHARED
 TABLET = [
+    "StudioDeskDockDeviceTest#dockingAndFoldingKeepTheSameDraftAndReachableActions",
+    "StudioInteractionPolishDeviceTest#wideComposerResizesWithoutLosingDraftOrCoveringActions",
     "StudioNavigationDeviceTest#wideSettingsKeepTheSelectedSectionInTheRail",
 ] + SHARED
 OUTPUT = Path("output/device")
@@ -198,8 +201,9 @@ def main(*, save_fixture=False):
     for args in [
         ("phone", PHONE, "1080x2340", "440", 393,
          {"conversation", "settings-compact-model", "task-pending", "invalid-endpoint",
-          "language-zh", "language-en"}),
-        ("tablet", TABLET, "1920x1200", "240", 1280, {"settings-wide-appearance"}),
+          "language-zh", "language-en", "landscape-default", "landscape-hidden"}),
+        ("tablet", TABLET, "1920x1200", "240", 1280,
+         {"settings-wide-appearance", "dock-open", "dock-moved", "dock-folded", "composer-expanded"}),
     ]:
         try:
             exercise(*args)

@@ -306,7 +306,7 @@ private fun PromptEditor(
                 }) { Text(stringResource(R.string.studio_message_save)) }
         }
     }
-    if (confirm && item != null) AlertDialog(onDismissRequest = { confirm = false },
+    if (confirm && item != null) StudioAlertDialog(onDismissRequest = { confirm = false },
         title = { Text("删除提示词？") },
         text = { Text("将从本机删除「${item.title}」，已插入的草稿会保留。") },
         confirmButton = {

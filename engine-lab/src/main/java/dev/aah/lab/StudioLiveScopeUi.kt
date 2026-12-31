@@ -29,10 +29,7 @@ internal fun StudioTestsOnlyDialog(
     onClose: () -> Unit,
 ) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(decorFitsSystemWindows = false)) {
-        Surface(
-            Modifier.safeDrawingPadding().widthIn(max = 560.dp).fillMaxWidth(),
-            shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface,
-        ) {
+        StudioDialogSurface(Modifier.safeDrawingPadding().widthIn(max = 560.dp).fillMaxWidth()) {
             StudioPromptBody(content = {
                 Text(STUDIO_CHANGE_REQUIREMENTS, Modifier.semantics { heading() },
                     style = MaterialTheme.typography.titleLarge)

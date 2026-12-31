@@ -205,7 +205,7 @@ internal fun ProjectChangesDialog(
         }
     }
     if (confirming && writable && task != null) {
-        AlertDialog(
+        StudioAlertDialog(
             onDismissRequest = { confirming = false },
             icon = { StudioMark(StudioSymbol.Warning, tint = colors.error) },
             title = { Text("撤销这次任务的改动？") },

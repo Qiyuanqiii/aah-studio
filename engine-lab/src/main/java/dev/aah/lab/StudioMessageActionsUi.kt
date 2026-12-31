@@ -54,7 +54,7 @@ internal fun StudioMessageMore(actions: StudioMessageUiActions) {
     Box {
         StudioIconButton(StudioSymbol.More, stringResource(if (message.fromUser) R.string.studio_message_more_self
             else R.string.studio_message_more_reply), onClick = { actions.onOpen(); panel = MessagePanel.MENU })
-        DropdownMenu(expanded = panel == MessagePanel.MENU, onDismissRequest = { panel = null }) {
+        StudioDropdownMenu(expanded = panel == MessagePanel.MENU, onDismissRequest = { panel = null }) {
             WholeMessageItem(StudioSymbol.Copy, R.string.studio_message_copy, hasTransfer) {
                 try {
                     context.getSystemService(ClipboardManager::class.java)
@@ -93,7 +93,7 @@ internal fun StudioMessageMore(actions: StudioMessageUiActions) {
         MessagePanel.TEMPLATE -> StudioPromptLibraryDialog("", onDismiss = { panel = null }, sourceMessage = message,
             onSourceBack = { panel = if (actions.onBookmark == null) MessagePanel.MENU else MessagePanel.SAVE_TO },
             onInsert = {})
-        MessagePanel.REPLACE -> AlertDialog(
+        MessagePanel.REPLACE -> StudioAlertDialog(
             onDismissRequest = { panel = null }, title = { Text(stringResource(R.string.studio_message_replace_title)) },
             text = { Text(stringResource(R.string.studio_message_replace_hint)) },
             dismissButton = { TextButton(onClick = { panel = null }) { Text(stringResource(R.string.studio_cancel)) } },
@@ -108,7 +108,7 @@ internal fun StudioMessageMore(actions: StudioMessageUiActions) {
 @Composable
 private fun WholeMessageItem(symbol: StudioSymbol, @androidx.annotation.StringRes label: Int,
     enabled: Boolean = true, onClick: () -> Unit) {
-    DropdownMenuItem(text = { Text(stringResource(label)) }, leadingIcon = { StudioMark(symbol) },
+    StudioMenuItem(text = { Text(stringResource(label)) }, symbol = symbol,
         enabled = enabled, onClick = onClick)
 }
 
@@ -116,7 +116,7 @@ private fun WholeMessageItem(symbol: StudioSymbol, @androidx.annotation.StringRe
 private fun MessageSaveDestinations(
     bookmarked: Boolean, onBookmark: ((Boolean) -> Unit)?, onTemplate: () -> Unit, onBack: () -> Unit,
 ) {
-    AlertDialog(
+    StudioAlertDialog(
         onDismissRequest = onBack,
         title = { Text(stringResource(R.string.studio_message_save_to)) },
         text = {

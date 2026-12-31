@@ -477,7 +477,7 @@ private fun ProjectEditor(
         }
     }
     discardAction?.let { action ->
-        AlertDialog(
+        StudioAlertDialog(
             onDismissRequest = { discardAction = null },
             title = { Text("放弃未保存的编辑？") },
             text = { Text(path, Modifier.heightIn(max = 148.dp).verticalScroll(rememberScrollState())) },

@@ -90,9 +90,11 @@ internal fun StudioSettings(
             Row(Modifier.fillMaxSize()) {
                 if (wide) {
                     StudioSettingsNavigation(
-                        page, plans != null, true, Modifier.width(230.dp).fillMaxHeight(), navigationScroll,
+                        page, plans != null, true,
+                        Modifier.width(230.dp).fillMaxHeight().padding(vertical = 12.dp)
+                            .studioGlass(StudioGlassRole.Panel).padding(horizontal = 6.dp),
+                        navigationScroll,
                     ) { page = it }
-                    VerticalDivider(Modifier.fillMaxHeight().padding(vertical = 12.dp), color = colors.outlineVariant)
                 }
                 if (wide && page == SettingsPage.ROOT) {
                     Box(Modifier.weight(1f).fillMaxHeight().padding(24.dp), contentAlignment = Alignment.Center) {
