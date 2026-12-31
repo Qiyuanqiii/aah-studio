@@ -193,6 +193,100 @@ class StudioCodeFieldTest {
         assertEquals(TextFieldValue("b", TextRange(0)), afterReset(backspace))
     }
 
+    /** Drive two real processors: only the reference receives each corrected snapshot. */
+    private class CorrectionTrace(text: String, caret: Int) {
+        private val initial = TextFieldValue(text, TextRange(caret))
+        private val raw = EditProcessor().also { it.reset(initial, null) }
+        private val reference = EditProcessor().also { it.reset(initial, null) }
+        private val edits = StudioCodeEdits(initial)
+        var source = initial
+            private set
+        var expected = initial
+            private set
+
+        fun send(rawCommand: EditCommand, referenceCommand: EditCommand = rawCommand) {
+            source = raw.apply(listOf(rawCommand))
+            val referenceInput = reference.apply(listOf(referenceCommand))
+            expected = preserveCodeLineBreaks(expected, referenceInput)
+            if (expected != referenceInput) reference.reset(expected, null)
+            assertEquals("raw=$rawCommand reference=$referenceCommand", expected, edits.apply(source))
+        }
+
+        fun select(from: Char, to: Char = from, adjustment: Int = 0) {
+            send(SetSelectionCommand(source.text.indexOf(from) + adjustment, source.text.indexOf(to) + adjustment),
+                SetSelectionCommand(expected.text.indexOf(from) + adjustment, expected.text.indexOf(to) + adjustment))
+        }
+    }
+
+    @Test fun multipleInsertedLineBreakCorrectionsKeepAllAbsoluteSelectionOffsets() {
+        val trace = CorrectionTrace("a\rbcd\refg\rhij", 2)
+        for (marker in listOf('b', 'e', 'h')) {
+            trace.select(marker)
+            trace.send(CommitTextCommand("\n", 1))
+        }
+        assertEquals("a\r\nbcd\r\nefg\r\nhij", trace.source.text)
+        assertEquals("a\r\r\nbcd\r\r\nefg\r\r\nhij", trace.expected.text)
+        for (marker in "abcdefghij") trace.select(marker)
+        trace.select('d', 'b')
+        trace.select('c', 'f')
+        trace.select('i', 'e')
+        trace.select('b')
+        trace.send(CommitTextCommand("!", 1))
+        trace.select('f')
+        trace.send(SetComposingTextCommand("你🚀", 1))
+        trace.send(SetComposingTextCommand("好", 0))
+        trace.send(CommitTextCommand("", 1))
+        trace.select('h')
+        trace.send(CommitTextCommand("?", 1))
+        assertEquals("a\r\r\n!bcd\r\r\nefg\r\r\n?hij", trace.expected.text)
+    }
+
+    @Test fun multipleDeletedCrLfCorrectionsKeepAllEarlierCorrections() {
+        for (markers in listOf("bce", "ecb", "cbe")) for (directions in 0..7) {
+            val trace = CorrectionTrace("a\r\nb\r\ncd\r\nef", 0)
+            for ((index, marker) in markers.withIndex()) {
+                val backward = directions and (1 shl index) != 0
+                trace.select(marker, adjustment = if (backward) 0 else -2)
+                trace.send(DeleteSurroundingTextCommand(if (backward) 1 else 0, if (backward) 0 else 1))
+                for (m in "abcdef") trace.select(m)
+                trace.select('d', 'b')
+                trace.select('b', 'e')
+            }
+            assertEquals("abcdef", trace.expected.text)
+            trace.select('c')
+            trace.send(CommitTextCommand("🚀", 1))
+            trace.select('e')
+            trace.send(SetComposingTextCommand("a", 1))
+            trace.send(CommitTextCommand("", 1))
+            trace.select('b')
+            trace.send(CommitTextCommand("!", 1))
+            assertEquals("a!b🚀cdef", trace.expected.text)
+        }
+    }
+
+    @Test fun secondCrLfBackspaceDoesNotRestoreFirstResidualCr() {
+        val trace = CorrectionTrace("a\r\nbcd\r\nef", 3)
+        trace.send(backspace)
+        trace.select('e')
+        trace.send(backspace)
+        assertEquals("abcdef", trace.expected.text)
+    }
+
+    @Test fun opaqueSnapshotAfterMultipleCorrectionsResynchronizesTheOffsetMap() {
+        val initial = TextFieldValue("a\rb\rc", TextRange(2))
+        val ime = EditProcessor()
+        ime.reset(initial, null)
+        val edits = StudioCodeEdits(initial)
+        fun send(command: EditCommand) = edits.apply(ime.apply(listOf(command)))
+        send(CommitTextCommand("\n", 1))
+        send(SetSelectionCommand(5, 5))
+        send(CommitTextCommand("\n", 1))
+        val opaque = ime.apply(listOf(SetSelectionCommand(0, 3), CommitTextCommand("Q", 1)))
+        assertSame(opaque, edits.apply(opaque))
+        val next = ime.apply(listOf(SetSelectionCommand(2, 2)))
+        assertSame(next, edits.apply(next))
+    }
+
     @Test fun composingAndCommittingBeforeImeResetKeepTheCorrectedBuffer() {
         // Compare against a second, real EditProcessor which *did* receive the correction.
         for ((caret, remove) in listOf(3 to backspace, 1 to forwardDelete)) {
