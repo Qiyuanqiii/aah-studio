@@ -81,16 +81,16 @@ internal fun StudioConversationExportDialog(
     }
 
     val plan = export
-    val name = conversationFileName(session.task, format)
+    val name = plan?.let { conversationFileName(it.title, format) }
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("导出对话") },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(session.task, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (plan != null) {
-                    Text("${plan.turns} 轮对话  ·  ${studioTime(session.updatedAtMillis)}",
+                    Text(plan.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("${plan.turns} 轮对话  ·  ${studioTime(plan.updatedAtMillis)}",
                         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
                 if ((plan == null && error.isEmpty()) || busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -116,7 +116,7 @@ internal fun StudioConversationExportDialog(
                         }
                     }
                 }
-                Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (name != null) Text(name, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text("仅导出已保存的问答，不含草稿、附件和工具日志。分享前请检查敏感内容。",
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 if (plan != null && plan.missingReplies > 0) {
@@ -127,8 +127,9 @@ internal fun StudioConversationExportDialog(
         },
         confirmButton = {
             Button(enabled = !busy && plan != null, onClick = {
+                if (plan == null || name == null) return@Button
                 error = ""
-                expectedRevision = plan?.revision
+                expectedRevision = plan.revision
                 try { chooser.launch(name) }
                 catch (_: android.content.ActivityNotFoundException) {
                     expectedRevision = null
