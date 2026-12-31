@@ -8,6 +8,8 @@
     <string name="studio_find_match_count">Match %1$d of %2$d</string>
     <string name="studio_find_empty">Search your questions and AAH replies in this chat</string>
     <string name="studio_find_no_results">No matches in this chat</string>
+    <string name="studio_find_incomplete">Some messages could not be read. Tap to retry.</string>
+    <string name="studio_find_partial_retry">Partial · Retry</string>
     <string name="studio_find_read_failed">Could not load messages. Tap to retry.</string>
     <string name="studio_find_updated">Message changed. Search again.</string>
     <string name="studio_find_question">Your question</string>
