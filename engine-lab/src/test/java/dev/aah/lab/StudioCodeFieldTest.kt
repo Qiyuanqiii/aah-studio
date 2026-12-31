@@ -3,8 +3,12 @@ package dev.aah.lab
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.CommitTextCommand
+import androidx.compose.ui.text.input.DeleteSurroundingTextCommand
+import androidx.compose.ui.text.input.EditCommand
+import androidx.compose.ui.text.input.EditProcessor
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
@@ -12,6 +16,62 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StudioCodeFieldTest {
+    private fun edit(text: String, caret: Int, command: EditCommand): TextFieldValue {
+        val previous = TextFieldValue(text, TextRange(caret))
+        val ime = EditProcessor()
+        ime.reset(previous, null)
+        return preserveCodeLineBreaks(previous, ime.apply(listOf(command)))
+    }
+
+    @Test fun backspaceAndDeleteRemoveExactlyOneCrLfBreak() {
+        for ((text, expected) in listOf(
+            "🚀\r\nb\r\n" to "🚀b\r\n",
+            "\r\n" to "",
+            "a\r\r\n\nb" to "a\r\r\nb",
+        )) {
+            val start = text.indexOf("\r\n")
+            for (units in 1..2) {
+                val backspace = edit(text, start + 2, DeleteSurroundingTextCommand(units, 0))
+                val delete = edit(text, start, DeleteSurroundingTextCommand(0, units))
+                assertEquals(TextFieldValue(expected, TextRange(start)), backspace)
+                assertEquals(backspace, delete)
+                assertEquals(StudioCodeLines(text).lineBreaks - 1, StudioCodeLines(delete.text).lineBreaks)
+            }
+        }
+    }
+
+    @Test fun enterAfterLoneCrAndDeletingTheLastCharacterOfALineKeepBothBreaks() {
+        val entered = edit("a\rb", 2, CommitTextCommand("\n", 1))
+        assertEquals(TextFieldValue("a\r\r\nb", TextRange(4)), entered)
+        assertEquals(2, StudioCodeLines(entered.text).lineBreaks)
+        for (char in listOf("x", "🚀")) {
+            val text = "a\r$char\nb"
+            val backspace = edit(text, 2 + char.length, DeleteSurroundingTextCommand(char.length, 0))
+            val delete = edit(text, 2, DeleteSurroundingTextCommand(0, char.length))
+            assertEquals(TextFieldValue("a\r\r\nb", TextRange(2)), backspace)
+            assertEquals(backspace, delete)
+            assertEquals(2, StudioCodeLines(delete.text).lineBreaks)
+        }
+    }
+
+    @Test fun unrelatedEditsSelectionsAndImeCompositionPassThrough() {
+        fun unchanged(previous: TextFieldValue, next: TextFieldValue) =
+            assertSame(next, preserveCodeLineBreaks(previous, next))
+        val pair = TextFieldValue("a\r\nb", TextRange(3))
+        val split = TextFieldValue("a\rb", TextRange(2))
+        unchanged(pair, pair.copy(selection = TextRange(1)))
+        unchanged(pair.copy(selection = TextRange(2)), split)
+        unchanged(pair.copy(selection = TextRange(3, 2)), split)
+        unchanged(pair, split.copy(selection = TextRange(2, 3)))
+        unchanged(pair.copy(composition = TextRange(0, 1)), split)
+        unchanged(pair, split.copy(composition = TextRange(0, 1)))
+        unchanged(pair, TextFieldValue("ab", TextRange(1)))
+        unchanged(TextFieldValue("a\rxy\nb", TextRange(4)), pair.copy(selection = TextRange(2)))
+        unchanged(pair, TextFieldValue("x\rb", TextRange(2)))
+        unchanged(split, TextFieldValue("x\r\nb", TextRange(3)))
+        unchanged(split, TextFieldValue("a\r\npasted\nb", TextRange(10)))
+    }
+
     @Test fun outdentKeepsEndInItsLineInEitherSelectionDirection() {
         val text = "header\n    A🚀\n    B\nfooter"
         val unindented = "header\nA🚀\nB\nfooter"

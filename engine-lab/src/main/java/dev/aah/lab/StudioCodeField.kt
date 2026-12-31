@@ -268,6 +268,47 @@ internal fun indentCode(
     return TextFieldValue(result, if (value.selection.reversed) TextRange(to, from) else TextRange(from, to))
 }
 
+internal fun preserveCodeLineBreaks(previous: TextFieldValue, next: TextFieldValue): TextFieldValue {
+    if (!previous.selection.collapsed || !next.selection.collapsed ||
+        previous.composition != null || next.composition != null) return next
+    val source = previous.text
+    val before = previous.selection.start
+    val after = next.selection.start
+    val removed = source.length - next.text.length
+
+    // Only compare the rest of the document after finding a candidate at the caret.
+    fun unchangedOutside(start: Int, end: Int) =
+        source.regionMatches(0, next.text, 0, start) &&
+            source.regionMatches(end, next.text, after, source.length - end)
+
+    if (removed == -1) {
+        // Enter after a lone CR needs a separate break, not just the LF of a CRLF.
+        if (after != before + 1 || next.text[before] != '\n' ||
+            source.getOrNull(before - 1) != '\r' || source.getOrNull(before) == '\n' ||
+            !unchangedOutside(before, before)) return next
+        return TextFieldValue(source.replaceRange(before, before, "\r\n"), TextRange(after + 1))
+    }
+
+    if (removed !in 1..2 || (before != after && before != after + removed)) return next
+    // Delete before a CRLF or Backspace after it can remove just one UTF-16 unit.
+    val pairStart = if (before == after) after else after - 1
+    val partial = removed == 1 && source.startsWith("\r\n", pairStart)
+    val start = if (partial) pairStart else after
+    val end = if (partial) pairStart + 2 else after + removed
+    val joinsBreaks = source.getOrNull(start - 1) == '\r' && source.getOrNull(end) == '\n'
+    if (!partial) {
+        // Deleting a whole CRLF or one character can also bring two other breaks together.
+        if (!joinsBreaks) return next
+        val single = if (removed == 1) source[start] != '\r' && source[start] != '\n'
+            else source.startsWith("\r\n", start) || Character.isSurrogatePair(source[start], source[start + 1])
+        if (!single) return next
+    }
+    if (!unchangedOutside(after, after + removed)) return next
+
+    // As in indentCode, keep the caret before the protected CRLF on the empty line.
+    return TextFieldValue(source.replaceRange(start, end, if (joinsBreaks) "\r" else ""), TextRange(start))
+}
+
 @Composable
 internal fun StudioCodeField(
     path: String,
@@ -310,7 +351,8 @@ internal fun StudioCodeField(
     Column(modifier.clip(MaterialTheme.shapes.medium).background(colors.surfaceContainerLow)) {
         Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(vertical = 12.dp)) {
             BasicTextField(
-                value = field, onValueChange = ::update, enabled = enabled, readOnly = !editable,
+                value = field, enabled = enabled, readOnly = !editable,
+                onValueChange = { next -> update(if (enabled && editable) preserveCodeLineBreaks(field, next) else next) },
                 modifier = Modifier.fillMaxWidth().padding(start = gutter, end = 10.dp)
                     .semantics { contentDescription = "文件内容" },
                 cursorBrush = SolidColor(colors.primary), keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
