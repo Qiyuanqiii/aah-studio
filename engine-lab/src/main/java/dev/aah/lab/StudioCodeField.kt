@@ -324,10 +324,14 @@ internal class StudioCodeEdits(initial: TextFieldValue) {
         if (stale && raw.text == next.text) {
             if (raw != next) accepted = selectionAfterCorrection(next)
         } else {
-            val input = if (stale) editAfterCorrection(next) else next
+            val composing = if (stale && (raw.composition != null || accepted.composition != null ||
+                    next.composition != null)) composingEditAfterCorrection(next) else null
+            val input = if (stale) composing?.value ?: editAfterCorrection(next) else next
             accepted = if (input == null) next else preserveCodeLineBreaks(accepted, input)
-            rawAnchor = next.selection.start
-            acceptedAnchor = accepted.selection.start
+            // The composition's cursor can be relative rather than a corresponding
+            // document offset. Anchor later explicit selection updates to the edit span.
+            rawAnchor = composing?.rawEnd ?: next.selection.start
+            acceptedAnchor = composing?.acceptedEnd ?: accepted.selection.start
         }
         raw = next
         return accepted
@@ -352,15 +356,19 @@ internal class StudioCodeEdits(initial: TextFieldValue) {
     private fun selectionAfterCorrection(next: TextFieldValue): TextFieldValue {
         fun mapped(range: TextRange) = TextRange(position(range.start), position(range.end))
         return accepted.copy(
-            selection = mapped(next.selection),
-            composition = next.composition?.let(::mapped)?.takeUnless { it.collapsed },
+            selection = if (raw.selection == next.selection) accepted.selection else mapped(next.selection),
+            composition = if (raw.composition == next.composition) accepted.composition
+                else next.composition?.let(::mapped)?.takeUnless { it.collapsed },
         )
     }
+
+    private data class ComposingReplay(val value: TextFieldValue, val rawEnd: Int, val acceptedEnd: Int)
 
     // SetComposingText and CommitText replace the active composition, or insert at the caret.
     // A TextFieldValue has no command history: do not infer a replacement for an explicit
     // selection, a composition crossing our correction, or a change outside this exact span.
-    private fun composingEditAfterCorrection(next: TextFieldValue): TextFieldValue? {
+    private fun composingEditAfterCorrection(next: TextFieldValue): ComposingReplay? {
+        if (!raw.selection.collapsed || !accepted.selection.collapsed || !next.selection.collapsed) return null
         val oldSpan = raw.composition ?: raw.selection
         val target = accepted.composition ?: accepted.selection
         if ((raw.composition == null) != (accepted.composition == null) ||
@@ -376,21 +384,20 @@ internal class StudioCodeEdits(initial: TextFieldValue) {
             composing != null && (composing.min != start || composing.max != end)) return null
 
         val text = accepted.text.replaceRange(target.min, target.max, next.text.substring(start, end))
-        // The IME may place its caret before, inside or after the replacement (in UTF-16).
-        fun mapped(offset: Int): Int = when {
-            offset < start -> position(offset)
-            offset <= end -> target.min + (offset - start)
-            else -> position(oldSpan.max + (offset - end)) - target.length + (end - start)
-        }
-        return TextFieldValue(text, TextRange(mapped(next.selection.start)),
-            composing?.let { TextRange(mapped(it.start), mapped(it.end)) })
+        // A composing replacement's cursor position is relative to its replacement, not
+        // an absolute position in the stale document. Count the UTF-16 displacement
+        // from the verified start even when the cursor passes over the old CR or LF.
+        // If the stale IME clipped at its document edge, the command's original distance
+        // is not recoverable; carry only the observed displacement, then clamp again.
+        val cursor = (target.min.toLong() + next.selection.start - start).coerceIn(0L, text.length.toLong()).toInt()
+        val targetEnd = target.min + (end - start)
+        return ComposingReplay(TextFieldValue(text, TextRange(cursor),
+            composing?.let { TextRange(target.min, targetEnd) }), end, targetEnd)
     }
 
-    // Only replay a verified change at the old caret or composing span.
+    // Only replay a verified change at the old caret.
     private fun editAfterCorrection(next: TextFieldValue): TextFieldValue? {
-        if (!raw.selection.collapsed || !accepted.selection.collapsed || !next.selection.collapsed) return null
-        if (raw.composition != null || accepted.composition != null || next.composition != null)
-            return composingEditAfterCorrection(next)
+        if (!raw.hasPlainCaret() || !accepted.hasPlainCaret() || !next.hasPlainCaret()) return null
         val count = next.text.length - raw.text.length
         val start = raw.selection.start
         val end = next.selection.start

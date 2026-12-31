@@ -172,14 +172,72 @@ class StudioCodeFieldTest {
         for (left in listOf("", "a", "字🚀", "e\u0301", "a\r", "\n\n"))
             for (right in listOf("", "b", "🚀字", "\r\n", "\n\n"))
                 for ((caret, remove) in listOf(left.length + 2 to backspace, left.length to forwardDelete)) {
-                    val send = beforeImeReset(left + "\r\n" + right, caret)
-                    val reference = EditProcessor()
-                    reference.reset(send(remove), null)
-                    for (command in listOf(SetComposingTextCommand("字", 0), SetComposingTextCommand("e\u0301", 1),
-                            SetComposingTextCommand("🚀", 0), CommitTextCommand("好", 1))) {
-                        assertEquals(reference.apply(listOf(command)), send(command))
+                    // Joining a separate CR and LF may leave more positions on the
+                    // corrected side of a caret. Clipped callbacks then lose information
+                    // (covered by composingCursorClippedInStaleBufferOnlyCarriesObservedDisplacement).
+                    val cursors = if (left.endsWith('\r') && right.startsWith('\n')) 0..1 else -5..5
+                    for (cursor in cursors) {
+                        val send = beforeImeReset(left + "\r\n" + right, caret)
+                        val reference = EditProcessor()
+                        reference.reset(send(remove), null)
+                        for (command in listOf(SetComposingTextCommand("字", cursor),
+                                SetComposingTextCommand("e\u0301", 1 - cursor),
+                                SetComposingTextCommand("🚀", cursor), CommitTextCommand("好", cursor),
+                                CommitTextCommand("!", 1))) {
+                            assertEquals("caret=$caret command=$command",
+                                reference.apply(listOf(command)), send(command))
+                        }
                     }
                 }
+    }
+
+    @Test fun composingCursorRelativeToReplacementBeforeAndAfterIt() {
+        fun replay(caret: Int, remove: EditCommand, cursor: Int, expected: String) {
+            val send = beforeImeReset("a\r\nb", caret)
+            val corrected = send(remove)
+            val reference = EditProcessor()
+            reference.reset(corrected, null)
+            var last = corrected
+            for (command in listOf(SetComposingTextCommand("n", cursor),
+                    FinishComposingTextCommand(), CommitTextCommand("!", 1))) {
+                last = send(command)
+                assertEquals(reference.apply(listOf(command)), last)
+            }
+            assertEquals(expected, last.text)
+        }
+        replay(3, backspace, -1, "!anb")
+        replay(1, forwardDelete, 2, "anb!")
+    }
+
+    @Test fun explicitSelectionAfterRelativeCompositionCursorUsesTextCoordinates() {
+        val send = beforeImeReset("abc\r\nxyz", 5)
+        send(backspace)
+        assertEquals(TextFieldValue("abcnxyz", TextRange(0), TextRange(3, 4)),
+            send(SetComposingTextCommand("n", -3)))
+        // Raw cursor 1 corresponded to the relative displacement, not the same text
+        // coordinate. A separately delivered selection is an absolute document range.
+        assertEquals(TextFieldValue("abcnxyz", TextRange(2, 6), TextRange(3, 4)),
+            send(SetSelectionCommand(2, 7)))
+        assertEquals(TextFieldValue("abcnxyz", TextRange(2, 6)),
+            send(FinishComposingTextCommand()))
+    }
+
+    @Test fun composingCursorClippedInStaleBufferOnlyCarriesObservedDisplacement() {
+        val initial = TextFieldValue("\r\r\n\n", TextRange(3))
+        fun replay(cursor: Int): Pair<TextFieldValue, TextFieldValue> {
+            val ime = EditProcessor()
+            ime.reset(initial, null)
+            val edits = StudioCodeEdits(initial)
+            assertEquals(TextFieldValue("\r\r\n", TextRange(1)), edits.apply(ime.apply(listOf(backspace))))
+            val raw = ime.apply(listOf(SetComposingTextCommand("n", cursor)))
+            return raw to edits.apply(raw)
+        }
+        // The two commands are indistinguishable after clipping at the stale end;
+        // the corrected document has one extra position to the right of its caret.
+        val atStaleEnd = replay(2)
+        val beyondStaleEnd = replay(3)
+        assertEquals(atStaleEnd, beyondStaleEnd)
+        assertEquals(TextFieldValue("\rn\r\n", TextRange(3), TextRange(1, 2)), atStaleEnd.second)
     }
 
     @Test fun composingReplacementMapsAnExistingRegionAndCursorOutsideTheInsertedText() {
@@ -190,7 +248,7 @@ class StudioCodeFieldTest {
         assertEquals(TextRange(1, 3), region.composition)
         assertEquals(TextFieldValue("a🚀d", TextRange(4), TextRange(1, 3)),
             send(SetComposingTextCommand("🚀", 2)))
-        assertEquals(TextFieldValue("aZd", TextRange(0)), send(CommitTextCommand("Z", -2)))
+        assertEquals(TextFieldValue("aZd", TextRange(0)), send(CommitTextCommand("Z", -1)))
     }
 
     @Test fun explicitSelectionsAndOpaqueComposingBatchesPassThrough() {
