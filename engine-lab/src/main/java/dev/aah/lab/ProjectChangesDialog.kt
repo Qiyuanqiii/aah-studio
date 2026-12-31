@@ -11,11 +11,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -283,22 +285,71 @@ private fun DiffLine(source: ProjectDiffLines, index: Int, added: Boolean) {
     val visual = LocalStudioVisuals.current
     val marker = if (added) visual.onDiffAdded else visual.onDiffRemoved
     val line = remember(source, index) { source.displayLine(index) }
-    val label = remember(index, line, marker, added) {
-        buildAnnotatedString {
-            append((index + 1).toString().padStart(4))
-            withStyle(SpanStyle(color = marker)) { append(if (added) "  + " else "  − ") }
-            append(line)
-        }
+    val ending = when (line.ending) {
+        "\n" -> "LF"
+        "\r" -> "CR"
+        "\r\n" -> "CRLF"
+        else -> stringResource(R.string.studio_diff_no_newline)
     }
-    SelectionContainer(
+    val description = stringResource(
+        if (added) R.string.studio_diff_added_line else R.string.studio_diff_removed_line, index + 1, ending,
+    )
+    Row(
         Modifier.fillMaxWidth().background(if (added) visual.diffAdded else visual.diffRemoved)
             .padding(horizontal = 12.dp, vertical = 2.dp),
     ) {
+        val sign = if (added) "+" else "−"
         Text(
-            label,
+            sign + (index + 1).toString().padStart(3) + " $ending",
+            Modifier.width(82.dp).padding(end = 6.dp).clearAndSetSemantics { contentDescription = description },
             fontFamily = FontFamily.Monospace,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (visual.mode == StudioThemeMode.NATIVE) marker else visual.colors.onSurface,
+            style = MaterialTheme.typography.labelSmall, color = marker,
         )
+        Column(Modifier.weight(1f)) {
+            if (line.content.isEmpty() || line.trailingPreview.isNotEmpty()) {
+                val hint = Modifier.background(marker.copy(alpha = .08f), MaterialTheme.shapes.extraSmall)
+                    .padding(horizontal = 4.dp)
+                if (line.content.isEmpty()) {
+                    Text(stringResource(R.string.studio_diff_empty_line), hint,
+                        style = MaterialTheme.typography.labelSmall, color = marker)
+                } else DiffWhitespace(line, hint, marker)
+            }
+            if (line.content.isNotEmpty()) SelectionContainer {
+                Text(
+                    line.content, Modifier.fillMaxWidth(),
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (visual.mode == StudioThemeMode.NATIVE) marker else visual.colors.onSurface,
+                )
+            }
+        }
     }
+}
+
+@Composable
+private fun DiffWhitespace(line: ProjectDiffLine, modifier: Modifier, color: Color) {
+    val spaces = line.trailingSpaces
+    val tabs = line.trailingTabs
+    val counts = listOfNotNull(
+        if (spaces > 0) pluralStringResource(R.plurals.studio_diff_spaces, spaces, spaces) else null,
+        if (tabs > 0) pluralStringResource(R.plurals.studio_diff_tabs, tabs, tabs) else null,
+    ).joinToString(" + ")
+    val summary = stringResource(R.string.studio_diff_trailing, counts)
+    val spoken = if (spaces == 0 || tabs == 0) summary else {
+        val space = stringResource(R.string.studio_diff_space)
+        val tab = stringResource(R.string.studio_diff_tab)
+        val omitted = stringResource(R.string.studio_diff_omitted)
+        val order = line.trailingPreview.map {
+            when (it) {
+                '·' -> space
+                '→' -> tab
+                else -> omitted
+            }
+        }
+        summary + ", " + order.joinToString(", ")
+    }
+    Text(
+        "$summary  " + line.trailingPreview, modifier.clearAndSetSemantics { contentDescription = spoken },
+        style = MaterialTheme.typography.labelSmall, color = color,
+    )
 }
