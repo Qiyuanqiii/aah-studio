@@ -3,6 +3,7 @@ package dev.aah
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import dev.aah.lab.R
 import dev.aah.lab.ToolApprovalDenied
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -72,16 +73,17 @@ class StudioGitSafDeviceTest : StudioUiFixture() {
                     }
                     val refused = ask()
                     find("选择 Git 提交内容")
-                    click("拒绝")
+                    click(app.getString(R.string.studio_approval_deny))
                     assertTrue(refused.await().exceptionOrNull() is ToolApprovalDenied)
                     assertThrows(ToolApprovalDenied::class.java) { commit("Increment") }
                     val accepted = ask()
                     find("选择 Git 提交内容")
                     scrollTo(RECOVERY_COUNTER_PATH)
                     click(RECOVERY_COUNTER_PATH)
-                    scrollTo("提交 1 个文件")
+                    val commitOne = app.resources.getQuantityString(R.plurals.studio_approval_commit_files, 1, 1)
+                    scrollTo(commitOne)
                     capture("git-commit-selection")
-                    click("提交 1 个文件")
+                    click(commitOne)
                     accepted.await().getOrThrow()
                 }
             } else review("Increment").selectPaths(setOf(RECOVERY_COUNTER_PATH))

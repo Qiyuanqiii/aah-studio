@@ -35,6 +35,7 @@ internal class StudioConversationExport(
     val turns: Int,
     val missingReplies: Int,
     private val pages: List<StudioExportPage>,
+    val updatedAtMillis: Long,
     private val read: (String) -> StudioConversationPage,
 ) {
     val head get() = pages.first().newest
@@ -73,11 +74,11 @@ internal suspend fun StudioTaskStore.conversationExport(
 ): StudioConversationExport {
     val id = session.sessionId
     // Never use model context, task logs, attachment data or live draft text as a fallback.
-    val head = checkNotNull(load(scope, id)) { "找不到这段对话" }.changeId
+    val head = checkNotNull(conversationHead(scope, id)) { "找不到这段对话" }
     fun read(cursor: String) = conversationPage(scope, id, before = cursor).also { page ->
         check(!page.incomplete && page.turns.lastOrNull()?.changeId == cursor) { "无法完整读取对话，请稍后重试" }
     }
-    var cursor: String? = head
+    var cursor: String? = head.changeId
     val pages = mutableListOf<StudioExportPage>()
     val seen = mutableSetOf<String>()
     var missing = 0
@@ -89,5 +90,6 @@ internal suspend fun StudioTaskStore.conversationExport(
         missing += page.turns.count { it.reply == null }
         cursor = page.before
     }
-    return StudioConversationExport(redactTaskText(session.task), seen.size, missing, pages, ::read)
+    return StudioConversationExport(redactTaskText(head.title), seen.size, missing, pages,
+        updatedAtMillis = head.updatedAtMillis, read = ::read)
 }

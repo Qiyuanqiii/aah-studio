@@ -42,17 +42,42 @@ internal fun promptTemplateSummary(body: String, fields: Int) = with(MaterialThe
     }
 }
 
+private enum class InsertionError { POSITION, LENGTH }
+
+// Check the two neighbors that will remain after replacing the selection. They determine
+// whether the template parser would treat the new token as literal text.
+private fun promptInsertionError(body: String, selection: TextRange, token: String?): InsertionError? {
+    val start = selection.min
+    val end = selection.max
+    fun splitsPair(at: Int) = at > 0 && at < body.length && Character.isSurrogatePair(body[at - 1], body[at])
+    if (end > body.length || splitsPair(start) || splitsPair(end)) return InsertionError.POSITION
+    val left = body.getOrNull(start - 1)
+    if (left == '$' || left == '{' || body.getOrNull(end) == '}') return InsertionError.POSITION
+    if (token != null && body.length - selection.length > EngineSession.MAX_TASK_TEXT - token.length)
+        return InsertionError.LENGTH
+    return null
+}
+
+internal fun insertStudioPromptToken(body: String, selection: TextRange, token: String): TextFieldValue? {
+    if (promptInsertionError(body, selection, token) != null) return null
+    val next = body.replaceRange(selection.min, selection.max, token)
+    return TextFieldValue(next, TextRange(selection.min + token.length))
+}
+
 @Composable
 internal fun StudioPromptBodyEditor(
     body: String, enabled: Boolean, onChange: (String) -> Unit, onExample: () -> Unit,
 ) {
     var field by remember { mutableStateOf(TextFieldValue(body, TextRange(body.length))) }
     val current = if (field.text == body) field else TextFieldValue(body, TextRange(body.length))
-    var adding by rememberSaveable { mutableStateOf(false) }
+    // Restore just the selection while the dialog is open, without saving another copy of the body.
+    var insertion by rememberSaveable { mutableStateOf<IntArray?>(null) }
     val count = remember(body) { StudioPromptTemplate(body).defaults.size }
     val limit = EngineSession.MAX_TASK_TEXT
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        StudioToolAction(StudioSymbol.Brackets, stringResource(R.string.studio_template_add_variable), enabled) { adding = true }
+        StudioToolAction(StudioSymbol.Brackets, stringResource(R.string.studio_template_add_variable), enabled) {
+            insertion = intArrayOf(current.selection.start, current.selection.end)
+        }
         Spacer(Modifier.weight(1f))
         if (body.isEmpty()) TextButton(onClick = onExample, enabled = enabled) { Text(stringResource(R.string.studio_template_example)) }
         else if (count > 0) Text(stringResource(R.string.studio_template_variable_count, count), style = MaterialTheme.typography.labelLarge)
@@ -64,12 +89,14 @@ internal fun StudioPromptBodyEditor(
         placeholder = { Text(stringResource(R.string.studio_template_placeholder)) },
         minLines = 4, maxLines = 10, isError = body.length > limit,
         supportingText = { Text(stringResource(R.string.studio_template_length, body.length, limit)) })
-    if (adding) {
+    insertion?.let { (start, end) ->
+        val selection = TextRange(start, end)
         var name by rememberSaveable { mutableStateOf("") }
         var initial by rememberSaveable { mutableStateOf("") }
         val token = studioPromptToken(name, initial)
+        val error = promptInsertionError(body, selection, token)
         AlertDialog(
-            onDismissRequest = { adding = false },
+            onDismissRequest = { insertion = null },
             title = { Text(stringResource(R.string.studio_template_add_variable)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -78,6 +105,10 @@ internal fun StudioPromptBodyEditor(
                     OutlinedTextField(initial, { initial = it }, Modifier.fillMaxWidth(), singleLine = true,
                         label = { Text(stringResource(R.string.studio_template_default)) }, placeholder = { Text(stringResource(R.string.studio_template_default_example)) })
                     when {
+                        error == InsertionError.POSITION -> Text(stringResource(R.string.studio_template_position_error),
+                            color = MaterialTheme.colorScheme.error)
+                        error == InsertionError.LENGTH -> Text(stringResource(R.string.studio_template_variable_size_error, limit),
+                            color = MaterialTheme.colorScheme.error)
                         name.isBlank() -> Text(stringResource(R.string.studio_template_repeat_hint))
                         studioPromptToken(name, "") == null -> Text(stringResource(R.string.studio_template_name_hint))
                         token == null -> Text(stringResource(R.string.studio_template_default_hint))
@@ -85,15 +116,14 @@ internal fun StudioPromptBodyEditor(
                     }
                 }
             },
-            dismissButton = { TextButton(onClick = { adding = false }) { Text(stringResource(R.string.studio_cancel)) } },
+            dismissButton = { TextButton(onClick = { insertion = null }) { Text(stringResource(R.string.studio_cancel)) } },
             confirmButton = {
-                TextButton(enabled = token != null, onClick = {
+                TextButton(enabled = token != null && error == null, onClick = {
                     val value = token ?: return@TextButton
-                    val at = current.selection.min
-                    val next = body.replaceRange(at, current.selection.max, value)
-                    field = TextFieldValue(next, TextRange(at + value.length))
-                    onChange(next)
-                    adding = false
+                    val next = insertStudioPromptToken(body, selection, value) ?: return@TextButton
+                    field = next
+                    onChange(next.text)
+                    insertion = null
                 }) { Text(stringResource(R.string.studio_template_insert_variable)) }
             },
         )

@@ -1,0 +1,28 @@
+<resources>
+    <string name="studio_approval_request">Ask for approval</string>
+    <string name="studio_approval_auto">Auto-approve</string>
+    <string name="studio_approval_full">Full access</string>
+    <string name="studio_approval_request_details">Confirm before sending a task. Studio asks each time it reads an authorized file, makes changes, runs a build, or goes online.</string>
+    <string name="studio_approval_auto_details">Studio reads authorized files and sets up projects automatically. Listing or reading project attachments, editing files, building, going online, and controlling the device still require approval.</string>
+    <string name="studio_approval_full_details">Studio can empty files, run project scripts, go online, and control the device without asking. Creating local calendar events, committing or pushing with Git, installing APKs, and calling MCP tools still require approval each time.</string>
+    <string name="studio_approval_full_warning">Full access is limited to what you authorize. Android permissions are separate. You must still approve taking screenshots for verification and sending screenshots.</string>
+    <string name="studio_approval_restricted_warning">“Ask for approval” and “Auto-approve” block emptying existing files and tapping controls flagged as dangerous.</string>
+    <string name="studio_approval_enable_full">Enable full access</string>
+    <string name="studio_approval_save">Save</string>
+    <string name="studio_approval_locked">You can change the approval mode after the task ends.</string>
+    <string name="studio_approval_allow">Allow</string>
+    <string name="studio_approval_deny">Deny</string>
+    <string name="studio_approval_observe_only">Observe only</string>
+    <string name="studio_approval_allow_click">Allow tap</string>
+    <string name="studio_approval_click_label">Exact control label</string>
+    <string name="studio_approval_click_invalid">Enter a single line of up to 160 characters.</string>
+    <string name="studio_approval_click_blocked">This approval mode blocks that tap.</string>
+    <string name="studio_approval_click_hint">Leave blank to observe without tapping.</string>
+    <string name="studio_approval_target_project">Target project</string>
+    <string name="studio_approval_primary_project">Primary project</string>
+    <string name="studio_approval_secondary_project">Secondary project</string>
+    <plurals name="studio_approval_commit_files">
+        <item quantity="one">Commit %1$d file</item>
+        <item quantity="other">Commit %1$d files</item>
+    </plurals>
+</resources>
