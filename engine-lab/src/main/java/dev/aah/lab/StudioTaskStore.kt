@@ -1048,8 +1048,9 @@ internal fun redactTaskText(text: String, exactKey: String = ""): String {
 
 private val titleControls = Regex("\\p{Cc}")
 private fun taskTitle(task: String): String {
+    // Stored and reused when restoring a title after a language change; do not persist UI copy.
     val first = task.lineSequence().map { line -> line.trim { it.isWhitespace() || it.isISOControl() } }
-        .firstOrNull { it.isNotEmpty() } ?: return "新对话"
+        .firstOrNull { it.isNotEmpty() } ?: return "…"
     // Replacing a control can change token boundaries, so redact on both sides of that change.
     val safe = redactTaskText(first)
     val title = if (safe.any(Char::isISOControl)) redactTaskText(safe.replace(titleControls, " ")) else safe

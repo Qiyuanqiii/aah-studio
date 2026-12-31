@@ -44,6 +44,29 @@ class StudioConversationHistoryTest {
         assertEquals(question, store().load(scope, id)?.task)
     }
 
+    @Test fun controlOnlyOriginalTitleIsNeutralAndRestorableAfterReopening() {
+        assertEquals("…", StudioTaskRecord(scope, " \n\t ").sessionTitle)
+        val question = "\u0001\t\n \u007f"
+        val id = add(question).sessionId
+        val renamed = store().updateConversation(scope, id, title = "新对话").single()
+        assertEquals("新对话", renamed.task)
+        assertEquals("…", renamed.originalTitle)
+        store().updateConversation(scope, id, title = renamed.originalTitle)
+        val reopened = store().recent(scope).single()
+        assertEquals("…", reopened.task)
+        assertEquals("…", reopened.originalTitle)
+        assertEquals(question, store().load(scope, id)?.task)
+    }
+
+    @Test fun literalTitlesAreNotTreatedAsPlaceholders() {
+        val id = add("新对话").sessionId
+        val renamed = store().updateConversation(scope, id, title = "…").single()
+        assertEquals("…", renamed.task)
+        assertEquals("新对话", renamed.originalTitle)
+        store().updateConversation(scope, id, title = renamed.originalTitle)
+        assertEquals("新对话", store().recent(scope).single().task)
+    }
+
     @Test fun originalTitleCountsCodePointsAndTrimsWhitespaceAtTheLimit() {
         val prefix = "a".repeat(119)
         assertEquals(prefix + "🧪", StudioTaskRecord(scope, prefix + "🧪b").sessionTitle)
