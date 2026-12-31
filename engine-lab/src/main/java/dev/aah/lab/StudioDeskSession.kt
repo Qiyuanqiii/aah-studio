@@ -82,6 +82,8 @@ internal fun StudioSession(
     changeQuote: (StudioMessage?) -> Unit,
     draftKey: String,
     focusDraft: () -> Unit,
+    composerExpanded: Boolean,
+    toggleComposer: () -> Unit,
     live: StudioLiveSnapshot? = null,
     conversationStore: StudioTaskStore? = null,
     progress: @Composable () -> Unit,
@@ -242,6 +244,7 @@ internal fun StudioSession(
                     StudioComposer(task, changeTask, mode, controlsEnabled, running, resources, tools, attachments,
                         onRun, onCancel, onChangeRequirements, model, engine, onSettings, short, blank, inputFocus,
                         quote, { changeQuote(null) }, openBookmarks, reader?.bookmarks?.items?.size ?: 0,
+                        composerExpanded, toggleComposer,
                         Modifier.padding(top = if (short) 0.dp else 6.dp,
                             bottom = when {
                                 short -> 2.dp
@@ -510,6 +513,8 @@ private fun StudioComposer(
     clearQuote: () -> Unit,
     openBookmarks: (() -> Unit)?,
     bookmarkCount: Int,
+    expanded: Boolean,
+    toggleExpanded: () -> Unit,
     modifier: Modifier,
 ) {
     val fieldDescription = stringResource(R.string.studio_home_task_input)
@@ -520,7 +525,6 @@ private fun StudioComposer(
     val keyboard = LocalSoftwareKeyboardController.current
     val canSend = controlsEnabled && !running && task.isNotBlank()
     var field by remember { mutableStateOf(TextFieldValue(task, TextRange(task.length))) }
-    var expanded by rememberSaveable { mutableStateOf(false) }
     val promptEnabled = controlsEnabled && LocalStudioActive.current
     var showPrompts by rememberSaveable(promptEnabled, mode) { mutableStateOf(false) }
     val openPrompts = {
@@ -542,7 +546,7 @@ private fun StudioComposer(
         if (!canSend) return false
         focus.clearFocus()
         keyboard?.hide()
-        return onRun().also { if (it) expanded = false }
+        return onRun()
     }
     val sendButton: @Composable () -> Unit = {
         val haptics = rememberStudioActionHaptics(canSend && model != null, mode)
@@ -721,7 +725,7 @@ private fun StudioComposer(
                         if (expandedHeight != null) StudioIconButton(
                             if (large) StudioSymbol.Down else StudioSymbol.Fullscreen,
                             stringResource(if (large) R.string.studio_home_collapse_input else R.string.studio_home_expand_input),
-                            tint = visual.composerMuted, enabled = controlsEnabled, onClick = { expanded = !expanded },
+                            tint = visual.composerMuted, enabled = controlsEnabled, onClick = toggleExpanded,
                         )
                         sendButton()
                     }

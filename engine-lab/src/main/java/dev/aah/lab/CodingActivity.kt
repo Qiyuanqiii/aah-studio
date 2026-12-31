@@ -278,6 +278,7 @@ open class CodingActivity : ComponentActivity() {
                 }
                 val inputKey = draftKey(namespace, displayedRecord?.sessionId)
                 val draft by remember(inputKey) { derivedStateOf { drafts[inputKey] } }
+                var composerExpanded by rememberSaveable(inputKey) { mutableStateOf(false) }
                 val task = draft.text
                 val quote = draft.quote
                 fun changeTask(text: String) { drafts[inputKey] = drafts[inputKey].copy(text = text) }
@@ -495,6 +496,8 @@ open class CodingActivity : ComponentActivity() {
                             primaryOnly = projects == StudioTurnProjects.PRIMARY_ONLY)) {
                             drafting = false
                             primaryOnlyFor = null
+                            // Confirmation and provider setup can resume submission outside the composer.
+                            composerExpanded = false
                             drafts[inputKey] = StudioDraft()
                             clearDocuments()
                             return true
@@ -810,6 +813,7 @@ open class CodingActivity : ComponentActivity() {
                         resources = resourceActions, tools = tools, attachments = attachmentChips,
                         quote = quote, changeQuote = { drafts[inputKey] = drafts[inputKey].copy(quote = it) },
                         draftKey = inputKey, focusDraft = { focusComposer = true },
+                        composerExpanded = composerExpanded, toggleComposer = { composerExpanded = !composerExpanded },
                         onSettings = ::openSettings, onCreate = ::beginProject,
                         onOpen = { chooseTree.launch(project.uri) }, onBuild = ::localBuild,
                         onWorkspace = { chooseWorkspace.launch(project.workspaceUri) },
