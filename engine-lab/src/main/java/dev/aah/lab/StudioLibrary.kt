@@ -18,6 +18,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.*
 
+internal val libraryVersionOrder = compareByDescending<StudioVersion> { it.archiveOrder }
+    .thenByDescending { it.date }.thenBy { it.id }
+
 internal data class StudioVersion(
     val id: String,
     val project: String,
@@ -209,7 +212,7 @@ internal class StudioLibrary(private val root: File) {
                 unreadable++
                 null
             }
-        }.sortedWith(compareByDescending<StudioVersion> { it.archiveOrder }.thenByDescending { it.date }.thenBy { it.id })
+        }.sortedWith(libraryVersionOrder)
         LibraryBrowseResult(versions, unreadable)
     }
 
