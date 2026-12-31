@@ -5,6 +5,13 @@ import androidx.compose.ui.text.AnnotatedString
 
 private val languageAliases = mapOf(
     "kotlin" to "Kotlin", "kt" to "Kotlin", "kts" to "Kotlin", "java" to "Java",
+    "gradle" to "Gradle", "build.gradle" to "Gradle", "settings.gradle" to "Gradle",
+    "gradle.kts" to "Gradle Kotlin DSL", "build.gradle.kts" to "Gradle Kotlin DSL",
+    "settings.gradle.kts" to "Gradle Kotlin DSL", "gradle-kotlin-dsl" to "Gradle Kotlin DSL",
+    "gradle-kts" to "Gradle Kotlin DSL", "groovy" to "Groovy",
+    "toml" to "TOML", "libs.versions.toml" to "TOML",
+    "properties" to "Properties", "gradle.properties" to "Properties",
+    "proguard" to "ProGuard", "proguard-rules.pro" to "ProGuard",
     "py" to "Python", "python" to "Python", "python3" to "Python",
     "js" to "JavaScript", "jsx" to "JSX", "javascript" to "JavaScript",
     "ts" to "TypeScript", "tsx" to "TSX", "typescript" to "TypeScript",
@@ -42,6 +49,7 @@ internal fun ReplyBlock.codeLanguage(): String {
 }
 
 private const val literals = """"(?:\\.|[^"\\\n])*+"|'(?:\\.|[^'\\\n])*+'|\b\d+\b"""
+private val config = Regex("""#[^\n]*|$literals|\b(?:true|false)\b""")
 private val script = Regex("""#[^\n]*|$literals|\b(?:import|from|as|def|class|return|if|elif|else|for|in|while|try|except|finally|raise|with|lambda|yield|and|or|not|is|True|False|None|async|await|pass|print|echo|export|then|fi|do|done|case|esac|local|function)\b""")
 private val web = Regex("""//[^\n]*|/\*[\s\S]*?\*/|`[^`\n]*`|$literals|\b(?:import|export|default|from|as|type|interface|class|extends|function|const|let|var|return|if|else|for|of|in|while|try|catch|throw|new|this|async|await|true|false|null|undefined|string|number|boolean)\b""")
 private val sql = Regex("""--[^\n]*|$literals|\b(?:select|from|where|and|or|join|on|as|group|order|by|limit|insert|into|values|update|set|delete|create|table|drop|not|null|distinct|desc|asc|count)\b""", RegexOption.IGNORE_CASE)
@@ -49,9 +57,11 @@ private val sql = Regex("""--[^\n]*|$literals|\b(?:select|from|where|and|or|join
 internal fun replyCodeText(
     text: String, language: String, keyword: Color, string: Color, comment: Color,
 ): AnnotatedString = when (language) {
-    "纯文本", "Markdown" -> AnnotatedString(text)
-    "Kotlin" -> highlightedCode(text, keyword, string, comment, source = EditorSourceLanguage.KOTLIN)
-    "Java" -> highlightedCode(text, keyword, string, comment, source = EditorSourceLanguage.JAVA)
+    // Properties values can contain literal URLs and fragments, including both // and #.
+    "纯文本", "Markdown", "Properties" -> AnnotatedString(text)
+    "Kotlin", "Gradle Kotlin DSL" -> highlightedCode(text, keyword, string, comment, source = EditorSourceLanguage.KOTLIN)
+    "Java", "Gradle", "Groovy" -> highlightedCode(text, keyword, string, comment, source = EditorSourceLanguage.JAVA)
+    "TOML", "ProGuard" -> highlightedCode(text, keyword, string, comment, tokens = config)
     "XML", "HTML", "SVG" -> highlightedCode(text, keyword, string, comment, markup = true)
     "Shell", "Bash", "Zsh", "Python", "YAML" -> highlightedCode(text, keyword, string, comment, tokens = script)
     "JavaScript", "TypeScript", "JSX", "TSX", "JSON" -> highlightedCode(text, keyword, string, comment, tokens = web)

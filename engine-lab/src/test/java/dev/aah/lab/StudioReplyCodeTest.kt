@@ -104,6 +104,7 @@ class StudioReplyCodeTest {
         fun tokens(language: String) = replyCodeText(source, language, Color.Blue, Color.Green, Color.Gray)
             .spanStyles.map { source.substring(it.start, it.end) }
         assertEquals(listOf(source), tokens("Kotlin"))
+        assertEquals(listOf(source), tokens("Gradle Kotlin DSL"))
         assertEquals(listOf("/* a\n/* b */", "return", "0"), tokens("Java"))
         val escaped = "val `/* no comment */` = \"// literal\""
         val styled = replyCodeText(escaped, "Kotlin", Color.Blue, Color.Green, Color.Gray)
@@ -117,10 +118,23 @@ class StudioReplyCodeTest {
             "JavaScript" to "const name = \"//abc\"; // note",
             "SQL" to "SELECT '--text' -- note",
             "Kotlin" to "val msg = \"🧪\" // note",
+            "Gradle" to "return '// literal' /* note */",
+            "Groovy" to "return \"/* literal */\" // note",
+            "TOML" to "values = [1, \"# literal\"] # note",
         )) {
             val styled = replyCodeText(snippet, language, Color.Blue, Color.Green, Color.Gray)
             assertEquals(snippet, styled.text)
             assertEquals(listOf(Color.Blue, Color.Green, Color.Gray), styled.spanStyles.map { it.item.color })
         }
+    }
+
+    @Test fun configurationValuesAndProGuardOptionsAreNotComments() {
+        fun comments(language: String, text: String): List<String> {
+            val styled = replyCodeText(text, language, Color.Blue, Color.Green, Color.Gray)
+            assertEquals(text, styled.text)
+            return styled.spanStyles.filter { it.item.color == Color.Gray }.map { text.substring(it.start, it.end) }
+        }
+        assertTrue(comments("Properties", "url=https://example.test/path#fragment").isEmpty())
+        assertEquals(listOf("# note"), comments("ProGuard", "-keep class demo.** { *; } # note"))
     }
 }
