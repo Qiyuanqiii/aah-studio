@@ -7,6 +7,8 @@ import androidx.compose.ui.text.input.CommitTextCommand
 import androidx.compose.ui.text.input.DeleteSurroundingTextCommand
 import androidx.compose.ui.text.input.EditCommand
 import androidx.compose.ui.text.input.EditProcessor
+import androidx.compose.ui.text.input.SetComposingTextCommand
+import androidx.compose.ui.text.input.SetSelectionCommand
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import org.junit.Assert.assertEquals
@@ -40,18 +42,59 @@ class StudioCodeFieldTest {
         }
     }
 
-    @Test fun enterAfterLoneCrAndDeletingTheLastCharacterOfALineKeepBothBreaks() {
+    @Test fun enterAfterLoneCrAndClearingALineKeepBothBreaks() {
         val entered = edit("a\rb", 2, CommitTextCommand("\n", 1))
         assertEquals(TextFieldValue("a\r\r\nb", TextRange(4)), entered)
         assertEquals(2, StudioCodeLines(entered.text).lineBreaks)
-        for (char in listOf("x", "🚀")) {
-            val text = "a\r$char\nb"
-            val backspace = edit(text, 2 + char.length, DeleteSurroundingTextCommand(char.length, 0))
-            val delete = edit(text, 2, DeleteSurroundingTextCommand(0, char.length))
+        for (line in listOf("x", "🚀", "e\u0301", "👩‍💻", "xy")) {
+            val text = "a\r$line\nb"
+            val backspace = edit(text, 2 + line.length, DeleteSurroundingTextCommand(line.length, 0))
+            val delete = edit(text, 2, DeleteSurroundingTextCommand(0, line.length))
             assertEquals(TextFieldValue("a\r\r\nb", TextRange(2)), backspace)
             assertEquals(backspace, delete)
             assertEquals(2, StudioCodeLines(delete.text).lineBreaks)
         }
+    }
+
+    @Test fun typingBeforeImeResetKeepsTheCorrectedTextAndCaret() {
+        for ((caret, remove) in listOf(
+            3 to DeleteSurroundingTextCommand(1, 0),
+            1 to DeleteSurroundingTextCommand(0, 1),
+        )) {
+            val initial = TextFieldValue("a\r\nb", TextRange(caret))
+            val ime = EditProcessor()
+            ime.reset(initial, null)
+            val edits = StudioCodeEdits(initial)
+            fun send(command: EditCommand) = edits.apply(ime.apply(listOf(command)))
+
+            val deleted = send(remove)
+            assertEquals(TextFieldValue("ab", TextRange(1)), deleted)
+            val insert = CommitTextCommand("x", 1)
+            val typed = send(insert)
+            assertEquals(TextFieldValue("axb", TextRange(2)), typed)
+            assertEquals(edit(deleted.text, deleted.selection.start, insert), typed)
+            val emoji = CommitTextCommand("🚀", 1)
+            assertEquals(edit(typed.text, typed.selection.start, emoji), send(emoji))
+        }
+    }
+
+    @Test fun compositionAndAmbiguousBatchedReplacementsPassThrough() {
+        val initial = TextFieldValue("a\r\nb", TextRange(3))
+        val ime = EditProcessor()
+        ime.reset(initial, null)
+        val edits = StudioCodeEdits(initial)
+        val backspace = DeleteSurroundingTextCommand(1, 0)
+        edits.apply(ime.apply(listOf(backspace)))
+        val composing = ime.apply(listOf(SetComposingTextCommand("x", 1)))
+        assertSame(composing, edits.apply(composing))
+
+        // A single callback cannot distinguish Backspace + x from replacing a selected LF.
+        val insert = CommitTextCommand("x", 1)
+        ime.reset(initial, null)
+        val batched = ime.apply(listOf(backspace, insert))
+        ime.reset(initial, null)
+        assertEquals(ime.apply(listOf(SetSelectionCommand(2, 3), insert)), batched)
+        assertSame(batched, StudioCodeEdits(initial).apply(batched))
     }
 
     @Test fun unrelatedEditsSelectionsAndImeCompositionPassThrough() {
@@ -66,7 +109,11 @@ class StudioCodeFieldTest {
         unchanged(pair.copy(composition = TextRange(0, 1)), split)
         unchanged(pair, split.copy(composition = TextRange(0, 1)))
         unchanged(pair, TextFieldValue("ab", TextRange(1)))
-        unchanged(TextFieldValue("a\rxy\nb", TextRange(4)), pair.copy(selection = TextRange(2)))
+        val joined = pair.copy(selection = TextRange(2))
+        unchanged(TextFieldValue("a\rxy\nb", TextRange(2, 4)), joined)
+        for (removed in listOf("x\ny", "x\ry", "x\r\ny")) {
+            unchanged(TextFieldValue("a\r$removed\nb", TextRange(2 + removed.length)), joined)
+        }
         unchanged(pair, TextFieldValue("x\rb", TextRange(2)))
         unchanged(split, TextFieldValue("x\r\nb", TextRange(3)))
         unchanged(split, TextFieldValue("a\r\npasted\nb", TextRange(10)))

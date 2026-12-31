@@ -268,28 +268,29 @@ internal fun indentCode(
     return TextFieldValue(result, if (value.selection.reversed) TextRange(to, from) else TextRange(from, to))
 }
 
+private fun TextFieldValue.hasPlainCaret() = selection.collapsed && composition == null
+
+// Only compare the rest of the document after finding a candidate at the caret.
+private fun TextFieldValue.unchangedOutside(start: Int, end: Int, next: TextFieldValue) =
+    text.regionMatches(0, next.text, 0, start) &&
+        text.regionMatches(end, next.text, next.selection.start, text.length - end)
+
 internal fun preserveCodeLineBreaks(previous: TextFieldValue, next: TextFieldValue): TextFieldValue {
-    if (!previous.selection.collapsed || !next.selection.collapsed ||
-        previous.composition != null || next.composition != null) return next
+    if (!previous.hasPlainCaret() || !next.hasPlainCaret()) return next
     val source = previous.text
     val before = previous.selection.start
     val after = next.selection.start
     val removed = source.length - next.text.length
 
-    // Only compare the rest of the document after finding a candidate at the caret.
-    fun unchangedOutside(start: Int, end: Int) =
-        source.regionMatches(0, next.text, 0, start) &&
-            source.regionMatches(end, next.text, after, source.length - end)
-
     if (removed == -1) {
         // Enter after a lone CR needs a separate break, not just the LF of a CRLF.
         if (after != before + 1 || next.text[before] != '\n' ||
             source.getOrNull(before - 1) != '\r' || source.getOrNull(before) == '\n' ||
-            !unchangedOutside(before, before)) return next
+            !previous.unchangedOutside(before, before, next)) return next
         return TextFieldValue(source.replaceRange(before, before, "\r\n"), TextRange(after + 1))
     }
 
-    if (removed !in 1..2 || (before != after && before != after + removed)) return next
+    if (removed <= 0 || (before != after && before != after + removed)) return next
     // Delete before a CRLF or Backspace after it can remove just one UTF-16 unit.
     val pairStart = if (before == after) after else after - 1
     val partial = removed == 1 && source.startsWith("\r\n", pairStart)
@@ -297,16 +298,40 @@ internal fun preserveCodeLineBreaks(previous: TextFieldValue, next: TextFieldVal
     val end = if (partial) pairStart + 2 else after + removed
     val joinsBreaks = source.getOrNull(start - 1) == '\r' && source.getOrNull(end) == '\n'
     if (!partial) {
-        // Deleting a whole CRLF or one character can also bring two other breaks together.
+        // Clearing a line (one grapheme or a word) and deleting a whole CRLF can both join breaks.
         if (!joinsBreaks) return next
-        val single = if (removed == 1) source[start] != '\r' && source[start] != '\n'
-            else source.startsWith("\r\n", start) || Character.isSurrogatePair(source[start], source[start + 1])
-        if (!single) return next
+        val wholePair = removed == 2 && source.startsWith("\r\n", start)
+        if (!wholePair && (start until end).any { source[it] == '\r' || source[it] == '\n' }) return next
     }
-    if (!unchangedOutside(after, after + removed)) return next
+    if (!previous.unchangedOutside(after, after + removed, next)) return next
 
     // As in indentCode, keep the caret before the protected CRLF on the empty line.
     return TextFieldValue(source.replaceRange(start, end, if (joinsBreaks) "\r" else ""), TextRange(start))
+}
+
+/** BasicTextField can deliver another edit before it receives our corrected value. */
+internal class StudioCodeEdits(initial: TextFieldValue) {
+    private var raw = initial
+    var accepted = initial
+        private set
+
+    fun apply(next: TextFieldValue): TextFieldValue {
+        val input = if (raw == accepted) next else insertionAfterCorrection(next)
+        raw = next
+        accepted = if (input == null) next else preserveCodeLineBreaks(accepted, input)
+        return accepted
+    }
+
+    // Only replay an unambiguous insertion at the old caret. Leave other IME updates untouched.
+    private fun insertionAfterCorrection(next: TextFieldValue): TextFieldValue? {
+        val count = next.text.length - raw.text.length
+        val start = raw.selection.start
+        val end = next.selection.start
+        if (count <= 0 || !raw.hasPlainCaret() || !next.hasPlainCaret() || end != start + count ||
+            !raw.unchangedOutside(start, start, next)) return null
+        val at = accepted.selection.start
+        return TextFieldValue(accepted.text.replaceRange(at, at, next.text.substring(start, end)), TextRange(at + count))
+    }
 }
 
 @Composable
@@ -328,9 +353,10 @@ internal fun StudioCodeField(
     }
     var value by remember(path, firstLine) { mutableStateOf(TextFieldValue(content)) }
     val field = if (value.text == content) value else TextFieldValue(content)
-    fun update(next: TextFieldValue) {
+    val edits = remember(path, firstLine, field, enabled, editable) { StudioCodeEdits(field) }
+    fun update(next: TextFieldValue, previous: String = content) {
         value = next
-        if (enabled && editable && next.text != content) onChange(next.text)
+        if (enabled && editable && next.text != previous) onChange(next.text)
     }
     val scroll = rememberScrollState()
     val density = LocalDensity.current
@@ -352,7 +378,10 @@ internal fun StudioCodeField(
         Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(vertical = 12.dp)) {
             BasicTextField(
                 value = field, enabled = enabled, readOnly = !editable,
-                onValueChange = { next -> update(if (enabled && editable) preserveCodeLineBreaks(field, next) else next) },
+                onValueChange = { next ->
+                    val previous = edits.accepted.text
+                    update(if (enabled && editable) edits.apply(next) else next, previous)
+                },
                 modifier = Modifier.fillMaxWidth().padding(start = gutter, end = 10.dp)
                     .semantics { contentDescription = "文件内容" },
                 cursorBrush = SolidColor(colors.primary), keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
