@@ -1,6 +1,7 @@
 package dev.aah.lab
 
 import androidx.compose.ui.graphics.Color
+import java.io.ByteArrayOutputStream
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -120,11 +121,32 @@ class StudioReplyCodeTest {
             "Kotlin" to "val msg = \"🧪\" // note",
             "Gradle" to "return '// literal' /* note */",
             "Groovy" to "return \"/* literal */\" // note",
-            "TOML" to "values = [1, \"# literal\"] # note",
         )) {
             val styled = replyCodeText(snippet, language, Color.Blue, Color.Green, Color.Gray)
             assertEquals(snippet, styled.text)
             assertEquals(listOf(Color.Blue, Color.Green, Color.Gray), styled.spanStyles.map { it.item.color })
+        }
+    }
+
+    @Test fun tomlStaysPlainAcrossPagesWithoutChangingCopyOrExport() {
+        for (delimiter in listOf("\"\"\"", "'''")) {
+            // The continuation opens with a # inside the string, not a TOML comment.
+            val first = "message = $delimiter".padEnd(31, 'x') + "\n"
+            val body = first + "# 星\nlast$delimiter # outside\npath = 'C:\\' # maintainer's note"
+            val fence = "~~~libs.versions.toml\n$body\n~~~"
+            val pages = studioArchivedReplyPages(fence, segmentChars = 32).flatten()
+            val continuation = pages.first { it.offset == first.length }
+            assertTrue(continuation.content.startsWith("# 星"))
+            for (block in replyBlocks(fence) + pages) {
+                assertEquals("TOML", block.codeLanguage())
+                val styled = replyCodeText(block.content, block.codeLanguage(), Color.Blue, Color.Green, Color.Gray)
+                assertEquals(block.content, styled.text)
+                assertTrue(styled.spanStyles.isEmpty())
+            }
+            assertEquals(body, continuation.codeText)
+            assertEquals("AAH-code.toml", continuation.codeFileName())
+            val saved = ByteArrayOutputStream().also { continuation.writeCodeTo(it) }
+            assertArrayEquals(body.encodeToByteArray(), saved.toByteArray())
         }
     }
 
