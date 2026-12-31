@@ -117,18 +117,19 @@ internal fun StudioProjectHistoryDialog(
 
     val available = sessions
     val term = query.trim()
-    val results by key(sessions, term, refresh) {
-        produceState<List<StudioTaskSummary>?>(if (term.isEmpty()) sessions else null) {
+    val results = if (term.isEmpty()) {
+        sessions?.let { StudioConversationSearchResult(it) }
+    } else key(sessions, term, refresh) {
+        produceState<StudioConversationSearchResult?>(null) {
             val source = sessions ?: return@produceState
-            if (term.isEmpty()) return@produceState
             delay(200)
-            try {
-                value = withContext(Dispatchers.IO) { store.searchConversations(taskScope, source, term) }
+            value = try {
+                withContext(Dispatchers.IO) { store.searchConversations(taskScope, source, term) }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { error = "无法搜索对话，请重试" }
-        }
+            catch (_: Exception) { StudioConversationSearchResult(emptyList(), incomplete = true) }
+        }.value
     }
-    val groups = rememberConversationGroups(results.orEmpty())
+    val groups = rememberConversationGroups(results?.rows.orEmpty())
     LaunchedEffect(error, term) { list.requestScrollToItem(0) }
     if (showDrafts && available != null) {
         StudioDraftBoxDialog(drafts, namespace, available, selected, busy, error,
@@ -163,7 +164,9 @@ internal fun StudioProjectHistoryDialog(
         }
         LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 10.dp)) {
             if (error.isNotBlank()) item { HistoryError(error) { refresh++ } }
-            else if (results?.isEmpty() == true) item {
+            else if (results?.incomplete == true) item {
+                HistoryError(stringResource(R.string.studio_history_search_incomplete)) { refresh++ }
+            } else if (results?.rows?.isEmpty() == true) item {
                 Text(if (term.isEmpty()) "暂无对话" else "没有找到匹配的对话",
                     Modifier.padding(14.dp), color = colors.onSurfaceVariant)
             }
@@ -303,7 +306,7 @@ private fun RenameConversation(session: StudioTaskSummary, onDismiss: () -> Unit
 private fun HistoryError(message: String, retry: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         ToolNotice(message, error = true)
-        TextButton(onClick = retry) { Text("重新加载") }
+        TextButton(onClick = retry) { Text(stringResource(R.string.studio_history_reload)) }
     }
 }
 

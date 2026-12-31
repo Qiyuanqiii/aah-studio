@@ -4,6 +4,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -30,26 +31,43 @@ internal fun conversationGroups(
         }
     }
 
+internal data class StudioConversationSearchResult(
+    val rows: List<StudioTaskSummary>, val incomplete: Boolean = false,
+)
+
 // Search only the user-visible transcript. Never index model context, tool arguments or receipts.
 internal suspend fun StudioTaskStore.searchConversations(
     scope: StudioTaskScope, sessions: List<StudioTaskSummary>, query: String,
-): List<StudioTaskSummary> {
-    currentCoroutineContext().ensureActive()
-    if (sessions.isEmpty()) return sessions
+): StudioConversationSearchResult {
+    val context = currentCoroutineContext()
+    context.ensureActive()
+    if (sessions.isEmpty()) return StudioConversationSearchResult(sessions)
     val term = query.trim()
-    if (term.isEmpty()) return sessions
+    if (term.isEmpty()) return StudioConversationSearchResult(sessions)
     var pattern: StudioFindPattern? = null
-    return sessions.mapNotNull { session ->
-        currentCoroutineContext().ensureActive()
+    var incomplete = false
+    val rows = sessions.mapNotNull { session ->
+        context.ensureActive()
         if (session.task.contains(term, ignoreCase = true)) return@mapNotNull session
         if (session.originalTitle.contains(term, ignoreCase = true))
             return@mapNotNull session.copy(match = session.originalTitle)
-        val seen = mutableSetOf<String>()
+        val pageStarts = hashSetOf<String>()
         var cursor: String? = null
         do {
-            currentCoroutineContext().ensureActive()
-            val page = conversationPage(scope, session.sessionId, before = cursor)
+            context.ensureActive()
+            val page = try {
+                conversationPage(scope, session.sessionId, before = cursor)
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                incomplete = true
+                break
+            }
             for (turn in page.turns.asReversed()) {
+                // A cycle can revisit an earlier page's start in the middle of this page.
+                if (turn.changeId in pageStarts) {
+                    incomplete = true
+                    return@mapNotNull null
+                }
                 for (text in listOfNotNull(turn.task, turn.reply)) {
                     if (text.length < term.length) continue
                     val matcher = pattern ?: StudioFindPattern(term).also { pattern = it }
@@ -58,10 +76,18 @@ internal suspend fun StudioTaskStore.searchConversations(
                     return@mapNotNull session.copy(match = conversationSnippet(text, index, term.length))
                 }
             }
+            // A match in the readable suffix is enough. Only an unresolved search needs older turns.
+            page.turns.lastOrNull()?.let { pageStarts += it.changeId }
             cursor = page.before
-        } while (cursor != null && seen.add(cursor))
+            if (page.incomplete || page.turns.isEmpty() || (cursor != null && cursor in pageStarts)) {
+                incomplete = true
+                break
+            }
+        } while (cursor != null)
         null
     }
+    context.ensureActive()
+    return StudioConversationSearchResult(rows, incomplete)
 }
 
 internal fun conversationSnippet(text: String, index: Int, length: Int): String {
