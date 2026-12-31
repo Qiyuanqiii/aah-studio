@@ -1,5 +1,6 @@
 package dev.aah.lab
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -63,6 +64,133 @@ class StudioConversationFindTest {
         assertEquals(emptyList<Int>(), offsets("abc", ""))
         assertEquals(listOf(2, 6), offsets("🧪测试🧪测试", "测试"))
         assertEquals(listOf(2), offsets("AAaaAb", "aaab"))
+        assertEquals(listOf(2, 7), offsets("𐐀𐐀𐐀b𐐨𐐨B", "𐐨𐐨B"))
+    }
+
+    private fun observeReads(text: String, onRead: (Int) -> Unit) = object : CharSequence by text {
+        override fun get(index: Int): Char {
+            onRead(index)
+            return text[index]
+        }
+    }
+
+    @Test fun firstMatchSkipsRepeatedPrefixesAndStopsBeforeTheNextHit() = runBlocking {
+        val prefix = "🧪" + "a".repeat(8192)
+        val hit = "A".repeat(256) + "B"
+        val pattern = StudioFindPattern(hit.lowercase())
+        var reads = 0
+        var furthest = -1
+        val text = observeReads(prefix + hit + hit) { index ->
+            furthest = maxOf(furthest, index)
+            reads++
+        }
+        assertEquals(prefix.length, pattern.firstIndexIn(text))
+        assertEquals(prefix.length + hit.lastIndex, furthest)
+        assertTrue("Repeated prefixes caused $reads character reads", reads <= 3 * text.length)
+        assertEquals(-1, pattern.firstIndexIn(prefix))
+        assertEquals(-1, StudioFindPattern("").firstIndexIn(prefix))
+    }
+
+    @Test fun cancellationInterruptsFirstMatchEvenWithoutHits() = runBlocking {
+        // After the first character every code point starts at an odd UTF-16 offset.
+        val body = "x" + "🧪".repeat(16_384)
+        var lastRead = -1
+        val search = launch {
+            val text = observeReads(body) { index ->
+                lastRead = index
+                if (index == 1) cancel()
+            }
+            StudioFindPattern("🧪".repeat(128) + "b").firstIndexIn(text)
+            fail("Search returned after cancellation")
+        }
+        search.join()
+        assertTrue(search.isCancelled)
+        assertTrue(lastRead in 1 until body.lastIndex)
+    }
+
+    @Test fun cancelledPrefixBuildReadsNoBodyAndCanBeRetried() = runBlocking {
+        val term = "a".repeat(8192) + "B"
+        val pattern = StudioFindPattern(term)
+        var checks = 0
+        val body = observeReads(term) { fail("Cancelled prefix build read body at $it") }
+        assertEquals(0, pattern.scan("short", { checks++ }) { fail("Unexpected hit") })
+        assertEquals(1, checks) // entry check only, no preprocessing
+        checks = 0
+        assertThrows(CancellationException::class.java) {
+            pattern.scan(body, { if (++checks == 3) throw CancellationException() }) { fail("Unexpected hit") }
+        }
+        assertEquals(3, checks)
+        assertEquals(0, pattern.firstIndexIn(term))
+        assertEquals(-1, pattern.firstIndexIn("a".repeat(term.length)))
+    }
+
+    @Test fun cancellationOnTheFinalCharacterInterruptsOneLongFailureChain() = runBlocking {
+        val prefix = "a".repeat(8192)
+        val pattern = StudioFindPattern(prefix + "B")
+        val text = prefix + "c"
+        assertEquals(-1, pattern.firstIndexIn(text)) // build and cache the complete table
+        var returned = false
+        val search = launch {
+            val observed = observeReads(text) { if (it == text.lastIndex) cancel() }
+            pattern.firstIndexIn(observed)
+            returned = true
+        }
+        search.join()
+        assertTrue(search.isCancelled)
+        assertFalse("No later input character can deliver the cancellation", returned)
+    }
+
+    @Test fun malformedSurrogateQueriesRetainKotlinStringWindowSemantics() = runBlocking {
+        val text = "a𐐀a" + "\ud801\udc00/\ud801/\udc00/\ud801\udc28"
+        assertEquals(2, StudioFindPattern("\udc00a").firstIndexIn("a𐐀a"))
+        assertEquals(0, StudioFindPattern("a\ud801").firstIndexIn("a𐐀a"))
+        // The platform String is the oracle, including a valid query on malformed text,
+        // an initial valid hit before malformed text, and mixed surrogate boundaries.
+        for (body in listOf(text, "\ud801\udc00\ud801\ud801\udc00",
+            "𐐨a\ud801\udc00\ud801\ud801\udc00", "a𐐀a𐐀a")) {
+            for (term in listOf("\ud801", "\udc00", "\udc28", "\udfff", "\udc00a", "a\ud801",
+                "\ud801\ud801\udc00", "A\ud801/", "\udc00\ud801", "𐐨a")) {
+                val expected = mutableListOf<Int>()
+                var start = 0
+                while (start <= body.length - term.length) {
+                    val index = body.indexOf(term, start, ignoreCase = true)
+                    if (index < 0) break
+                    expected += index
+                    start = index + term.length
+                }
+                val pattern = StudioFindPattern(term)
+                val actual = mutableListOf<Int>()
+                assertEquals(expected.size, pattern.scan(body) { actual.add(it) })
+                assertEquals(expected, actual)
+                assertEquals(expected.firstOrNull() ?: -1, pattern.firstIndexIn(body))
+            }
+        }
+        val validHit = "a𐐀a"
+        val observed = observeReads(validHit + "\ud801") { index ->
+            assertTrue("A first hit must not pre-scan the malformed tail", index < validHit.length)
+        }
+        assertEquals(1, StudioFindPattern("𐐨").firstIndexIn(observed))
+    }
+
+    @Test fun cancellationStopsMalformedQueryBetweenWindowComparisons() = runBlocking {
+        val term = "a".repeat(4096) + "\ud801"
+        val pattern = StudioFindPattern(term)
+        val body = "a".repeat(32_768)
+        assertEquals(-1, pattern.firstIndexIn("a".repeat(term.length))) // cache malformed marker
+        var furthest = -1
+        var returned = false
+        val search = launch {
+            val observed = observeReads(body) { index ->
+                furthest = maxOf(furthest, index)
+                if (index == 1) cancel()
+            }
+            pattern.firstIndexIn(observed)
+            returned = true
+        }
+        search.join()
+        assertTrue(search.isCancelled)
+        assertFalse(returned)
+        assertTrue("No more than one window should be compared", furthest < term.length)
     }
 
     @Test fun denseArchiveSupportsFirstAndRepeatedLateJumpsWithBoundedHighlights() = runBlocking {

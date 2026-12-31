@@ -34,8 +34,11 @@ internal fun conversationGroups(
 internal suspend fun StudioTaskStore.searchConversations(
     scope: StudioTaskScope, sessions: List<StudioTaskSummary>, query: String,
 ): List<StudioTaskSummary> {
+    currentCoroutineContext().ensureActive()
+    if (sessions.isEmpty()) return sessions
     val term = query.trim()
     if (term.isEmpty()) return sessions
+    var pattern: StudioFindPattern? = null
     return sessions.mapNotNull { session ->
         currentCoroutineContext().ensureActive()
         if (session.task.contains(term, ignoreCase = true)) return@mapNotNull session
@@ -48,7 +51,9 @@ internal suspend fun StudioTaskStore.searchConversations(
             val page = conversationPage(scope, session.sessionId, before = cursor)
             for (turn in page.turns.asReversed()) {
                 for (text in listOfNotNull(turn.task, turn.reply)) {
-                    val index = text.indexOf(term, ignoreCase = true)
+                    if (text.length < term.length) continue
+                    val matcher = pattern ?: StudioFindPattern(term).also { pattern = it }
+                    val index = matcher.firstIndexIn(text)
                     if (index < 0) continue
                     return@mapNotNull session.copy(match = conversationSnippet(text, index, term.length))
                 }

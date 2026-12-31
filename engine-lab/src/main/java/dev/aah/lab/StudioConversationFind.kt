@@ -41,31 +41,111 @@ private fun IntArray.lowerBound(value: Int): Int {
 // Literal, case-insensitive KMP. A long repeated prefix or a message without hits must
 // also be cancellable. Reset after each full match to preserve non-overlapping results.
 internal class StudioFindPattern(private val term: String) {
-    private val prefix = IntArray(term.length)
+    // A query may only match titles or be longer than every body. Publish a complete table
+    // only after a body actually needs it; a cancelled build must not poison a later scan.
+    // Empty is a compiled marker for malformed UTF-16; an empty query never builds a table.
+    @Volatile private var cachedPrefix: IntArray? = null
 
-    private fun advance(matched: Int, char: Char): Int {
+    // One budget for all comparisons, including the failure links inside a single advance.
+    internal class Checkpoints(private val checkActive: () -> Unit) {
+        private var remaining = 1024
+        fun step() {
+            if (--remaining == 0) {
+                checkActive()
+                remaining = 1024
+            }
+        }
+    }
+
+    private fun fold(point: Int) = Character.toLowerCase(Character.toUpperCase(point))
+
+    private fun advance(prefix: IntArray, matched: Int, point: Int, checks: Checkpoints): Int {
         var length = matched
-        while (length > 0 && !term[length].equals(char, ignoreCase = true)) length = prefix[length - 1]
-        return if (term[length].equals(char, ignoreCase = true)) length + 1 else 0
+        while (true) {
+            checks.step()
+            val expected = term.codePointAt(length)
+            if (expected == point || fold(expected) == fold(point)) return length + Character.charCount(expected)
+            if (length == 0) return 0
+            length = prefix[length - 1]
+        }
     }
 
-    init {
-        for (i in 1 until term.length) prefix[i] = advance(prefix[i - 1], term[i])
+    private fun isUnpairedSurrogate(point: Int) = point in Character.MIN_SURROGATE.code..Character.MAX_SURROGATE.code
+
+    private fun buildPrefix(checks: Checkpoints): IntArray {
+        val first = term.codePointAt(0)
+        if (isUnpairedSurrogate(first)) return IntArray(0)
+        val prefix = IntArray(term.length)
+        var i = Character.charCount(first)
+        while (i < term.length) {
+            val point = term.codePointAt(i)
+            if (isUnpairedSurrogate(point)) return IntArray(0)
+            val matched = advance(prefix, prefix[i - 1], point, checks)
+            i += Character.charCount(point)
+            prefix[i - 1] = matched
+        }
+        return prefix
     }
 
-    suspend fun scan(text: String, onMatch: ((Int) -> Unit)? = null): Int {
-        if (term.isEmpty() || term.length > text.length) return 0
+    suspend fun firstIndexIn(text: CharSequence): Int {
+        scan(text) { return it }
+        return -1
+    }
+
+    suspend inline fun scan(text: CharSequence, onMatch: (Int) -> Unit = {}): Int {
         val context = currentCoroutineContext()
-        var matched = 0
+        return scan(text, { context.ensureActive() }, onMatch)
+    }
+
+    internal inline fun scan(text: CharSequence, noinline checkActive: () -> Unit, onMatch: (Int) -> Unit): Int {
+        checkActive()
+        if (term.isEmpty() || term.length > text.length) return 0
+        val checks = Checkpoints(checkActive)
         var count = 0
-        for (i in text.indices) {
-            if (i % 1024 == 0) context.ensureActive()
-            matched = advance(matched, text[i])
+        val prefix = cachedPrefix ?: buildPrefix(checks).also { cachedPrefix = it }
+        if (prefix.isEmpty()) return scanUtf16Windows(text, 0, checkActive, onMatch)
+
+        var matched = 0
+        var i = 0
+        var nextStart = 0
+        while (i < text.length) {
+            val point = Character.codePointAt(text, i)
+            if (isUnpairedSurrogate(point)) {
+                // No pre-scan: a first hit can still return before reaching malformed text.
+                // Earlier windows ending before this malformed unit were already searched.
+                // Reconsider only windows which can include it, after the last emitted hit.
+                val start = maxOf(nextStart, i - term.length + 1)
+                return count + scanUtf16Windows(text, start, checkActive, onMatch)
+            }
+            i += Character.charCount(point)
+            matched = advance(prefix, matched, point, checks)
             if (matched == term.length) {
-                onMatch?.invoke(i + 1 - matched)
+                onMatch(i - matched)
                 count++
+                nextStart = i
                 matched = 0
             }
+        }
+        return count
+    }
+
+    // A malformed UTF-16 unit can match a window boundary. Use the runtime's same
+    // region comparison as String.indexOf(ignoreCase=true), including its case-pair
+    // handling. Cancellation is checked around each window, no longer once per body.
+    private inline fun scanUtf16Windows(
+        text: CharSequence, start: Int, checkActive: () -> Unit, onMatch: (Int) -> Unit,
+    ): Int {
+        var count = 0
+        var i = start
+        while (i <= text.length - term.length) {
+            checkActive()
+            val found = text.regionMatches(i, term, 0, term.length, ignoreCase = true)
+            checkActive()
+            if (found) {
+                onMatch(i)
+                count++
+                i += term.length
+            } else i++
         }
         return count
     }
