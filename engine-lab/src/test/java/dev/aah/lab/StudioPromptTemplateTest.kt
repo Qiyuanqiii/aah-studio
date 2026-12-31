@@ -1,5 +1,7 @@
 package dev.aah.lab
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -33,6 +35,54 @@ class StudioPromptTemplateTest {
         for (value in listOf("a|b", "{c}", "line\nnext", "x".repeat(129))) assertNull(studioPromptToken("语言", value))
         assertEquals("{{功能 名称}}", studioPromptToken(" 功能 名称 ", ""))
         assertEquals("{{api_version|v2}}", studioPromptToken("api_version", "v2"))
+    }
+
+    @Test fun anExistingFieldWithTheSameNameCannotMaskAnInsertionConflict() {
+        val token = checkNotNull(studioPromptToken("price", "5"))
+        for ((left, right) in listOf("\$" to "", "{" to "", "" to "}")) {
+            val prefix = "{{price|1}} $left"
+            assertNull(insertStudioPromptToken(prefix + right, TextRange(prefix.length), token))
+            val handwritten = StudioPromptTemplate(prefix + token + right)
+            assertEquals("1 $left$token$right", handwritten.render(handwritten.defaults)!!.text)
+        }
+    }
+
+    @Test fun adjacentFieldsCanBeInsertedAtTheCaretOrOverAReversedSelection() {
+        val prefix = "🚀{{price|1}}"
+        val token = checkNotNull(studioPromptToken("price", "5"))
+        val end = prefix.length + token.length
+        val expected = TextFieldValue(prefix + token + "!", TextRange(end))
+        assertEquals(expected, insertStudioPromptToken(prefix + "!", TextRange(prefix.length), token))
+        val body = prefix + "旧字段!"
+        val edited = checkNotNull(insertStudioPromptToken(body, TextRange(body.lastIndex, prefix.length), token))
+        assertEquals(expected, edited)
+        val template = StudioPromptTemplate(edited.text)
+        assertEquals(StudioPromptSlot(prefix.length until end, "price", "5"), template.slots.last())
+        assertEquals("🚀11!", template.render(template.defaults)!!.text)
+    }
+
+    @Test fun formAndHandwrittenFieldsCountSupplementaryCharactersOnce() {
+        val name = "𠀀".repeat(40)
+        val initial = "🚀".repeat(128)
+        val token = "{{$name|$initial}}"
+        assertEquals(token, studioPromptToken(name, initial))
+        assertEquals(mapOf(name to initial), StudioPromptTemplate(token).defaults)
+        for ((key, value) in listOf(name + "𠀀" to initial, name to initial + "🚀")) {
+            assertNull(studioPromptToken(key, value))
+            assertTrue(StudioPromptTemplate("{{$key|$value}}").slots.isEmpty())
+        }
+    }
+
+    @Test fun insertionRespectsUtf16BodyAndSelectionBoundaries() {
+        val token = "{{a}}"
+        val limit = EngineSession.MAX_TASK_TEXT
+        val body = "🚀" + "x".repeat(limit - token.length - 1)
+        assertNull(insertStudioPromptToken(body, TextRange(body.length), token))
+        val replaceLast = TextRange(body.lastIndex, body.length)
+        assertEquals(limit, insertStudioPromptToken(body, replaceLast, token)!!.text.length)
+        for (range in listOf(TextRange(1), TextRange(1, 2), TextRange(0, 1), TextRange(3))) {
+            assertNull(insertStudioPromptToken("🚀", range, token))
+        }
     }
 
     @Test fun lengthLimitIncludesEachRepeatAndThePreviousDraft() {

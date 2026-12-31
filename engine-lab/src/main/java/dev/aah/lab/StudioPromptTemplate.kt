@@ -43,7 +43,7 @@ internal class StudioPromptTemplate(val source: String) {
 internal fun studioPromptToken(name: String, initial: String): String? {
     val key = name.trim()
     val value = initial.trim()
-    if (key.length > 40 || !validName.matches(key)) return null
-    if (value.length > 128 || value.any { it in "{}|\r\n" }) return null
+    if (key.codePointCount(0, key.length) > 40 || !validName.matches(key)) return null
+    if (value.codePointCount(0, value.length) > 128 || value.any { it in "{}|\r\n" }) return null
     return if (value.isEmpty()) "{{$key}}" else "{{$key|$value}}"
 }
