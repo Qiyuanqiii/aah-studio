@@ -167,13 +167,21 @@ class SelectionGateTest(unittest.TestCase):
         exercise.reset_mock()
         self.enterContext(patch.object(ci_ui, "has_private_language_host", return_value=False))
         ci_ui.main(save_fixture=True)
-        self.assertEqual(len(exercise.call_args_list), 3)
-        seed, english, chinese = exercise.call_args_list
+        seed, english, *boundary, chinese = exercise.call_args_list
+        case = ["StudioMessageSaveDeviceTest#conversationFindUsesTheAvailableDialogWidth"]
+        self.assertEqual(boundary, [
+            call("phone", case, "1182x2400", "320", 591, {"find-559dp"},
+                 save_fixture=True, surface_locale="zh-CN", find_content_dp=559),
+            call("phone", case, "1184x2400", "320", 592, {"find-560dp"},
+                 save_fixture=True, surface_locale="zh-CN", find_content_dp=560),
+            call("phone", case, "1198x2400", "320", 599, {"find-567dp"},
+                 save_fixture=True, surface_locale="zh-CN", find_content_dp=567),
+        ])
         self.assertEqual(seed, call("phone", ["StudioMessageSaveDeviceTest#bookmarkAndTemplateAreSeparateDestinationsForTheSameMessage"],
                                    "1080x2340", "440", 393, {"message-actions-save", "message-save-choices"}, save_fixture=True))
         for actual, tag in [(english, "en-US"), (chinese, "zh-CN")]:
             lang = tag.split("-")[0]
-            required = {f"locale-{lang}-{s}" for s in ("appearance", "message-actions", "save-destinations", "native-selection", "native-quote-toolbar", "selection-draft", "selection-removed", "clipped-selection-feedback")}
+            required = {f"locale-{lang}-{s}" for s in ("appearance", "message-actions", "save-destinations", "native-selection", "native-quote-toolbar", "selection-draft", "selection-removed", "clipped-selection-feedback", "conversation-find")}
             self.assertEqual(actual, call("phone", ["StudioMessageSaveDeviceTest#localizedSurfacesKeepOriginalMessageText"],
                                           "1080x2340", "440", 393, required, save_fixture=True, surface_locale=tag))
 
@@ -186,12 +194,43 @@ class SelectionGateTest(unittest.TestCase):
         exercise = self.enterContext(patch.object(ci_ui, "exercise"))
         ci_ui.main(save_fixture=True)
         calls = exercise.call_args_list
-        self.assertEqual(len(calls), 5)
-        for actual, tag, opposite in [(calls[2], "en-US", "zh"), (calls[4], "zh-CN", "en")]:
+        self.assertEqual(len(calls), 8)
+        for actual, tag, opposite in [(calls[2], "en-US", "zh"), (calls[-1], "zh-CN", "en")]:
             self.assertEqual(actual, call("phone",
                 ["StudioLocalizedCallbacksDeviceTest#templateLoadErrorFollowsPresentationLanguageNotActivityResources"],
                 "1080x2340", "440", 393, {f"callback-locale-{opposite}", f"mixed-native-quote-{opposite}", f"mixed-native-toolbar-{opposite}", f"mixed-quote-removed-{opposite}"},
                 save_fixture=True, surface_locale=tag, callback_fixture=True))
+
+    def test_find_boundary_forwards_width_and_keeps_separate_evidence(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(ci_ui, "OUTPUT", directory))
+        self.enterContext(patch.object(ci_ui, "configure", side_effect=lambda s, d, w, log: log.write_bytes(b"")))
+        self.enterContext(patch.object(ci_ui, "await_launcher"))
+        self.enterContext(redirect_stdout(StringIO()))
+        case = "StudioMessageSaveDeviceTest#conversationFindUsesTheAvailableDialogWidth"
+        shots = self.enterContext(patch.object(ci_ui, "screenshots", return_value={"find-560dp"}))
+        def instrument(command, *, stdout, **kwargs):
+            self.assertEqual(command[command.index("class") + 1], "dev.aah." + case)
+            flag = command.index("studioFindContentDp")
+            self.assertEqual(command[flag - 1:flag + 2], ["-e", "studioFindContentDp", "560"])
+            self.assertNotIn("studioCallbackFixture", command)
+            cls, method = ("dev.aah." + case).split("#")
+            for code in (1, 0):
+                stdout.write((f"INSTRUMENTATION_STATUS: class={cls}\nINSTRUMENTATION_STATUS: test={method}\n"
+                              f"INSTRUMENTATION_STATUS_CODE: {code}\n").encode())
+            stdout.write(b"OK (1 test)\nINSTRUMENTATION_CODE: -1\n")
+            return CompletedProcess(command, 0)
+        self.enterContext(patch.object(ci_ui.subprocess, "run", side_effect=instrument))
+        (directory / "surface-zh-CN.log").write_text("original locale evidence")
+        def run_boundary():
+            ci_ui.exercise("phone", [case], "1184x2400", "320", 592, {"find-560dp"},
+                           save_fixture=True, surface_locale="zh-CN", find_content_dp=560)
+        run_boundary()
+        self.assertEqual((directory / "surface-zh-CN.log").read_text(), "original locale evidence")
+        self.assertIn(case.split("#")[1], (directory / "find-560dp.log").read_text())
+        shots.return_value = set()
+        with self.assertRaisesRegex(ValueError, "find-560dp"):
+            run_boundary()
 
     def test_callback_opt_in_is_not_sent_to_other_journeys_and_skip_cannot_pass(self):
         directory = Path(self.enterContext(TemporaryDirectory()))

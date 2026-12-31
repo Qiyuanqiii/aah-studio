@@ -1,6 +1,7 @@
 package dev.aah
 
 import android.content.Context
+import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import android.os.Bundle
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -15,6 +16,8 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /** Synthetic, offline conversation on a fresh emulator. Refuse to overwrite real data. */
 @RunWith(AndroidJUnit4::class)
@@ -261,11 +264,30 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
         }
     }
 
-    private fun checkConversationFind(label: (String, String) -> String, shot: (String) -> Unit) {
+    /** Reuse the seeded conversation; this only opens, searches and closes it. */
+    @Test fun conversationFindUsesTheAvailableDialogWidth() {
+        assumeTrue(args.getString("studioSaveFixture") == "true" && args.containsKey("studioFindContentDp"))
+        val requested = requireNotNull(args.getString("studioFindContentDp")).toInt()
+        val tag = requireNotNull(args.getString("studioSurfaceLocale"))
+        assertEquals(tag, app.resources.configuration.locales[0].toLanguageTag())
+        fun label(zh: String, en: String) = if (tag == "zh-CN") zh else en
+        withStudio(phone = true) {
+            click(app.getString(R.string.studio_chat_history))
+            click(ISOLATED)
+            find(ISOLATED_REPLY)
+            checkConversationFind(::label, { capture("find-${requested}dp") }, requested)
+        }
+    }
+
+    private fun checkConversationFind(
+        label: (String, String) -> String, shot: (String) -> Unit, expectedContentDp: Int? = null,
+    ) {
         val title = label("搜索当前对话", "Search this chat")
         val input = label("输入关键词", "Search text")
         val empty = label("搜索这段对话中的提问和 AAH 回复", "Search your questions and AAH replies in this chat")
         val first = label("第 1 处，共 2 处", "Match 1 of 2")
+        val previous = label("上一处", "Previous match")
+        val next = label("下一处", "Next match")
         fun enter(query: String) {
             val field = requireNotNull(find(input) { it.control()?.isEditable == true }.control())
             assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
@@ -278,6 +300,13 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
         find(title)
         enter("absent-in-this-fixture")
         find(label("当前对话中没有匹配的内容", "No matches in this chat"))
+        // With no matches, both layouts give the *whole dialog content* to this field.
+        // Measure after frame padding and safe insets, with the same nonempty-field decoration.
+        val available = settledBounds("absent-in-this-fixture") { it.isEditable && it.isEnabled }
+        if (expectedContentDp != null) {
+            assertEquals("Boundary fixture did not reach the intended content width",
+                (expectedContentDp * app.resources.displayMetrics.density).roundToInt(), available.width())
+        }
         click(label("清空搜索", "Clear search"))
         find(empty)
 
@@ -286,18 +315,42 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
         find(label("我的提问", "Your question"))
         find(ISOLATED)
         val field = settledBounds("独立") { it.isEditable && it.isEnabled }
-        assertTrue("Match controls squeezed the search field",
-            field.width() >= app.resources.displayMetrics.widthPixels * 2 / 3)
-        click(label("上一处", "Previous match"))
+        assertFindLayout(available, field, settledBounds(previous) { it.isEnabled }, settledBounds(next) { it.isEnabled })
+        click(previous)
         find(label("第 2 处，共 2 处", "Match 2 of 2"))
         find(label("AAH 回复", "AAH reply"))
         find(ISOLATED_REPLY)
         shot("conversation-find")
-        click(label("下一处", "Next match"))
+        click(next)
         find(first)
         find(label("我的提问", "Your question"))
         click(label("关闭", "Close"))
         find(ISOLATED_REPLY)
+    }
+
+    private fun assertFindLayout(available: Rect, field: Rect, previous: Rect, next: Rect) {
+        val density = app.resources.displayMetrics.density
+        val inline = available.width() / density >= 560f
+        val expectedWidth = available.width() - if (inline) (220 * density).roundToInt() else 0
+        val bounds = "available=$available field=$field previous=$previous next=$next density=$density"
+        assertTrue("Wrong search-field width (expected $expectedWidth px): $bounds",
+            abs(field.width() - expectedWidth) <= 1)
+        assertTrue("Controls extend beyond the dialog: $bounds", listOf(field, previous, next).all {
+            it.left >= available.left - 1 && it.right <= available.right + 1
+        })
+        assertTrue("Navigation buttons must share a row without overlapping: $bounds",
+            (previous.right <= next.left || next.right <= previous.left) &&
+                minOf(previous.bottom, next.bottom) > maxOf(previous.top, next.top))
+        if (inline) {
+            val buttons = listOf(previous, next)
+            assertTrue("Wide dialog must place navigation beside the field: $bounds",
+                buttons.all { it.centerY() in field.top until field.bottom } &&
+                    ((abs(field.left - available.left) <= 1 && buttons.all { it.left >= field.right }) ||
+                     (abs(field.right - available.right) <= 1 && buttons.all { it.right <= field.left })))
+        } else {
+            assertTrue("Narrow dialog must place navigation below the full-width field: $bounds",
+                previous.top >= field.bottom && next.top >= field.bottom)
+        }
     }
 
     private fun openMessage(text: String) {
