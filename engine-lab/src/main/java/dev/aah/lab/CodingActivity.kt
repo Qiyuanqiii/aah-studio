@@ -778,6 +778,10 @@ open class CodingActivity : ComponentActivity() {
                 }?.let { record -> { findIn(record, "") } }
                 val inputFocus = remember { FocusRequester() }
                 var focusComposer by remember { mutableStateOf(false) }
+                // Resizing replaces the phone/tablet composer. Keep the library with its active draft.
+                val showPrompts = if (controlsEnabled && panel == null && deskTab == DeskTab.SESSION) {
+                    key(inputKey) { rememberSaveable { mutableStateOf(false) } }
+                } else null
                 val displayedAttempt = displayedRecord?.run?.attempt
                 var showTestsOnly by rememberSaveable(displayedRecord?.changeId, displayedAttempt) { mutableStateOf(false) }
                 LaunchedEffect(pendingApproval, agentPrompt) {
@@ -808,6 +812,7 @@ open class CodingActivity : ComponentActivity() {
                         settings?.let { if (it.chatGpt == null) it.model else "${stringResource(R.string.studio_settings_plan)} · ${it.model}" },
                         displayedRecord?.run?.takeIf { running && it.kind == RunKind.MODEL }?.engine ?: defaultEngine,
                         resources = resourceActions, tools = tools, attachments = attachmentChips,
+                        onOpenPrompts = { showPrompts?.value = true },
                         quote = quote, changeQuote = { drafts[inputKey] = drafts[inputKey].copy(quote = it) },
                         draftKey = inputKey, focusDraft = { focusComposer = true },
                         onSettings = ::openSettings, onCreate = ::beginProject,
@@ -979,6 +984,12 @@ open class CodingActivity : ComponentActivity() {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                         val inChat = deskTab == DeskTab.SESSION
                         SnackbarHost(snackbar, Modifier.padding(bottom = if (panel == null && inChat) 112.dp else 8.dp))
+                    }
+                }
+                if (showPrompts?.value == true) key(inputKey) {
+                    StudioPromptLibraryDialog(task, onDismiss = { showPrompts.value = false }) { next ->
+                        changeTask(next)
+                        showPrompts.value = false
                     }
                 }
                 if (showArtifactActions) project.apk?.let { artifact ->

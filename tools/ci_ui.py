@@ -26,6 +26,7 @@ PHONE = [
     "StudioNavigationDeviceTest#phoneTabHighlightMovesWithBothIconAndLabel",
     "StudioNavigationDeviceTest#singleComposerKeepsDraftAcrossDestinations",
     "StudioNavigationDeviceTest#settingsSubpagesReturnToTheSameIndex",
+    "StudioPromptResizeDeviceTest#unsavedPromptSurvivesBothComposerLayouts",
     "StudioInteractionPolishDeviceTest#taskGroupsExposeOnlyTheActiveTabAndKeepItAfterCancellingBudget",
     "StudioInteractionPolishDeviceTest#firstSendOpensModelDirectlyAndInvalidSettingsKeepTheDraft",
     "StudioThemeDeviceTest#switchingThemesIsImmediateExclusiveAndSurvivesRelaunch",
