@@ -16,6 +16,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
@@ -28,6 +29,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** The history viewer can read public projections only; it cannot change the active turn or feed model context. */
@@ -257,34 +259,44 @@ internal fun StudioInlineWorkHistory(
     readPage: StudioWorkPageReader,
     actualAttempt: Int?,
     head: StudioArchiveLoad<StudioPublicWorkPage>,
-) {
-    var cursors by remember(changeId, readPage, actualAttempt) { mutableStateOf(listOf<StudioPublicWorkCursor?>(null)) }
-    val cursor = cursors.last()
-    val request = if (cursor == null) head else {
-        val older by key(changeId, readPage, actualAttempt, cursor) {
-            produceState(StudioArchiveLoad<StudioPublicWorkPage>()) {
-                value = try {
-                    StudioArchiveLoad(page = readPage(cursor))
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    StudioArchiveLoad(unavailable = true)
-                }
+) = key(changeId, readPage, actualAttempt) {
+    val scope = rememberCoroutineScope()
+    var paging by remember { mutableStateOf(StudioWorkPaging()) }
+    var loading by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    val latest by rememberUpdatedState(head.page)
+    val page = paging.page ?: head.page ?: paging.recoveredHead
+    val live = paging.page == null
+    if (head.page != null && paging.recoveredHead != null) SideEffect { paging = StudioWorkPaging() }
+
+    fun move(earlier: Boolean) {
+        if (loading || page == null) return
+        loading = true
+        failed = false
+        scope.launch {
+            try {
+                paging = if (earlier) paging.earlier(page, readPage)
+                    else paging.later({ latest }, readPage)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                failed = true
+            } finally {
+                loading = false
             }
         }
-        older
     }
-    val page = request.page
-    val work = if (cursor == null) reconcileWorkHead(page, preview.currentWorkAttempt(actualAttempt))
+
+    val work = if (live) reconcileWorkHead(page, preview.currentWorkAttempt(actualAttempt))
         else page?.attempts.orEmpty()
-    if (request.unavailable) {
+    if (failed || (live && page == null && head.unavailable)) {
         Text(stringResource(R.string.studio_public_work_work_unavailable), style = MaterialTheme.typography.bodySmall)
-    } else if (page == null && work.isEmpty()) {
+    } else if (loading || (page == null && work.isEmpty())) {
         Text(stringResource(R.string.studio_public_work_loading), style = MaterialTheme.typography.bodySmall)
     }
     StudioChroniclePager(
-        onEarlier = page?.before?.takeIf { it != cursor }?.let { older -> { cursors = cursors + older } },
-        onLater = if (cursors.size > 1) { { cursors = cursors.dropLast(1) } } else null,
+        onEarlier = if (page?.before != null) { { move(earlier = true) } } else null,
+        onLater = if (!live) { { move(earlier = false) } } else null,
         earlier = stringResource(R.string.studio_public_work_earlier_steps),
         later = stringResource(R.string.studio_public_work_later_steps),
     )
