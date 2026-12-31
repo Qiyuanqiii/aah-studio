@@ -1004,7 +1004,7 @@ open class CodingActivity : ComponentActivity() {
                     } else SideEffect { findRequest = null }
                 }
                 if (showConversationHistory && modeScope != null) {
-                    StudioProjectHistoryDialog(modeScope, taskStore, displayedRecord?.sessionId, drafts,
+                    StudioProjectHistoryDialog(modeScope, taskStore, displayedRecord?.sessionId, drafts, records,
                         onResumeCurrent = {
                             showConversationHistory = false
                             showMode(mode)

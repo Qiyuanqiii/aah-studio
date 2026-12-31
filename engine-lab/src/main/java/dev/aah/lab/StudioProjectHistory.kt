@@ -57,6 +57,7 @@ internal fun StudioProjectHistoryDialog(
     store: StudioTaskStore,
     selected: String?,
     drafts: StudioDrafts,
+    records: List<StudioTaskRecord>,
     onResumeCurrent: () -> Unit,
     onSelect: (StudioTaskRecord, String) -> Unit,
     onNew: () -> Unit,
@@ -101,13 +102,15 @@ internal fun StudioProjectHistoryDialog(
         }
     }
 
-    fun open(id: String, search: String) {
+    fun open(id: String, search: String, fromDraft: Boolean = false) {
         if (busy) return
         busy = true
         error = ""
         scope.launch {
             try {
-                val record = withContext(Dispatchers.IO) { store.select(taskScope, id) }
+                val record = withContext(Dispatchers.IO) {
+                    store.select(taskScope, id) ?: if (fromDraft) store.conversationFromTask(taskScope, id) else null
+                }
                 if (record == null) error = "该对话已不可用" else onSelect(record, search)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { error = failure.message ?: "无法打开对话" }
@@ -115,7 +118,25 @@ internal fun StudioProjectHistoryDialog(
         }
     }
 
-    val available = sessions
+    // Task progress changes frequently. Only a different set of sessions needs another draft lookup.
+    val taskIds = remember(records) {
+        records.asSequence().filter { it.scope == taskScope }.map { it.sessionId }.toSet()
+    }
+    val recent = sessions
+    // Keep the open inbox and its undo action alive while another lookup runs in this scope.
+    var restored by remember { mutableIntStateOf(0) }
+    val available = produceState<List<StudioTaskSummary>?>(null, recent, taskIds, refresh, restored) {
+        if (recent == null) return@produceState
+        value = try {
+            withContext(Dispatchers.IO) {
+                drafts.draftSessions(taskScope, recent, records) { store.draftSummary(taskScope, it) }
+            }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) {
+            error = failure.message ?: "无法读取归档会话的草稿"
+            recent
+        }
+    }.value
     val term = query.trim()
     val results by key(sessions, term, refresh) {
         produceState<List<StudioTaskSummary>?>(if (term.isEmpty()) sessions else null) {
@@ -132,12 +153,12 @@ internal fun StudioProjectHistoryDialog(
     LaunchedEffect(error, term) { list.requestScrollToItem(0) }
     if (showDrafts && available != null) {
         StudioDraftBoxDialog(drafts, namespace, available, selected, busy, error,
-            onBack = { showDrafts = false; error = "" }, onClose = onClose,
+            onBack = { showDrafts = false; error = "" }, onClose = onClose, onRestore = { restored++ },
             onContinue = { id ->
                 when {
                     id == selected -> onResumeCurrent()
                     id == null -> onNew()
-                    else -> open(id, "")
+                    else -> open(id, "", fromDraft = true)
                 }
             })
     } else ToolDialogFrame(if (taskScope.mode == TaskMode.CODE) "本机对话" else "工程对话", StudioSymbol.History, onClose,
@@ -153,7 +174,7 @@ internal fun StudioProjectHistoryDialog(
                 trailingIcon = if (query.isEmpty()) null else ({
                     StudioIconButton(StudioSymbol.Close, "清空搜索", onClick = { query = "" })
                 }))
-            val count = sessions.orEmpty().count { hasDraft(it.sessionId) } + if (hasDraft(null)) 1 else 0
+            val count = available.orEmpty().count { hasDraft(it.sessionId) } + if (hasDraft(null)) 1 else 0
             DraftBoxAction(count, enabled = !busy && available != null) {
                 focus.clearFocus()
                 error = ""

@@ -36,7 +36,8 @@ internal fun DraftBoxAction(count: Int, enabled: Boolean, onClick: () -> Unit) {
 @Composable
 internal fun StudioDraftBoxDialog(
     drafts: StudioDrafts, namespace: String, sessions: List<StudioTaskSummary>, selected: String?,
-    busy: Boolean, error: String, onBack: () -> Unit, onClose: () -> Unit, onContinue: (String?) -> Unit,
+    busy: Boolean, error: String, onBack: () -> Unit, onClose: () -> Unit, onRestore: () -> Unit,
+    onContinue: (String?) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf<DraftBoxEntry?>(null) }
@@ -56,7 +57,11 @@ internal fun StudioDraftBoxDialog(
         scope.launch {
             snackbar.currentSnackbarData?.dismiss()
             val result = snackbar.showSnackbar("已清空草稿", actionLabel = "撤销", duration = SnackbarDuration.Long)
-            if (result == SnackbarResult.ActionPerformed && drafts.restoreIfEmpty(entry.key, previous)) revision++
+            if (result == SnackbarResult.ActionPerformed && drafts.restoreIfEmpty(entry.key, previous)) {
+                revision++
+                // A queue refresh during the snackbar may have dropped this session from the draft list.
+                onRestore()
+            }
         }
     }
 

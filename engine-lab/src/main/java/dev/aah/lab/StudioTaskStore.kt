@@ -357,20 +357,31 @@ internal class StudioTaskStore @JvmOverloads constructor(
     }
 
     /** Inspector navigation only: do not change the queue's definition of a live session. */
-    fun conversationFromTask(scope: StudioTaskScope, sessionId: String): StudioTaskRecord? {
+    fun conversationFromTask(scope: StudioTaskScope, sessionId: String): StudioTaskRecord? =
+        conversationOwner(scope, sessionId)?.task
+
+    fun draftSummary(scope: StudioTaskScope, sessionId: String): StudioTaskSummary? {
+        val owner = conversationOwner(scope, sessionId) ?: return null
+        val task = owner.task
+        return StudioTaskSummary(sessionId, owner.alias ?: task.sessionTitle, task.status,
+            task.updatedAtMillis, originalTitle = task.sessionTitle)
+    }
+
+    private fun conversationOwner(scope: StudioTaskScope, sessionId: String): ColdOwner? {
+        fun Sessions.current() = records.firstOrNull { it.sessionId == sessionId }
         synchronized(lock) {
             val state = read()
-            state.records.firstOrNull { it.sessionId == sessionId }?.let { return it.takeIf { it.scope == scope } }
+            state.current()?.let { return if (it.scope == scope) ColdOwner(it, state.names[sessionId]) else null }
             if (archiveHead(sessionId).exists() || legacyTurns != null)
-                return archivedConversation(scope, sessionId, state)?.task
+                return archivedConversation(scope, sessionId, state)
         }
         // Inspector navigation runs on IO. If it beat startup, prepare the legacy index
         // here, then check again for an owner committed while the scan was in flight.
         archivedTasks()
         return synchronized(lock) {
             val state = read()
-            state.records.firstOrNull { it.sessionId == sessionId }?.let { return it.takeIf { it.scope == scope } }
-            archivedConversation(scope, sessionId, state)?.task
+            state.current()?.let { return if (it.scope == scope) ColdOwner(it, state.names[sessionId]) else null }
+            archivedConversation(scope, sessionId, state)
         }
     }
 
