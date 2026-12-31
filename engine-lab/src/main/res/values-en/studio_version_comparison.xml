@@ -1,0 +1,19 @@
+<resources>
+    <string name="studio_version_compare_title">Source and version comparison</string>
+    <string name="studio_version_compare_file">Compare files</string>
+    <string name="studio_version_compare_source">View source</string>
+    <string name="studio_version_compare_current">This version</string>
+    <string name="studio_version_compare_other">Compare with version %1$d</string>
+    <string name="studio_version_compare_added">Added</string>
+    <string name="studio_version_compare_deleted">Deleted</string>
+    <string name="studio_version_compare_modified">Modified</string>
+    <string name="studio_version_compare_missing_current">Missing from this archive</string>
+    <string name="studio_version_compare_missing_other">Missing from the other archive</string>
+    <string name="studio_version_compare_show_other">This archive lacks the file, so deletion cannot be confirmed. Showing the original text from the other version.</string>
+    <string name="studio_version_compare_show_current">The other archive lacks the file, so an addition cannot be confirmed. Showing the original text from this version.</string>
+    <string name="studio_version_compare_partial">A source snapshot is incomplete. Only archived content can be compared.</string>
+    <string name="studio_version_compare_partial_equal">The archived files match. An incomplete snapshot prevents a full comparison.</string>
+    <string name="studio_version_compare_equal">The archived source files match.</string>
+    <string name="studio_version_compare_empty">Empty file</string>
+    <string name="studio_version_compare_read_error">Unable to read the source file.</string>
+</resources>

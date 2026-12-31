@@ -1,0 +1,19 @@
+<resources>
+    <string name="studio_version_compare_title">源码与版本对比</string>
+    <string name="studio_version_compare_file">文件对比</string>
+    <string name="studio_version_compare_source">查看源码</string>
+    <string name="studio_version_compare_current">本版源码</string>
+    <string name="studio_version_compare_other">对比版本 %1$d</string>
+    <string name="studio_version_compare_added">新增</string>
+    <string name="studio_version_compare_deleted">已删除</string>
+    <string name="studio_version_compare_modified">已修改</string>
+    <string name="studio_version_compare_missing_current">本版未归档</string>
+    <string name="studio_version_compare_missing_other">对比版未归档</string>
+    <string name="studio_version_compare_show_other">本版未归档此文件，无法确认是否已删除。下方显示对比版原文。</string>
+    <string name="studio_version_compare_show_current">对比版未归档此文件，无法确认是否新增。下方显示本版原文。</string>
+    <string name="studio_version_compare_partial">源码快照不完整，仅能对比已归档的内容。</string>
+    <string name="studio_version_compare_partial_equal">已归档部分未发现差异。快照不完整，无法确认两版全部源码是否相同。</string>
+    <string name="studio_version_compare_equal">两版归档的源码相同</string>
+    <string name="studio_version_compare_empty">空文件</string>
+    <string name="studio_version_compare_read_error">无法读取源码</string>
+</resources>

@@ -198,7 +198,7 @@ private fun PartialLibraryBrowser(library: StudioLibrary, entries: List<StudioVe
         } else {
             item { Text(version.name, style = MaterialTheme.typography.headlineSmall) }
             if (version.source.isNotEmpty()) item {
-                ToolRow("查看源码", StudioSymbol.Code, { source = true })
+                ToolRow(stringResource(R.string.studio_version_compare_source), StudioSymbol.Code, { source = true })
             }
             items(version.files.keys.toList(), key = { it }) { path ->
                 val previewable = !path.endsWith(".apk", ignoreCase = true)
@@ -470,7 +470,8 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
         ToolRow("版本信息与校验值", StudioSymbol.Shield, { view = VersionView.INFO })
         if (v.omitted.isNotBlank()) Text("无法完整恢复，${v.omitted}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         if (source.isNotEmpty()) {
-            ToolRow(if (canCompare) "源码与版本对比" else "查看源码", if (canCompare) StudioSymbol.Git else StudioSymbol.Code,
+            ToolRow(stringResource(if (canCompare) R.string.studio_version_compare_title else R.string.studio_version_compare_source),
+                if (canCompare) StudioSymbol.Git else StudioSymbol.Code,
                 { view = VersionView.COMPARE }, "${source.size} 个文件")
             if (v.restorable) {
                 ToolRow("从此版本创建副本", StudioSymbol.Plus, { view = VersionView.COPY }, local?.copyReason, enabled = !busy)
@@ -587,10 +588,13 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
                             Text(target.restoreLocation(), style = MaterialTheme.typography.bodySmall)
                             latest?.let {
                                 val changes = v.difference(it)
-                                if (changes.isEmpty()) Text("与最近构建的源码相同")
+                                val partial = v.omitted.isNotEmpty() || it.omitted.isNotEmpty()
+                                if (changes.isEmpty()) Text(if (partial) stringResource(R.string.studio_version_compare_partial_equal)
+                                    else "与最近构建的源码相同")
                                 else {
                                     Text("与最近构建（版本 ${versions.size - versions.indexOf(it)}）相比",
                                         style = MaterialTheme.typography.titleSmall)
+                                    if (partial) Text(stringResource(R.string.studio_version_compare_partial))
                                     Text(changes.joinToString("\n"))
                                 }
                             }
@@ -732,7 +736,7 @@ private fun ArchiveFile(
 
 @Composable
 private fun ArchiveText(text: String) {
-    if (text.isEmpty()) Text("空文件", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (text.isEmpty()) Text(stringResource(R.string.studio_version_compare_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
     else {
         val lines = remember(text) { text.lines() }
         SelectionContainer {
@@ -745,54 +749,63 @@ private fun ArchiveText(text: String) {
     }
 }
 
+private val StudioSourceChange.label get() = when (this) {
+    StudioSourceChange.ADDED -> R.string.studio_version_compare_added
+    StudioSourceChange.DELETED -> R.string.studio_version_compare_deleted
+    StudioSourceChange.MODIFIED -> R.string.studio_version_compare_modified
+    StudioSourceChange.CURRENT_UNAVAILABLE -> R.string.studio_version_compare_missing_current
+    StudioSourceChange.OTHER_UNAVAILABLE -> R.string.studio_version_compare_missing_other
+}
+
 @Composable
 private fun VersionComparison(v: StudioVersion, versions: List<StudioVersion>, library: StudioLibrary, close: () -> Unit) {
     var comparison by rememberSaveable(v.id) { mutableStateOf(v.previous) }
     var path by rememberSaveable(v.id) { mutableStateOf<String?>(null) }
     val candidates = versions.filter { it.source.isNotEmpty() && it.id != v.id }
     val other = candidates.find { it.id == comparison }
-    val files = remember(v, other) {
-        if (other == null) v.source.keys.sorted()
-        else versionConflicts(other.source, v.source)
-    }
+    val result = remember(v, other) { other?.let { compareVersionSources(v, it) } }
+    val files = remember(v, other) { result?.changes?.keys?.toList() ?: v.source.keys.sorted() }
     val list = rememberLazyListState()
     val back: () -> Unit = { path = null }
     val title = if (path != null) {
-        if (other != null) "文件对比" else "查看源码"
-    } else if (candidates.isEmpty()) "查看源码" else "源码与版本对比"
-    ToolDialogFrame(title, StudioSymbol.Git, close, onBack = if (path == null) null else back,
+        if (other != null) R.string.studio_version_compare_file else R.string.studio_version_compare_source
+    } else if (candidates.isEmpty()) R.string.studio_version_compare_source else R.string.studio_version_compare_title
+    ToolDialogFrame(stringResource(title), StudioSymbol.Git, close, onBack = if (path == null) null else back,
+        dismissLabel = stringResource(R.string.studio_close), navigationBackLabel = stringResource(R.string.studio_message_save_back),
         onRequestDismiss = if (path == null) close else back) {
         StudioSwitch(path, "version file", layered = true, order = { if (it == null) 0 else 1 }) { file ->
             Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
                 if (file == null) {
                     if (candidates.isNotEmpty()) {
-                        StudioChoices(listOf("本版源码") + candidates.map { "对比版本 ${versions.size - versions.indexOf(it)}" },
+                        StudioChoices(listOf(stringResource(R.string.studio_version_compare_current)) + candidates.map {
+                            stringResource(R.string.studio_version_compare_other, versions.size - versions.indexOf(it))
+                        },
                             if (other == null) 0 else candidates.indexOf(other) + 1) {
                             comparison = candidates.getOrNull(it - 1)?.id.orEmpty()
                             list.requestScrollToItem(0)
                         }
                     }
                     LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(vertical = 8.dp)) {
-                        if (files.isEmpty()) item {
+                        if (result?.incomplete == true && files.isNotEmpty()) item {
+                            ToolNotice(stringResource(R.string.studio_version_compare_partial))
+                        }
+                        if (result != null && files.isEmpty()) item {
                             Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
-                                Text("两版归档的源码相同", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(stringResource(if (result.incomplete) R.string.studio_version_compare_partial_equal
+                                    else R.string.studio_version_compare_equal), color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                         items(files, key = { it }) { item ->
-                            val change = when {
-                                other == null -> null
-                                item !in v.source -> "已删除"
-                                item !in other.source -> "新增"
-                                else -> "已修改"
-                            }
+                            val change = result?.changes?.get(item)?.let { stringResource(it.label) }
                             val folder = item.substringBeforeLast('/', "").ifEmpty { null }
                             val detail = listOfNotNull(change, folder).joinToString(" · ").ifEmpty { null }
                             ToolRow(item.substringAfterLast('/'), if (change == null) StudioSymbol.File else StudioSymbol.Git,
                                 { path = item }, detail)
                         }
                     }
-                } else {
-                    val change by produceState<Result<ProjectChangeJournal.Change>?>(null, file, other) {
+                } else key(library, v.id, other?.id, file) {
+                    val kind = result?.changes?.get(file)
+                    val change by produceState<Result<ProjectChangeJournal.Change>?>(null) {
                         value = try {
                             Result.success(withContext(Dispatchers.IO) {
                                 fun read(version: StudioVersion) = if (version.source.containsKey(file))
@@ -803,14 +816,21 @@ private fun VersionComparison(v: StudioVersion, versions: List<StudioVersion>, l
                         catch (e: Exception) { Result.failure(e) }
                     }
                     val data = change?.getOrNull()
+                    val text = data?.after ?: data?.before
                     when {
                         change == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                        data == null -> ToolNotice(change?.exceptionOrNull()?.message ?: "无法读取源码", error = true)
-                        other == null || data.before == data.after -> {
-                            ToolRow(file, StudioSymbol.File, null, if (other != null) "无变化" else null)
-                            ArchiveText(data.after.orEmpty())
+                        data == null || text == null -> ToolNotice(change?.exceptionOrNull()?.message
+                            ?: stringResource(R.string.studio_version_compare_read_error), error = true)
+                        kind?.showDiff == true && data.before != data.after -> FileChangeDiff(data)
+                        else -> {
+                            val note = when (kind) {
+                                StudioSourceChange.CURRENT_UNAVAILABLE -> stringResource(R.string.studio_version_compare_show_other)
+                                StudioSourceChange.OTHER_UNAVAILABLE -> stringResource(R.string.studio_version_compare_show_current)
+                                else -> null
+                            }
+                            ToolRow(file, StudioSymbol.File, null, note)
+                            ArchiveText(text)
                         }
-                        else -> FileChangeDiff(data)
                     }
                 }
             }
