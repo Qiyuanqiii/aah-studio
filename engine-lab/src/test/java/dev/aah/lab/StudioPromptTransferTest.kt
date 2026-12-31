@@ -17,6 +17,34 @@ class StudioPromptTransferTest {
         assertEquals(mapOf("语言" to "中文"), StudioPromptTemplate(restored.body).defaults)
     }
 
+    @Test fun mixedLibraryCanExportEligiblePromptsWithoutChangingLocalEntries() {
+        val limit = template.copy(id = "limit", title = "🚀".repeat(128), category = "类".repeat(80),
+            body = template.body.padEnd(EngineSession.MAX_TASK_TEXT))
+        val blocked = listOf(
+            limit.copy(id = "title", title = limit.title + "!"),
+            limit.copy(id = "category", category = limit.category + "!"),
+            limit.copy(id = "body", body = limit.body + "!"),
+            template.copy(id = "blank", body = " \t\n"),
+        )
+        val mixed = listOf(template) + blocked + limit
+        val eligibility = promptExportEligibility(mixed)
+        assertEquals(setOf(template.id, limit.id), eligibility.availableIds)
+        assertEquals(mapOf(
+            "title" to PromptTransferIssue.TITLE, "category" to PromptTransferIssue.CATEGORY,
+            "body" to PromptTransferIssue.BODY, "blank" to PromptTransferIssue.BODY,
+        ), eligibility.issues)
+        assertTrue(promptExportEligibility(blocked).availableIds.isEmpty())
+        assertThrows(PromptFileError::class.java) { exportPrompts(mixed) }
+
+        val bytes = exportPrompts(mixed.filter { it.id in eligibility.availableIds })
+        val saved = blocked + template.copy(starred = false)
+        val local = decodeStudioPrompts(encodeStudioPrompts(saved))
+        val plan = read(bytes, local)
+        assertEquals(1, plan.skipped)
+        assertEquals(limit, plan.additions.single().copy(id = limit.id))
+        assertEquals(saved, local)
+    }
+
     @Test fun deduplicatesInsideFileAndAgainstLocalItemsEvenWhenStarChanges() {
         val file = exportPrompts(listOf(template, template.copy(starred = false)))
         assertEquals(1, read(file).skipped)
@@ -49,9 +77,14 @@ class StudioPromptTransferTest {
 
     @Test fun rejectsOversizedInputOutputAndExcessiveItemCount() {
         assertThrows(PromptFileError::class.java) { read(ByteArray(2 * 1024 * 1024 + 1)) }
-        assertThrows(PromptFileError::class.java) { exportPrompts(List(501) { template }) }
+        val many = List(501) { template.copy(id = "id-$it", title = "Prompt $it") }
+        assertEquals(501, promptExportEligibility(many).availableIds.size)
+        assertEquals(500, read(exportPrompts(many.take(500))).additions.size)
+        val tooMany = assertThrows(PromptFileError::class.java) { exportPrompts(many) }
+        assertEquals(PromptTransferIssue.COUNT, tooMany.issue)
         val large = template.copy(body = "字".repeat(EngineSession.MAX_TASK_TEXT))
-        assertThrows(PromptFileError::class.java) { exportPrompts(List(60) { large }) }
+        val tooLarge = assertThrows(PromptFileError::class.java) { exportPrompts(List(60) { large }) }
+        assertEquals(PromptTransferIssue.SIZE, tooLarge.issue)
         assertThrows(PromptFileError::class.java) { exportPrompts(listOf(large.copy(body = large.body + "!"))) }
     }
 }

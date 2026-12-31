@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="studio_transfer_entry">导入导出</string>
+    <string name="studio_transfer_title">导入导出提示词</string>
+    <string name="studio_transfer_preview">预览导入</string>
+    <string name="studio_transfer_hint">勾选下方提示词导出，或从 JSON 文件导入。</string>
+    <string name="studio_transfer_summary">可新增 %1$d 条，%2$s。不会覆盖原收藏。</string>
+    <string name="studio_transfer_open">从文件导入</string>
+    <string name="studio_transfer_reopen">重新选文件</string>
+    <string name="studio_transfer_empty">暂无可导出的提示词</string>
+    <string name="studio_transfer_duplicates">所有提示词都已收藏，无需导入。</string>
+    <string name="studio_transfer_plaintext">JSON 文件为明文，请确认所选内容不含敏感信息。</string>
+    <string name="studio_transfer_review">请核对正文后再导入。导入不会发送消息。</string>
+    <string name="studio_transfer_deselect">取消全选</string>
+    <string name="studio_transfer_select_exportable">全选可导出项</string>
+    <string name="studio_transfer_selected">%1$d / %2$d</string>
+    <string name="studio_transfer_export">导出 JSON</string>
+    <string name="studio_transfer_import">确认导入</string>
+    <string name="studio_transfer_starred">星标</string>
+    <string name="studio_transfer_expand">查看全文 · %1$s</string>
+    <string name="studio_transfer_collapse">收起 · %1$s</string>
+    <string name="studio_transfer_title_hint">可保存在本机。导出前请将标题缩短至 %1$d 个 UTF-16 单元以内。</string>
+    <string name="studio_transfer_category_hint">可保存在本机。导出前请将分类缩短至 %1$d 个 UTF-16 单元以内。</string>
+    <string name="studio_transfer_invalid_title">标题不能为空，且最多为 %1$d 个 UTF-16 单元。</string>
+    <string name="studio_transfer_invalid_category">分类最多为 %1$d 个 UTF-16 单元。</string>
+    <string name="studio_transfer_invalid_body">正文不能为空，且最多为 %1$d 个 UTF-16 单元。</string>
+    <string name="studio_transfer_count_limit">每份文件需要包含 1 至 %1$d 条提示词，请分批操作。</string>
+    <string name="studio_transfer_size_limit">文件超过 2 MiB，请分批操作。</string>
+    <string name="studio_transfer_format_error">请选择 AAH 导出的提示词 JSON 文件。</string>
+    <string name="studio_transfer_read_error">无法读取文件，请选择有效的 AAH 提示词 JSON 文件。</string>
+    <string name="studio_transfer_picker_error">无法打开系统文件选择器。</string>
+    <string name="studio_transfer_save_error">无法保存文件，请检查剩余空间或更换保存位置。</string>
+    <string name="studio_transfer_export_error">无法导出，请重试或检查系统文件选择器。</string>
+    <string name="studio_transfer_interrupted">导出已中断，请重新勾选。</string>
+    <plurals name="studio_transfer_skipped">
+        <item quantity="other">已跳过 %1$d 条重复项</item>
+    </plurals>
+    <plurals name="studio_transfer_blocked">
+        <item quantity="other">%1$d 条提示词无法导出，请查看各项说明。</item>
+    </plurals>
+    <plurals name="studio_transfer_exported">
+        <item quantity="other">已导出 %1$d 条提示词</item>
+    </plurals>
+</resources>
