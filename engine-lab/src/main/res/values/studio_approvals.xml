@@ -1,0 +1,28 @@
+<resources>
+    <string name="studio_approval_request">请求审批</string>
+    <string name="studio_approval_auto">自动审批</string>
+    <string name="studio_approval_full">完全权限</string>
+    <string name="studio_approval_request_details">发送任务前确认。读取授权文件、修改、构建和联网等操作逐项询问。</string>
+    <string name="studio_approval_auto_details">自动读取授权文件、初始化工程。列出工程附件、读取其正文，以及修改、构建、联网和操作设备仍需确认。</string>
+    <string name="studio_approval_full_details">跳过常规审批，可直接清空文件、运行工程脚本、联网和操作设备。创建本机日程、Git 提交、推送、安装 APK 和调用 MCP 工具仍须逐次确认。</string>
+    <string name="studio_approval_full_warning">仅限已授权范围。系统权限仍需单独授予，验收截图和外发截图仍需确认。</string>
+    <string name="studio_approval_restricted_warning">请求审批和自动审批都会拦截清空已有文件、点击已识别的危险控件等操作。</string>
+    <string name="studio_approval_enable_full">启用完全权限</string>
+    <string name="studio_approval_save">保存</string>
+    <string name="studio_approval_locked">任务结束后可更改审批模式。</string>
+    <string name="studio_approval_allow">允许</string>
+    <string name="studio_approval_deny">拒绝</string>
+    <string name="studio_approval_observe_only">仅观察</string>
+    <string name="studio_approval_allow_click">允许点击</string>
+    <string name="studio_approval_click_label">完整控件标签</string>
+    <string name="studio_approval_click_invalid">请填写 160 个字符以内的单行标签。</string>
+    <string name="studio_approval_click_blocked">当前审批模式会拦截这类点击。</string>
+    <string name="studio_approval_click_hint">留空时只观察，不点击。</string>
+    <string name="studio_approval_target_project">目标工程</string>
+    <string name="studio_approval_primary_project">主工程</string>
+    <string name="studio_approval_secondary_project">次工程</string>
+    <plurals name="studio_approval_commit_files">
+        <item quantity="one">提交 %1$d 个文件</item>
+        <item quantity="other">提交 %1$d 个文件</item>
+    </plurals>
+</resources>
