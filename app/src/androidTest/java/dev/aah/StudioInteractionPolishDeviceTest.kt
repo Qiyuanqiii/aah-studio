@@ -126,12 +126,17 @@ class StudioInteractionPolishDeviceTest : StudioUiFixture() {
             click(app.getString(R.string.studio_settings_title))
             scrollTo(app.getString(R.string.studio_settings_approvals))
             click(app.getString(R.string.studio_settings_approvals))
-            find("请求审批") { it.control()?.isEnabled == true }
+            val request = app.getString(R.string.studio_approval_request)
+            val save = app.getString(R.string.studio_approval_save)
+            val enableFull = app.getString(R.string.studio_approval_enable_full)
+            find(request) { it.control()?.isEnabled == true }
             StudioPromptFixture.background(app, directory.resolve("turn.json"), "Local fixture").use {
-                find("请求审批") { it.control()?.isEnabled == false }
-                assertFalse(current().any { it.matches("保存") || it.matches("启用完全权限") })
+                find(request) { it.control()?.isEnabled == false }
+                scrollTo(app.getString(R.string.studio_approval_locked))
+                assertFalse(current().any { it.matches(save) || it.matches(enableFull) })
             }
-            find("请求审批") { it.control()?.isEnabled == true }
+            scrollTo(request)
+            find(request) { it.control()?.isEnabled == true }
             back()
             click(app.getString(R.string.studio_settings_close))
             find(app.getString(R.string.studio_home_task_input))

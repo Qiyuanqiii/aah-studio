@@ -1,12 +1,15 @@
 package dev.aah
 
 import android.content.Context
+import android.content.res.Resources
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.aah.lab.BuildConfig
 import dev.aah.lab.R
+import dev.aah.lab.ToolApprovalDenied
 import java.nio.file.Files
+import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -16,11 +19,12 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Isolated emulator only. Never save settings, grant permissions or call a model. */
+/** Isolated emulator only. Never save approval or model settings, grant permissions or call a model. */
 @RunWith(AndroidJUnit4::class)
 class StudioSelectorsDeviceTest : StudioUiFixture() {
     private fun openSettings() {
@@ -66,23 +70,77 @@ class StudioSelectorsDeviceTest : StudioUiFixture() {
         activate(app.getString(R.string.studio_settings_approvals))
         val preferences = app.getSharedPreferences("studio-approval", Context.MODE_PRIVATE)
         val before = preferences.getString("mode", null)
-        val alternative = if (before == "FULL") "自动审批" else "完全权限"
-        selectRadio(alternative)
-        scrollTo(if (before == "FULL") "保存" else "启用完全权限")
+        val alternative = if (before == "FULL") R.string.studio_approval_auto else R.string.studio_approval_full
+        val save = if (before == "FULL") R.string.studio_approval_save else R.string.studio_approval_enable_full
+        val warning = if (before == "FULL") R.string.studio_approval_restricted_warning
+            else R.string.studio_approval_full_warning
+        selectRadio(app.getString(alternative))
+        scrollTo(app.getString(warning))
+        scrollTo(app.getString(save))
         capture("approval-draft")
-        activate("取消")
-        activate(app.getString(R.string.studio_settings_approvals))
-        assertFalse(radio(alternative).chosen())
-        assertEquals(before, preferences.getString("mode", null))
-        click(app.getString(R.string.studio_settings_back))
-        click(app.getString(R.string.studio_settings_close))
+        withApprovalLanguage { labels, alternate ->
+            assertTrue(radio(labels.getString(alternative)).chosen())
+            scrollTo(labels.getString(warning))
+            scrollTo(labels.getString(save))
+            if (alternate) capture("approval-draft-alternate")
+            activate(labels.getString(R.string.studio_cancel))
+            activate(labels.getString(R.string.studio_settings_approvals))
+            assertFalse(radio(labels.getString(alternative)).chosen())
+            assertEquals(before, preferences.getString("mode", null))
+            click(labels.getString(R.string.studio_settings_back))
+            click(labels.getString(R.string.studio_settings_close))
+        }
+    }
+
+    private fun withApprovalLanguage(checkDraft: (Resources, Boolean) -> Unit) {
+        if (args.getString("studioUiEmpty") != "true" || !args.containsKey("studioCiProfile")) {
+            return checkDraft(app.resources, false)
+        }
+        // Change only Studio's presentation language, while the unsaved radio choice is still open.
+        val language = app.getSharedPreferences("studio-ui-language", Context.MODE_PRIVATE)
+        check(!language.contains("choice")) { "Expected an empty CI language fixture" }
+        val tag = if (app.resources.configuration.locales[0].language == "en") "zh-Hans" else "en"
+        val labels = StudioUiLocaleFixture.follow(app, tag)
+        try {
+            assertTrue(language.edit().putString("choice", tag).commit())
+            find(labels.getString(R.string.studio_settings_approvals))
+            for (id in listOf(R.string.studio_approval_request, R.string.studio_approval_auto, R.string.studio_approval_full)) {
+                assertNotEquals(app.getString(id), labels.getString(id))
+                radio(labels.getString(id))
+            }
+            scrollTo(labels.getString(R.string.studio_approval_full_details))
+            checkDraft(labels, true)
+            find(labels.getString(R.string.studio_home_task_input))
+            denyOfflineApproval(labels)
+        } finally {
+            assertTrue(language.edit().remove("choice").commit())
+        }
+        find(app.getString(R.string.studio_home_task_input))
+        denyOfflineApproval(app.resources)
+    }
+
+    private fun denyOfflineApproval(labels: Resources) = runBlocking {
+        val title = "审批 / Fixture"
+        val message = "原文 · Task-42"
+        val answer = async(Dispatchers.Main) {
+            runCatching {
+                suspendCoroutineUninterceptedOrReturn<String?> { StudioPromptFixture.requestApproval(app, title, message, it) }
+            }
+        }
+        find(title)
+        find(message)
+        find(labels.getString(R.string.studio_approval_allow))
+        find(labels.getString(R.string.studio_approval_deny))
+        capture("approval-confirmation-${labels.configuration.locales[0].language}")
+        click(labels.getString(R.string.studio_approval_deny))
+        assertTrue(answer.await().exceptionOrNull() is ToolApprovalDenied)
     }
 
     @Test fun taskLockClearsAnUnconfirmedApprovalAndDisablesModelChoices() = withStudio {
         openSettings()
         activate(app.getString(R.string.studio_settings_approvals))
         val before = app.getSharedPreferences("studio-approval", Context.MODE_PRIVATE).getString("mode", null)
-        val alternative = if (before == "AUTO") "完全权限" else "自动审批"
+        val alternative = app.getString(if (before == "AUTO") R.string.studio_approval_full else R.string.studio_approval_auto)
         selectRadio(alternative)
         val directory = Files.createTempDirectory(app.cacheDir.toPath(), "studio-selector-lock-").toFile()
         try {
