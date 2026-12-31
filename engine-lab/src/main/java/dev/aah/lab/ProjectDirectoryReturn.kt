@@ -28,20 +28,41 @@ internal class ProjectDirectoryTrail {
     }
 }
 
-/** Reload at most the number of pages previously opened; stop early if the directory has since shrunk. */
-internal fun readProjectDirectoryPages(
-    target: String, count: Int, current: ProjectFilePage = ProjectFilePage(emptyList()),
-    list: (String, String) -> ProjectFilePage,
+/** Consume one fresh, ordered listing. Page budgets reset even when every scanned entry was filtered. */
+internal fun <T> readProjectDirectoryPages(
+    count: Int,
+    current: ProjectFilePage = ProjectFilePage(emptyList()),
+    limit: Int = 96,
+    entries: (after: String) -> Sequence<Pair<String, T>>,
+    onNextPage: () -> Unit = {},
+    toFile: (String, T) -> ProjectFile?,
 ): ProjectFilePage {
     if (count <= 0) return current
-    val entries = current.files.toMutableList()
-    var after = current.after
+    val files = current.files.toMutableList()
+    var pageStart = files.size
+    var scanned = 0
+    var outputChars = 0
+    var last = current.after.orEmpty()
+    var after: String? = null
     var remaining = count
-    while (remaining-- > 0) {
-        val page = list(target, after.orEmpty())
-        entries.addAll(page.files)
-        after = page.after
-        if (after == null) break
+    for ((path, entry) in entries(last)) {
+        // Seeing another entry proves there is a next page. It belongs to that page.
+        if (files.size - pageStart == limit || scanned == 192 || outputChars + path.length + 1 > 12_000) {
+            if (--remaining == 0) {
+                after = last
+                break
+            }
+            onNextPage()
+            pageStart = files.size
+            scanned = 0
+            outputChars = 0
+        }
+        toFile(path, entry)?.let {
+            files += it
+            outputChars += path.length + 1
+        }
+        scanned++
+        last = path
     }
-    return ProjectFilePage(entries.distinctBy(ProjectFile::path), after)
+    return ProjectFilePage(files.distinctBy(ProjectFile::path), after)
 }

@@ -48,8 +48,9 @@ internal fun ProjectEditor(project: CodingWorkspace, writable: Boolean = true, o
         writable = writable,
         projectKey = project.directory,
         sourcePrefix = "src/main",
-        listFiles = { _, _ ->
-            ProjectFilePage(project.listFiles().lineSequence().filter(String::isNotEmpty).map { ProjectFile(it, null) }.toList())
+        listFiles = { _, _, _ ->
+            ProjectFilePage(project.listFiles().lineSequence().filter(String::isNotEmpty).distinct()
+                .map { ProjectFile(it, null) }.toList())
         },
         openDocument = { path, _ -> ProjectEditorDocument(ProjectTextPage(project.readFile(path)), editable = true) },
         saveFile = { path, content, original ->
@@ -83,7 +84,7 @@ internal fun ProjectEditor(
         projectKey = project.uri,
         initialPath = initialPath,
         sourcePrefix = "app/src/main",
-        listFiles = { directory, after -> project.browseRepository(directory, after, includeArchives = true, includeMedia = true) },
+        listFiles = project::browseRepositoryPages,
         openDocument = project::openEditorFile,
         canCreate = project::canCreateAppFiles,
         saveFile = { path, content, original ->
@@ -118,7 +119,7 @@ private fun ProjectEditor(
     projectKey: Any,
     initialPath: String? = null,
     sourcePrefix: String,
-    listFiles: (String, String) -> ProjectFilePage,
+    listFiles: (String, Int, ProjectFilePage) -> ProjectFilePage,
     openDocument: (String, ProjectTextPosition?) -> ProjectEditorDocument,
     canCreate: () -> Boolean = { true },
     saveFile: (String, String, String?) -> ProjectFileChange?,
@@ -171,7 +172,7 @@ private fun ProjectEditor(
             val count = position?.pages ?: 1
             val prior = if (after.isEmpty()) ProjectFilePage(emptyList()) else files
             val (page, creationAllowed) = runInterruptible(Dispatchers.IO) {
-                readProjectDirectoryPages(target, count, prior, listFiles) to canCreate()
+                listFiles(target, count, prior) to canCreate()
             }
             if (target != directory) {
                 if (descend) {
