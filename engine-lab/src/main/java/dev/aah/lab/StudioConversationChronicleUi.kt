@@ -200,8 +200,8 @@ internal fun StudioMessageSections(
             onLater = if (section + 1 < count) {
                 { chosen = if (live && section + 2 == count) -1 else section + 1 }
             } else null,
-            earlier = if (code) "上一段代码" else stringResource(R.string.studio_public_work_earlier_text),
-            later = if (code) "下一段代码" else stringResource(R.string.studio_public_work_later_text),
+            earlier = stringResource(if (code) R.string.studio_reply_code_previous else R.string.studio_public_work_earlier_text),
+            later = stringResource(if (code) R.string.studio_reply_code_next else R.string.studio_public_work_later_text),
         )
     }
 }

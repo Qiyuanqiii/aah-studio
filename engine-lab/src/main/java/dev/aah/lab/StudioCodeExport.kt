@@ -4,8 +4,11 @@ import android.content.ContentResolver
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
 import java.io.OutputStream
 import java.io.OutputStreamWriter
 import kotlinx.coroutines.CancellationException
@@ -46,10 +49,11 @@ internal fun ReplyBlock.writeCodeTo(output: OutputStream) {
 @Composable
 internal fun StudioCodeSaveAction(block: ReplyBlock, wide: Boolean) {
     val context = LocalContext.current
+    val resources by rememberUpdatedState(LocalResources.current)
     val scope = rememberCoroutineScope()
     // Do not put source text in the activity state or silently substitute another block on recreation.
     var pending by remember { mutableStateOf<ReplyBlock?>(null) }
-    fun notifyUser(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+    fun notifyUser(@StringRes message: Int) = Toast.makeText(context, resources.getString(message), Toast.LENGTH_SHORT).show()
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
         val requested = pending
@@ -57,16 +61,16 @@ internal fun StudioCodeSaveAction(block: ReplyBlock, wide: Boolean) {
             uri == null -> pending = null
             requested == null || requested != block || uri.scheme != ContentResolver.SCHEME_CONTENT -> {
                 pending = null
-                notifyUser("保存已中断，请重新选择代码和保存位置")
+                notifyUser(R.string.studio_reply_code_save_interrupted)
             }
             else -> scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
                         requested.writeCodeTo(checkNotNull(context.contentResolver.openOutputStream(uri, "wt")))
                     }
-                    notifyUser("已保存代码")
+                    notifyUser(R.string.studio_reply_code_saved)
                 } catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { notifyUser("代码保存失败，请检查空间或更换保存位置") }
+                catch (_: Exception) { notifyUser(R.string.studio_reply_code_save_failed) }
                 finally { pending = null }
             }
         }
@@ -79,10 +83,11 @@ internal fun StudioCodeSaveAction(block: ReplyBlock, wide: Boolean) {
             picker.launch(block.codeFileName())
         } catch (_: RuntimeException) {
             pending = null
-            notifyUser("无法打开系统文件选择器")
+            notifyUser(R.string.studio_reply_code_picker_failed)
         }
     }
 
-    if (wide) StudioToolAction(StudioSymbol.Download, "保存代码", pending == null, action = ::save)
-    else StudioIconButton(StudioSymbol.Download, "保存代码", enabled = pending == null, onClick = ::save)
+    val label = stringResource(if (wide) R.string.studio_reply_code_save_short else R.string.studio_reply_code_save)
+    if (wide) StudioToolAction(StudioSymbol.Download, label, pending == null, action = ::save)
+    else StudioIconButton(StudioSymbol.Download, label, enabled = pending == null, onClick = ::save)
 }
