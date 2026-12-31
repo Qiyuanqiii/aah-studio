@@ -357,9 +357,40 @@ internal class StudioCodeEdits(initial: TextFieldValue) {
         )
     }
 
-    // Only replay a verified change at the old caret.
+    // SetComposingText and CommitText replace the active composition, or insert at the caret.
+    // A TextFieldValue has no command history: do not infer a replacement for an explicit
+    // selection, a composition crossing our correction, or a change outside this exact span.
+    private fun composingEditAfterCorrection(next: TextFieldValue): TextFieldValue? {
+        val oldSpan = raw.composition ?: raw.selection
+        val target = accepted.composition ?: accepted.selection
+        if ((raw.composition == null) != (accepted.composition == null) ||
+            oldSpan.length != target.length ||
+            !raw.text.regionMatches(oldSpan.min, accepted.text, target.min, oldSpan.length)) return null
+
+        val start = oldSpan.min
+        val suffix = raw.text.length - oldSpan.max
+        val end = next.text.length - suffix
+        val composing = next.composition
+        if (end < start || !next.text.regionMatches(0, raw.text, 0, start) ||
+            !next.text.regionMatches(end, raw.text, oldSpan.max, suffix) ||
+            composing != null && (composing.min != start || composing.max != end)) return null
+
+        val text = accepted.text.replaceRange(target.min, target.max, next.text.substring(start, end))
+        // The IME may place its caret before, inside or after the replacement (in UTF-16).
+        fun mapped(offset: Int): Int = when {
+            offset < start -> position(offset)
+            offset <= end -> target.min + (offset - start)
+            else -> position(oldSpan.max + (offset - end)) - target.length + (end - start)
+        }
+        return TextFieldValue(text, TextRange(mapped(next.selection.start)),
+            composing?.let { TextRange(mapped(it.start), mapped(it.end)) })
+    }
+
+    // Only replay a verified change at the old caret or composing span.
     private fun editAfterCorrection(next: TextFieldValue): TextFieldValue? {
-        if (!raw.hasPlainCaret() || !accepted.hasPlainCaret() || !next.hasPlainCaret()) return null
+        if (!raw.selection.collapsed || !accepted.selection.collapsed || !next.selection.collapsed) return null
+        if (raw.composition != null || accepted.composition != null || next.composition != null)
+            return composingEditAfterCorrection(next)
         val count = next.text.length - raw.text.length
         val start = raw.selection.start
         val end = next.selection.start

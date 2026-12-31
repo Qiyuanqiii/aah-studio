@@ -141,14 +141,80 @@ class StudioCodeFieldTest {
         assertEquals(TextFieldValue("b", TextRange(0)), afterReset(backspace))
     }
 
-    @Test fun composingTextAndAmbiguousBatchedReplacementsPassThrough() {
+    @Test fun composingAndCommittingBeforeImeResetKeepTheCorrectedBuffer() {
+        // Compare against a second, real EditProcessor which *did* receive the correction.
+        for ((caret, remove) in listOf(3 to backspace, 1 to forwardDelete)) {
+            for (commit in listOf(CommitTextCommand("你好", 1), CommitTextCommand("", 1),
+                                  FinishComposingTextCommand())) {
+                val send = beforeImeReset("a\r\nb", caret)
+                val corrected = send(remove)
+                assertEquals(TextFieldValue("ab", TextRange(1)), corrected)
+                val reference = EditProcessor()
+                reference.reset(corrected, null)
+                for (command in listOf(SetComposingTextCommand("n", 1), SetComposingTextCommand("ni", 0),
+                        SetComposingTextCommand("你🚀", 1), SetComposingTextCommand("你", 0), commit,
+                        CommitTextCommand("!", 1))) {
+                    assertEquals("caret=$caret, command=$command",
+                        reference.apply(listOf(command)), send(command))
+                }
+            }
+        }
+        // The accepted side can also have an *extra* CR. Keep it when composing at the next line.
+        val enter = beforeImeReset("a\rb", 2)
+        val reference = EditProcessor()
+        reference.reset(enter(CommitTextCommand("\n", 1)), null)
+        for (command in listOf(SetComposingTextCommand("o", 1), CommitTextCommand("哦", 1))) {
+            assertEquals(reference.apply(listOf(command)), enter(command))
+        }
+    }
+
+    @Test fun composingBeforeResetMatchesACorrectedProcessorAcrossUtf16AndRepeatedBreaks() {
+        for (left in listOf("", "a", "字🚀", "e\u0301", "a\r", "\n\n"))
+            for (right in listOf("", "b", "🚀字", "\r\n", "\n\n"))
+                for ((caret, remove) in listOf(left.length + 2 to backspace, left.length to forwardDelete)) {
+                    val send = beforeImeReset(left + "\r\n" + right, caret)
+                    val reference = EditProcessor()
+                    reference.reset(send(remove), null)
+                    for (command in listOf(SetComposingTextCommand("字", 0), SetComposingTextCommand("e\u0301", 1),
+                            SetComposingTextCommand("🚀", 0), CommitTextCommand("好", 1))) {
+                        assertEquals(reference.apply(listOf(command)), send(command))
+                    }
+                }
+    }
+
+    @Test fun composingReplacementMapsAnExistingRegionAndCursorOutsideTheInsertedText() {
+        val send = beforeImeReset("a\r\nbcd", 3)
+        send(backspace)
+        // Stale buffer "a\rbcd": select "bc" for composition; no text changed yet.
+        val region = send(SetComposingRegionCommand(2, 4))
+        assertEquals(TextRange(1, 3), region.composition)
+        assertEquals(TextFieldValue("a🚀d", TextRange(4), TextRange(1, 3)),
+            send(SetComposingTextCommand("🚀", 2)))
+        assertEquals(TextFieldValue("aZd", TextRange(0)), send(CommitTextCommand("Z", -2)))
+    }
+
+    @Test fun explicitSelectionsAndOpaqueComposingBatchesPassThrough() {
         val initial = TextFieldValue("a\r\nb", TextRange(3))
         val ime = EditProcessor()
-        ime.reset(initial, null)
-        val edits = StudioCodeEdits(initial)
-        edits.apply(ime.apply(listOf(backspace)))
-        val composing = ime.apply(listOf(SetComposingTextCommand("x", 1)))
-        assertSame(composing, edits.apply(composing))
+        fun stale(): StudioCodeEdits {
+            ime.reset(initial, null)
+            return StudioCodeEdits(initial).also { it.apply(ime.apply(listOf(backspace))) }
+        }
+        val edits = stale()
+        edits.apply(ime.apply(listOf(SetSelectionCommand(0, 1))))
+        val selected = ime.apply(listOf(SetComposingTextCommand("x", 1)))
+        assertSame(selected, edits.apply(selected))
+
+        // Another visible range changed in this callback, not the verified old caret.
+        val batchEdits = stale()
+        val opaque = ime.apply(listOf(SetSelectionCommand(0, 1), SetComposingTextCommand("x", 1)))
+        assertSame(opaque, batchEdits.apply(opaque))
+
+        // A composing region that itself contains the residual CR is not a verbatim old span.
+        val crossing = stale()
+        crossing.apply(ime.apply(listOf(SetComposingRegionCommand(0, 2))))
+        val replaced = ime.apply(listOf(SetComposingTextCommand("Q", 1)))
+        assertSame(replaced, crossing.apply(replaced))
 
         // A single callback cannot distinguish Backspace + x from replacing a selected LF.
         val insert = CommitTextCommand("x", 1)
