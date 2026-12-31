@@ -81,9 +81,12 @@ internal data class StudioPhotoCrops(
 }
 
 // The editor, settings thumbnail and full workspace use the same transform without re-encoding.
-internal fun DrawScope.drawStudioPhoto(image: ImageBitmap, crop: StudioPhotoCrop, frame: Rect, alpha: Float = 1f) {
+internal fun DrawScope.drawStudioPhoto(
+    image: ImageBitmap, crop: StudioPhotoCrop, frame: Rect, alpha: Float = 1f,
+    imageAspect: Float = image.width.toFloat() / image.height,
+) {
     if (frame.isEmpty) return
-    val bounds = crop.bounds(image.width.toFloat() / image.height, frame.width / frame.height)
+    val bounds = crop.bounds(imageAspect, frame.width / frame.height)
     val width = frame.width / bounds.width
     val height = frame.height / bounds.height
     withTransform({

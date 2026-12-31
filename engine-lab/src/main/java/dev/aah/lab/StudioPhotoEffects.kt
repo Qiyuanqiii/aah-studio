@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -94,9 +95,15 @@ internal fun BoxScope.StudioPhotoBackground(frame: StudioPhotoFrame?) {
         val image = if (blur != 0 && !nativeBlur) legacyBlurredPhoto(frame.image, blur) else frame.image
         val layer = if (nativeBlur) Modifier.blur(minOf(maxWidth, maxHeight) * (blur * .0005f)) else Modifier
         Canvas(Modifier.fillMaxSize().then(layer)) {
-            drawStudioPhoto(image, frame.crop, Rect(Offset.Zero, size), alpha)
+            drawPhotoBackground(frame, image, alpha)
         }
     }
+}
+
+internal fun DrawScope.drawPhotoBackground(frame: StudioPhotoFrame, image: ImageBitmap, alpha: Float) {
+    // Rounding the Android 11 blur copy to whole pixels must not change the crop.
+    drawStudioPhoto(image, frame.crop, Rect(Offset.Zero, size), alpha,
+        imageAspect = frame.image.width.toFloat() / frame.image.height)
 }
 
 // Android 11 has no RenderEffect. Limit the working copy to 512px and keep all work off the UI thread.
