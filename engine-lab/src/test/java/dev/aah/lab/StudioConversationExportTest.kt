@@ -50,6 +50,37 @@ class StudioConversationExportTest {
         assertFalse(text.contains("新回复"))
     }
 
+    @Test fun renamingWhileChoosingADestinationRequiresNewConfirmationButPinningDoesNot() = runBlocking {
+        val saved = store.save(StudioTaskRecord(scope, "原问题").complete("答复", scope))
+        val session = store.recent(scope).single().copy(updatedAtMillis = 0L)
+        val preview = store.conversationExport(scope, session)
+        val original = preview.render(StudioExportFormat.MARKDOWN)
+        val other = StudioTaskStore(root.root.resolve("task.json"))
+
+        other.updateConversation(scope, session.sessionId, pinned = true)
+        assertEquals(preview.revision, store.conversationExport(scope, session).revision)
+
+        val renamed = other.updateConversation(scope, session.sessionId, title = "新标题").single()
+        val refreshed = store.conversationExport(scope, session)
+        assertEquals(preview.head, refreshed.head)
+        assertNotEquals(preview.revision, refreshed.revision)
+        assertEquals("新标题", refreshed.title)
+        assertEquals(saved.updatedAtMillis, refreshed.updatedAtMillis)
+        assertEquals("# 新标题\n" + original.substringAfter('\n'), refreshed.render(StudioExportFormat.MARKDOWN))
+        assertEquals(original, preview.render(StudioExportFormat.MARKDOWN))
+
+        other.updateConversation(scope, session.sessionId, title = session.originalTitle)
+        assertEquals(preview.revision, store.conversationExport(scope, renamed).revision)
+    }
+
+    @Test fun previewTimeAloneDoesNotChangeTheExportRevision() {
+        val pages = listOf(StudioExportPage("id", "same content"))
+        fun revision(time: Long) = StudioConversationExport(
+            title = "标题", turns = 1, missingReplies = 0, pages = pages, updatedAtMillis = time,
+        ) { error("The revision uses the captured pages") }.revision
+        assertEquals(revision(1L), revision(2L))
+    }
+
     @Test fun readsFullDisplayReplyAndRedactsCredentials() = runBlocking {
         val run = StudioRun(RunKind.MODEL, "fixture", ApprovalMode.REQUEST, phase = RunPhase.ACTIVE, attempt = 1)
         val execution = StudioTaskExecution(store, StudioTaskRecord(scope, "密钥 sk-private123", run = run))

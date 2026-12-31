@@ -24,13 +24,45 @@ class ProjectDiffLinesTest {
     }
 
     @Test fun differentTerminatorsAndUnterminatedLastLineCannotDisappear() {
-        val inputs = listOf("x\r", "x\r\n", "x\n", "x")
-        assertEquals(4, inputs.map { ProjectDiffLines(it).displayLine(0) }.distinct().size)
+        val endings = listOf("\r", "\r\n", "\n", "")
+        val inputs = endings.map { "x$it" }
+        assertEquals(endings.map { ProjectDiffLine("x", it) }, inputs.map { ProjectDiffLines(it).displayLine(0) })
         for (a in inputs) for (b in inputs) assertEquals(a == b, LineDiff(a, b).edits.isEmpty())
         assertEquals(0, ProjectDiffLines("").size())
         val emptyLines = ProjectDiffLines("\r\r\n\n")
         assertEquals(3, emptyLines.size())
-        assertEquals(listOf("␍", "␍␊", ""), (0 until emptyLines.size()).map(emptyLines::displayLine))
-        assertEquals("x ⟨无行尾换行⟩", ProjectDiffLines("x").displayLine(0))
+        assertEquals(endings.take(3).map { ProjectDiffLine("", it) }, List(3, emptyLines::displayLine))
+    }
+
+    @Test fun literalEndMarkersStayInTheSourceText() {
+        for ((ending, literal) in listOf("\r" to "␍", "\r\n" to "␍␊", "" to " ⟨无行尾换行⟩")) {
+            val diff = LineDiff("x$ending", "x$literal\n")
+            assertEquals(1, diff.edits.size)
+            assertEquals(ProjectDiffLine("x", ending), diff.before.displayLine(0))
+            assertEquals(ProjectDiffLine("x$literal", "\n"), diff.after.displayLine(0))
+        }
+    }
+
+    @Test fun trailingWhitespaceKeepsItsOrderAndDoesNotChangeTheSource() {
+        val text = " \t\r\n\t🚀\t \n\t🚀 \t\r \t\u00a0"
+        val source = ProjectDiffLines(text)
+        val lines = List(source.size(), source::displayLine)
+        assertEquals(text, lines.joinToString("") { it.content + it.ending })
+        assertEquals(listOf("·→", "→·", "·→", ""), lines.map { it.trailingPreview })
+        assertEquals(listOf(1, 1, 1, 0), lines.map { it.trailingSpaces })
+        assertEquals(listOf(1, 1, 1, 0), lines.map { it.trailingTabs })
+        assertEquals(1, LineDiff("🚀 \t\n", "🚀\t \n").edits.size)
+    }
+
+    @Test fun longWhitespaceOnlyTruncatesThePreview() {
+        val spaces = " ".repeat(8)
+        val tabs = "\t".repeat(8)
+        assertEquals("········→→→→→→→→", ProjectDiffLines(spaces + tabs).displayLine(0).trailingPreview)
+        val text = "🚀" + spaces + " \t ".repeat(40_000) + tabs + "\r\n"
+        val line = ProjectDiffLines(text).displayLine(0)
+        assertEquals(text, line.content + line.ending)
+        assertEquals(80_008, line.trailingSpaces)
+        assertEquals(40_008, line.trailingTabs)
+        assertEquals("········…→→→→→→→→", line.trailingPreview)
     }
 }

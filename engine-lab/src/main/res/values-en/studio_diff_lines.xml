@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="studio_diff_added_line">Added line %1$d, %2$s</string>
+    <string name="studio_diff_removed_line">Removed line %1$d, %2$s</string>
+    <string name="studio_diff_no_newline">No EOL</string>
+    <string name="studio_diff_empty_line">Empty line</string>
+    <string name="studio_diff_trailing">%1$s at end of line</string>
+    <plurals name="studio_diff_spaces">
+        <item quantity="one">%1$d space</item>
+        <item quantity="other">%1$d spaces</item>
+    </plurals>
+    <plurals name="studio_diff_tabs">
+        <item quantity="one">%1$d tab</item>
+        <item quantity="other">%1$d tabs</item>
+    </plurals>
+    <string name="studio_diff_space">space</string>
+    <string name="studio_diff_tab">tab</string>
+    <string name="studio_diff_omitted">middle omitted</string>
+</resources>
