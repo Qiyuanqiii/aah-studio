@@ -3,6 +3,8 @@
     <string name="studio_task_version_open_apk">查看 APK 版本</string>
     <string name="studio_task_version_open_files">查看交付文件</string>
     <string name="studio_task_version_open_project">查看 APK · %1$s</string>
+    <string name="studio_task_version_history">查看历史归档</string>
+    <string name="studio_task_version_history_project">历史归档 · %1$s</string>
     <string name="studio_task_version_missing_apk">此任务的 APK 归档不可用</string>
     <string name="studio_task_version_missing_files">此任务的交付文件归档不可用</string>
     <string name="studio_task_version_missing_project">APK 归档不可用 · %1$s</string>

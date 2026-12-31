@@ -303,6 +303,9 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
                 val target = link.versionId ?: continue
                 StudioButton(onClick = { if (library.revision.value == revision) version(target) }) {
                     Text(when {
+                        link.kind == StudioTaskVersionKind.HISTORY && link.root != null ->
+                            stringResource(R.string.studio_task_version_history_project, link.root.studioTaskLabel())
+                        link.kind == StudioTaskVersionKind.HISTORY -> stringResource(R.string.studio_task_version_history)
                         link.root != null -> stringResource(R.string.studio_task_version_open_project, link.root.studioTaskLabel())
                         links.size == 1 -> stringResource(R.string.studio_task_version_open)
                         link.kind == StudioTaskVersionKind.FILES -> stringResource(R.string.studio_task_version_open_files)

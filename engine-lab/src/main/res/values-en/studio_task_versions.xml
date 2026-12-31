@@ -3,6 +3,8 @@
     <string name="studio_task_version_open_apk">View APK version</string>
     <string name="studio_task_version_open_files">View delivered files</string>
     <string name="studio_task_version_open_project">View APK · %1$s</string>
+    <string name="studio_task_version_history">View historical archive</string>
+    <string name="studio_task_version_history_project">Historical archive · %1$s</string>
     <string name="studio_task_version_missing_apk">The APK archive for this task is unavailable.</string>
     <string name="studio_task_version_missing_files">The archived files for this task are unavailable.</string>
     <string name="studio_task_version_missing_project">APK archive unavailable · %1$s</string>

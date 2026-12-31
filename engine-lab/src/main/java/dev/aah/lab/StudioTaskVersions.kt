@@ -1,6 +1,6 @@
 package dev.aah.lab
 
-internal enum class StudioTaskVersionKind { APK, FILES, LEGACY }
+internal enum class StudioTaskVersionKind { APK, FILES, HISTORY }
 
 /** A null ID means the task references an archive that can no longer be identified. */
 internal data class StudioTaskVersion(
@@ -38,7 +38,13 @@ internal fun taskVersions(item: StudioTaskRecord, versions: List<StudioVersion>)
         link("files")
     } else roots.forEach { link("version", it) }
 
-    // Older tasks have no explicit pointers. Preserve the library's newest-first order for them only.
-    if (links.isEmpty()) owned.firstOrNull()?.let { links += StudioTaskVersion(StudioTaskVersionKind.LEGACY, it.id) }
-    return links
+    if (links.isNotEmpty()) return links
+
+    // A source edit or rebuild can clear the same pointers that older tasks never recorded.
+    // Keep the newest related archive per project available as history only.
+    if (roots == null) return owned.take(1).map { StudioTaskVersion(StudioTaskVersionKind.HISTORY, it.id) }
+    return roots.mapNotNull { root ->
+        val archive = owned.firstOrNull { it.project == root.uri } ?: return@mapNotNull null
+        StudioTaskVersion(StudioTaskVersionKind.HISTORY, archive.id, root)
+    }
 }
