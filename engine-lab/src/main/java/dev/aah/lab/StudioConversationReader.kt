@@ -34,6 +34,10 @@ internal class StudioConversationReader(
     private var written = initial
     private var position = initial
     var cursors by mutableStateOf(initial?.cursors.orEmpty())
+        private set
+    // A null request restores the saved turn. Even a jump to the first page is an explicit choice.
+    var requestedCursors by mutableStateOf<List<String>?>(null)
+        private set
     var historyReady by mutableStateOf(false)
     var restoring by mutableStateOf(initial != null)
     var resumeAt by mutableIntStateOf(-1)
@@ -50,14 +54,26 @@ internal class StudioConversationReader(
     var highlighted by mutableStateOf<StudioBookmark?>(null)
     private var jumpNode by mutableStateOf<LayoutCoordinates?>(null)
 
+    fun selectPage(path: List<String>) {
+        if (historyReady && cursors == path) return
+        historyReady = false
+        requestedCursors = path
+        cursors = path
+    }
+
+    fun acceptRestoredPage(history: StudioHistoryPage) {
+        if (requestedCursors != null) return
+        cursors = history.cursors
+        position = position?.takeIf { mark ->
+            mark.turn == latest || history.page.turns.any { it.changeId == mark.turn }
+        }?.copy(cursors = cursors)
+    }
+
     fun locate(row: StudioBookmarkRow) {
         jumpNode = null
         highlighted = null
         jump = row.mark
-        if (cursors != row.cursors) {
-            historyReady = false
-            cursors = row.cursors
-        }
+        selectPage(row.cursors)
     }
 
     fun trackBookmark(mark: StudioBookmark) = if (mark != jump) Modifier else

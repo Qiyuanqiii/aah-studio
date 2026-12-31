@@ -1,5 +1,7 @@
 package dev.aah.lab
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.*
 import kotlin.math.roundToInt
 
@@ -57,6 +59,29 @@ internal data class StudioReadingPosition(
             }.getOrNull()
         }
     }
+}
+
+internal data class StudioHistoryPage(val cursors: List<String>, val page: StudioConversationPage)
+
+// Appending a turn shifts every page boundary, including the one before the first saved cursor.
+// Follow the current history from its head and reuse the page that contains the saved turn.
+internal suspend fun StudioReadingPosition.restoreCursors(
+    latest: String, read: suspend (String?) -> StudioConversationPage,
+): StudioHistoryPage {
+    val path = mutableListOf<String>()
+    val visited = mutableSetOf<String>()
+    currentCoroutineContext().ensureActive()
+    val first = read(null)
+    var page = first
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        if (turn == latest || page.turns.any { it.changeId == turn }) return StudioHistoryPage(path, page)
+        val before = page.before ?: break
+        if (page.incomplete || !visited.add(before)) break
+        path.add(before)
+        page = read(before)
+    }
+    return StudioHistoryPage(emptyList(), first)
 }
 
 internal data class ReadingSample(

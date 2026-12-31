@@ -83,14 +83,22 @@ internal fun StudioHistoricalConversation(
     source: StudioConversationSource, reader: StudioConversationReader,
     actionsFor: (String?, StudioMessage) -> StudioMessageUiActions?, onReadingArchive: () -> Unit,
 ) {
+    val requested = reader.requestedCursors
     val cursors = reader.cursors
     val cursor = cursors.lastOrNull()
     // Keys inside produceState only restart its coroutine; they do not reset its remembered value.
     // Recreate the State itself on a new conversation/page before composing any archived text.
-    val request by key(source, cursor) {
+    val request by key(source, reader, requested) {
         produceState(StudioArchiveLoad<StudioConversationPage>()) {
             value = try {
-                StudioArchiveLoad(page = source.turns(cursor))
+                val mark = reader.initial
+                val page = if (requested == null && mark != null) {
+                    val restored = mark.restoreCursors(reader.latest, source::turns)
+                    reader.acceptRestoredPage(restored)
+                    if (reader.requestedCursors == null && restored.cursors.isNotEmpty()) onReadingArchive()
+                    restored.page
+                } else source.turns(requested?.lastOrNull())
+                StudioArchiveLoad(page = page)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -111,6 +119,11 @@ internal fun StudioHistoricalConversation(
     if (request.unavailable) {
         Text(stringResource(R.string.studio_public_work_history_unavailable), style = MaterialTheme.typography.bodySmall)
     }
+    if (requested == null && page == null) {
+        if (!request.unavailable && cursors.isNotEmpty())
+            Text(stringResource(R.string.studio_public_work_loading), style = MaterialTheme.typography.bodySmall)
+        return
+    }
     if (cursors.isEmpty() && page?.turns.orEmpty().isEmpty()) return
 
     Column(
@@ -118,11 +131,11 @@ internal fun StudioHistoricalConversation(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         StudioChroniclePager(
-            onEarlier = page?.before?.takeIf { it != cursor }?.let { older -> {
+            onEarlier = page?.before?.takeIf { it !in cursors }?.let { older -> {
                 onReadingArchive()
-                reader.cursors = cursors + older
+                reader.selectPage(cursors + older)
             } },
-            onLater = if (cursors.isNotEmpty()) { { reader.cursors = cursors.dropLast(1) } } else null,
+            onLater = if (cursors.isNotEmpty()) { { reader.selectPage(cursors.dropLast(1)) } } else null,
             earlier = stringResource(R.string.studio_public_work_earlier_turns),
             later = stringResource(R.string.studio_public_work_later_turns),
         )
