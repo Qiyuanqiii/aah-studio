@@ -152,7 +152,7 @@ class StudioNavigationDeviceTest : StudioUiFixture() {
         capture("settings-compact-model")
         back()
         selectSettingsPage(R.string.studio_settings_approvals)
-        find("完全权限")
+        scrollTo(app.getString(R.string.studio_approval_full))
         click(app.getString(R.string.studio_settings_back))
         selectSettingsPage(R.string.studio_settings_connections)
         val configure = app.getString(R.string.studio_settings_connections_open)
