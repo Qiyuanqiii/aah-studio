@@ -28,6 +28,7 @@ private const val MAX_HISTORY_BYTES = 192 * 1024
 private const val MAX_HISTORY_TURNS = 6
 private const val MAX_RECEIPT_BYTES = 96 * 1024
 private const val MAX_SESSIONS = 24
+private const val MAX_TITLE_CODE_POINTS = 120
 private const val MAX_GRADLE_JOB_REFS = 8
 private const val MAX_DELIVERY_BYTES = 8 * 1024
 private const val TASK_STORE_VERSION = 1
@@ -454,8 +455,8 @@ internal class StudioTaskStore @JvmOverloads constructor(
         }
         val names = if (title == null) state.names else {
             val name = title.trim()
-            require(name.isNotEmpty() && name.codePointCount(0, name.length) <= 120 && name.none { it.isISOControl() }) {
-                "请输入 1 至 120 个字符的单行标题"
+            require(name.codePointCount(0, name.length) in 1..MAX_TITLE_CODE_POINTS && name.none { it.isISOControl() }) {
+                "请输入 1 至 $MAX_TITLE_CODE_POINTS 个字符的单行标题"
             }
             if (name == record.sessionTitle) state.names - id else state.names + (id to redactTaskText(name))
         }
@@ -1022,7 +1023,8 @@ private fun JsonObject.toRecord(legacyId: String? = null, lastModified: Long = 0
         StudioGradleJobRef(job.requiredText("jobId"), job.requiredText("project"), job.requiredText("changeId"),
             job.text("projectId"), job.text("grantGeneration"), job.text("operation")?.takeIf { it in setOf("list", "test", "task") })
     },
-    sessionTitle = text("sessionTitle") ?: taskTitle(requiredText("task")),
+    // Older titles may contain controls or trailing spaces. The current task may be a later turn.
+    sessionTitle = taskTitle(text("sessionTitle") ?: requiredText("task")),
     agentProgress = get("agentProgress")?.jsonObject?.toStudioAgentTaskProgress() ?: StudioAgentTaskProgress(),
     delivery = get("delivery")?.jsonObject,
     memory = StudioConversationMemory.fromJson(get("conversationMemory") as? JsonObject),
@@ -1044,8 +1046,16 @@ internal fun redactTaskText(text: String, exactKey: String = ""): String {
     return scrubbed.replace(credentialText, "[credential]")
 }
 
-private fun taskTitle(task: String) = task.lineSequence().firstOrNull { it.isNotBlank() }
-    ?.let { redactTaskText(it.trim()).take(120) }.orEmpty()
+private val titleControls = Regex("\\p{Cc}")
+private fun taskTitle(task: String): String {
+    val first = task.lineSequence().map { line -> line.trim { it.isWhitespace() || it.isISOControl() } }
+        .firstOrNull { it.isNotEmpty() } ?: return "新对话"
+    // Replacing a control can change token boundaries, so redact on both sides of that change.
+    val safe = redactTaskText(first)
+    val title = if (safe.any(Char::isISOControl)) redactTaskText(safe.replace(titleControls, " ")) else safe
+    if (title.codePointCount(0, title.length) <= MAX_TITLE_CODE_POINTS) return title
+    return title.substring(0, title.offsetByCodePoints(0, MAX_TITLE_CODE_POINTS)).trimEnd()
+}
 
 private fun conversationMessage(role: String, text: String) = buildJsonObject {
     put("type", "message")
