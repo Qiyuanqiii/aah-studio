@@ -18,6 +18,9 @@ class StudioConversationHistoryTest {
     private fun add(title: String, reply: String = "ok") =
         store().save(StudioTaskRecord(scope, title).complete(reply, scope))
 
+    private fun displayTurn(changeId: String) = root.root.resolve("studio-conversation-display-v1")
+        .walkTopDown().single { it.name == "${studioDigest(changeId)}.json" }
+
     @Test fun preferencesSurviveReopenAndLaterTurnsWithoutEditingMessagesOrChangingSelection() {
         val original = add("first request")
         val current = add("second request")
@@ -146,10 +149,12 @@ class StudioConversationHistoryTest {
         val sessions = db.recent(scope)
         assertEquals(4, sessions.size)
         val affected = sessions.single { it.sessionId == first.sessionId }
-        val file = root.root.resolve("studio-conversation-display-v1").walkTopDown()
-            .single { it.name == "${studioDigest(first.changeId)}.json" }
+        val file = displayTurn(first.changeId)
         val original = file.readBytes()
         file.writeText("{")
+        // The second turn is still readable on the same page as the damaged first turn.
+        val visible = StudioConversationSearchResult(listOf(affected.copy(match = "reply 0")), incomplete = false)
+        assertEquals(visible, db.searchConversations(scope, sessions, "reply 0"))
         for (offset in sessions.indices) {
             val order = sessions.drop(offset) + sessions.take(offset)
             val result = db.searchConversations(scope, order, "needle")
@@ -161,15 +166,25 @@ class StudioConversationHistoryTest {
         val missing = db.searchConversations(scope, sessions, "needle hidden")
         assertTrue(missing.incomplete)
         assertTrue(missing.rows.isEmpty())
-        // The second turn is still readable on the same partial page as the missing first turn.
-        val visible = db.searchConversations(scope, sessions, "reply 0")
-        assertFalse(visible.incomplete)
-        assertEquals(listOf(affected.copy(match = "reply 0")), visible.rows)
+        assertEquals(visible, db.searchConversations(scope, sessions, "reply 0"))
 
         file.writeBytes(original)
         val retry = db.searchConversations(scope, sessions, "needle hidden")
         assertFalse(retry.incomplete)
         assertEquals(listOf(affected.copy(match = "needle hidden")), retry.rows)
+    }
+
+    @Test fun brokenFirstPageKeepsNewerMatchesButDoesNotSearchPastTheGap() = runBlocking {
+        val db = store()
+        val first = add("session", "before the gap")
+        val middle = db.save(first.forNext("middle", scope, false).complete("reply", scope))
+        db.save(middle.forNext("latest", scope, false).complete("after the gap", scope))
+        val sessions = db.recent(scope)
+        displayTurn(middle.changeId).writeText("{")
+        assertEquals(StudioConversationSearchResult(listOf(sessions.single().copy(match = "after the gap"))),
+            db.searchConversations(scope, sessions, "after the gap"))
+        assertEquals(StudioConversationSearchResult(emptyList(), incomplete = true),
+            db.searchConversations(scope, sessions, "before the gap"))
     }
 
     @Test fun longQueryPreservesEarlyReturnsTitleOrderAndShortBodyMisses() = runBlocking {

@@ -35,6 +35,8 @@ internal data class StudioConversationSearchResult(
     val rows: List<StudioTaskSummary>, val incomplete: Boolean = false,
 )
 
+private const val SEARCH_PAGE_SIZE = 8
+
 // Search only the user-visible transcript. Never index model context, tool arguments or receipts.
 internal suspend fun StudioTaskStore.searchConversations(
     scope: StudioTaskScope, sessions: List<StudioTaskSummary>, query: String,
@@ -53,15 +55,23 @@ internal suspend fun StudioTaskStore.searchConversations(
             return@mapNotNull session.copy(match = session.originalTitle)
         val pageStarts = hashSetOf<String>()
         var cursor: String? = null
-        do {
+        var singleReadsLeft = 0
+        while (true) {
             context.ensureActive()
+            val limit = if (singleReadsLeft > 0) 1 else SEARCH_PAGE_SIZE
             val page = try {
-                conversationPage(scope, session.sessionId, before = cursor)
+                conversationPage(scope, session.sessionId, before = cursor, limit = limit)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
+                // A malformed older turn can hide newer matches. Retry only this page one turn at a time.
+                if (limit > 1) {
+                    singleReadsLeft = limit
+                    continue
+                }
                 incomplete = true
                 break
             }
+            if (singleReadsLeft > 0) singleReadsLeft--
             for (turn in page.turns.asReversed()) {
                 // A cycle can revisit an earlier page's start in the middle of this page.
                 if (turn.changeId in pageStarts) {
@@ -83,7 +93,8 @@ internal suspend fun StudioTaskStore.searchConversations(
                 incomplete = true
                 break
             }
-        } while (cursor != null)
+            if (cursor == null) break
+        }
         null
     }
     context.ensureActive()
