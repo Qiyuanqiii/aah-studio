@@ -1,5 +1,6 @@
 package dev.aah.lab
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.*
@@ -79,7 +80,15 @@ internal suspend fun StudioReadingPosition.restoreCursors(
         val before = page.before ?: break
         if (page.incomplete || !visited.add(before)) break
         path.add(before)
-        page = read(before)
+        page = try {
+            read(before)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A failed older link must not hide the readable first page.
+            currentCoroutineContext().ensureActive()
+            break
+        }
     }
     return StudioHistoryPage(emptyList(), first)
 }

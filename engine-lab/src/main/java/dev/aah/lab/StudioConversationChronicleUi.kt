@@ -86,9 +86,10 @@ internal fun StudioHistoricalConversation(
     val requested = reader.requestedCursors
     val cursors = reader.cursors
     val cursor = cursors.lastOrNull()
+    var retry by remember(source, reader, requested) { mutableIntStateOf(0) }
     // Keys inside produceState only restart its coroutine; they do not reset its remembered value.
     // Recreate the State itself on a new conversation/page before composing any archived text.
-    val request by key(source, reader, requested) {
+    val request by key(source, reader, requested, retry) {
         produceState(StudioArchiveLoad<StudioConversationPage>()) {
             value = try {
                 val mark = reader.initial
@@ -118,6 +119,7 @@ internal fun StudioHistoricalConversation(
     }
     if (request.unavailable) {
         Text(stringResource(R.string.studio_public_work_history_unavailable), style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { retry++ }) { Text(stringResource(R.string.studio_public_work_history_retry)) }
     }
     if (requested == null && page == null) {
         if (!request.unavailable && cursors.isNotEmpty())

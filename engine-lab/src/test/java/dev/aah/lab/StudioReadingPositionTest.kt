@@ -1,12 +1,15 @@
 package dev.aah.lab
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.SerializationException
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.IOException
 
 class StudioReadingPositionTest {
     @get:Rule val root = TemporaryFolder()
@@ -84,6 +87,33 @@ class StudioReadingPositionTest {
         }
         restore.join()
         assertTrue(restore.isCancelled)
+    }
+
+    @Test fun onlyAnOlderReadFailureFallsBackToTheOriginalFirstPage() {
+        val mark = middle.copy(cursors = listOf("stale"))
+        val row = StudioConversationTurn("turn4", "Q", "A", StudioTaskStatus.COMPLETED, false)
+        val first = StudioConversationPage(listOf(row), "turn3")
+        fun restore(read: suspend (String?) -> StudioConversationPage) =
+            runBlocking { mark.restoreCursors("turn5", read) }
+
+        for (failure in listOf(IOException("Read failed"), SerializationException("Invalid turn JSON"))) {
+            val reads = mutableListOf<String?>()
+            val restored = restore { cursor ->
+                reads += cursor
+                when (cursor) {
+                    null -> first
+                    "turn3" -> StudioConversationPage(listOf(row.copy(changeId = cursor)), "turn2")
+                    else -> throw failure
+                }
+            }
+            assertEquals(listOf(null, "turn3", "turn2"), reads)
+            assertSame(first, restored.page)
+            assertTrue(restored.cursors.isEmpty())
+        }
+        assertThrows(IOException::class.java) { restore { throw IOException("Unreadable first page") } }
+        assertThrows(CancellationException::class.java) {
+            restore { if (it == null) first else throw CancellationException("Switched conversations") }
+        }
     }
 
     @Test fun malformedOrInvalidMarkIsIgnored() {
