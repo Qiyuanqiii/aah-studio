@@ -43,6 +43,17 @@ internal fun currentDeviceReceipt(
     }
 }
 
+/** Use the same receipts as the expanded head without falling back to a previous attempt on retry. */
+internal fun currentWorkSummary(
+    attempts: List<StudioPublicWorkAttempt>,
+    actualAttempt: Int?,
+    page: StudioPublicWorkPage?,
+): StudioPublicWorkAttempt? {
+    val preview = attempts.currentWorkAttempt(actualAttempt)
+    if (page == null) return preview
+    return reconcileWorkHead(page, preview).currentWorkAttempt(actualAttempt)
+}
+
 /**
  * Merge only the current-attempt preview into the newest page. Older pages remain archived.
  * Do not overwrite durable rows or reinsert a preview row which precedes the visible page.

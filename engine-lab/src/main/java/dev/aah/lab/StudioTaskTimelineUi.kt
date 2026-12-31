@@ -103,8 +103,10 @@ internal fun StudioPublicWorkRecordCard(
     val head = if (readPage != null && (actualAttempt != null || expanded))
         StudioReadWorkHead(changeId, actualAttempt, latest, readPage) else StudioArchiveLoad<StudioPublicWorkPage>()
     val device = currentDeviceReceipt(attempts, actualAttempt, head.page, expectsDurablePage = readPage != null)
-    val recent = latest?.steps?.lastOrNull()?.takeUnless { it.kind.isDeviceAction }
-    val summaryAttempt = latest ?: head.page?.attempts?.currentWorkAttempt(actualAttempt)
+    val summaryAttempt = remember(attempts, actualAttempt, head.page) {
+        currentWorkSummary(attempts, actualAttempt, head.page)
+    }
+    val recent = summaryAttempt?.steps?.lastOrNull()?.takeUnless { it.kind.isDeviceAction }
     var reviewing by remember(changeId) { mutableStateOf(false) }
     val toggleLabel = stringResource(if (expanded) R.string.studio_public_work_collapse else R.string.studio_public_work_expand)
     val visual = LocalStudioVisuals.current
