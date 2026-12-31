@@ -41,15 +41,27 @@ private fun IntArray.lowerBound(value: Int): Int {
 // Literal, case-insensitive KMP. A long repeated prefix or a message without hits must
 // also be cancellable. Reset after each full match to preserve non-overlapping results.
 internal class StudioFindPattern(private val term: String) {
-    private val prefix = IntArray(term.length)
+    // A query may only match titles or be longer than every body. Publish a complete table
+    // only after a body actually needs it; a cancelled build must not poison a later scan.
+    @Volatile private var cachedPrefix: IntArray? = null
 
-    // Compare whole code points (including supplementary case pairs), but keep every
-    // prefix length and match offset in UTF-16 units for snippets and highlights.
+    // One budget for all comparisons, including the failure links inside a single advance.
+    internal class Checkpoints(private val checkActive: () -> Unit) {
+        private var remaining = 1024
+        fun step() {
+            if (--remaining == 0) {
+                checkActive()
+                remaining = 1024
+            }
+        }
+    }
+
     private fun fold(point: Int) = Character.toLowerCase(Character.toUpperCase(point))
 
-    private fun advance(matched: Int, point: Int): Int {
+    private fun advance(prefix: IntArray, matched: Int, point: Int, checks: Checkpoints): Int {
         var length = matched
         while (true) {
+            checks.step()
             val expected = term.codePointAt(length)
             if (expected == point || fold(expected) == fold(point)) return length + Character.charCount(expected)
             if (length == 0) return 0
@@ -57,14 +69,16 @@ internal class StudioFindPattern(private val term: String) {
         }
     }
 
-    init {
-        var i = if (term.isEmpty()) 0 else Character.charCount(term.codePointAt(0))
+    private fun buildPrefix(checks: Checkpoints): IntArray {
+        val prefix = IntArray(term.length)
+        var i = Character.charCount(term.codePointAt(0))
         while (i < term.length) {
             val point = term.codePointAt(i)
-            val matched = advance(prefix[i - 1], point)
+            val matched = advance(prefix, prefix[i - 1], point, checks)
             i += Character.charCount(point)
             prefix[i - 1] = matched
         }
+        return prefix
     }
 
     suspend fun firstIndexIn(text: CharSequence): Int {
@@ -73,17 +87,35 @@ internal class StudioFindPattern(private val term: String) {
     }
 
     suspend inline fun scan(text: CharSequence, onMatch: (Int) -> Unit = {}): Int {
-        if (term.isEmpty() || term.length > text.length) return 0
         val context = currentCoroutineContext()
-        var matched = 0
+        return scan(text, { context.ensureActive() }, onMatch)
+    }
+
+    internal inline fun scan(text: CharSequence, noinline checkActive: () -> Unit, onMatch: (Int) -> Unit): Int {
+        checkActive()
+        if (term.isEmpty() || term.length > text.length) return 0
+        val checks = Checkpoints(checkActive)
         var count = 0
+        // A one-unit UTF-16 query can match either half of a pair in Kotlin's String search.
+        // Comparing code points here would silently drop a result when pasted text ends mid-pair.
+        if (term.length == 1 && term[0].isSurrogate()) {
+            for (i in text.indices) {
+                checks.step()
+                if (text[i] == term[0]) {
+                    onMatch(i)
+                    count++
+                }
+            }
+            return count
+        }
+
+        val prefix = cachedPrefix ?: buildPrefix(checks).also { cachedPrefix = it }
+        var matched = 0
         var i = 0
-        var steps = 0
         while (i < text.length) {
-            if (steps++ % 1024 == 0) context.ensureActive()
             val point = Character.codePointAt(text, i)
             i += Character.charCount(point)
-            matched = advance(matched, point)
+            matched = advance(prefix, matched, point, checks)
             if (matched == term.length) {
                 onMatch(i - matched)
                 count++

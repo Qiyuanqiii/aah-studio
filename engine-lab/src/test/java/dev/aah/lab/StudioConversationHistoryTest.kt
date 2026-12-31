@@ -2,6 +2,8 @@ package dev.aah.lab
 
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
@@ -78,6 +80,25 @@ class StudioConversationHistoryTest {
         assertEquals("the oldest Gradle reply", db.searchConversations(scope, rows, "gradle").single().match)
         assertEquals("turn 7", db.searchConversations(scope, rows, "turn 7").single().match)
         assertTrue(db.searchConversations(scope, rows, "missing").isEmpty())
+    }
+
+    @Test fun longQueryPreservesEarlyReturnsTitleOrderAndShortBodyMisses() = runBlocking {
+        val db = store()
+        add("short", "body")
+        val row = db.recent(scope).single()
+        val term = "a".repeat(16_384) + "Z"
+        val displayHit = row.copy(task = term)
+        val originalHit = row.copy(originalTitle = term.lowercase())
+        assertTrue(db.searchConversations(scope, emptyList(), term).isEmpty())
+        assertEquals(listOf(displayHit, originalHit.copy(match = originalHit.originalTitle)),
+            db.searchConversations(scope, listOf(displayHit, originalHit, row), term))
+        var returned = false
+        launch {
+            cancel()
+            db.searchConversations(scope, emptyList(), term)
+            returned = true
+        }.join()
+        assertFalse("Pre-cancelled search returned normally", returned)
     }
 
     @Test fun reopenedSearchKeepsPrivateContextAndOtherProjectsOutOfResults() = runBlocking {

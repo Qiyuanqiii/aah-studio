@@ -1,5 +1,6 @@
 package dev.aah.lab
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -105,6 +106,50 @@ class StudioConversationFindTest {
         search.join()
         assertTrue(search.isCancelled)
         assertTrue(lastRead in 1 until body.lastIndex)
+    }
+
+    @Test fun cancelledPrefixBuildReadsNoBodyAndCanBeRetried() = runBlocking {
+        val term = "a".repeat(8192) + "B"
+        val pattern = StudioFindPattern(term)
+        var checks = 0
+        val body = observeReads(term) { fail("Cancelled prefix build read body at $it") }
+        assertEquals(0, pattern.scan("short", { checks++ }) { fail("Unexpected hit") })
+        assertEquals(1, checks) // entry check only, no preprocessing
+        checks = 0
+        assertThrows(CancellationException::class.java) {
+            pattern.scan(body, { if (++checks == 3) throw CancellationException() }) { fail("Unexpected hit") }
+        }
+        assertEquals(3, checks)
+        assertEquals(0, pattern.firstIndexIn(term))
+        assertEquals(-1, pattern.firstIndexIn("a".repeat(term.length)))
+    }
+
+    @Test fun cancellationOnTheFinalCharacterInterruptsOneLongFailureChain() = runBlocking {
+        val prefix = "a".repeat(8192)
+        val pattern = StudioFindPattern(prefix + "B")
+        val text = prefix + "c"
+        assertEquals(-1, pattern.firstIndexIn(text)) // build and cache the complete table
+        var returned = false
+        val search = launch {
+            val observed = observeReads(text) { if (it == text.lastIndex) cancel() }
+            pattern.firstIndexIn(observed)
+            returned = true
+        }
+        search.join()
+        assertTrue(search.isCancelled)
+        assertFalse("No later input character can deliver the cancellation", returned)
+    }
+
+    @Test fun isolatedSurrogateQueryRetainsLiteralUtf16Offsets() = runBlocking {
+        val text = "\ud801\udc00/\ud801/\udc00/\ud801\udc28"
+        for (term in listOf("\ud801", "\udc00", "\udc28", "\udfff")) {
+            val expected = text.indices.filter { text.indexOf(term, it, ignoreCase = true) == it }
+            val pattern = StudioFindPattern(term)
+            val actual = mutableListOf<Int>()
+            assertEquals(expected.size, pattern.scan(text) { actual.add(it) })
+            assertEquals(expected, actual)
+            assertEquals(expected.firstOrNull() ?: -1, pattern.firstIndexIn(text))
+        }
     }
 
     @Test fun denseArchiveSupportsFirstAndRepeatedLateJumpsWithBoundedHighlights() = runBlocking {
