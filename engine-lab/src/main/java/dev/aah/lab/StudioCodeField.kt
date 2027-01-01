@@ -268,6 +268,255 @@ internal fun indentCode(
     return TextFieldValue(result, if (value.selection.reversed) TextRange(to, from) else TextRange(from, to))
 }
 
+private fun TextFieldValue.hasPlainCaret() = selection.collapsed && composition == null
+
+// Only compare the rest of the document after finding a candidate at the caret.
+private fun TextFieldValue.unchangedOutside(start: Int, end: Int, next: TextFieldValue) =
+    text.regionMatches(0, next.text, 0, start) &&
+        text.regionMatches(end, next.text, next.selection.start, text.length - end)
+
+// A half-open UTF-16 replacement. Store coordinates, not a copy of the document.
+private data class CodeEditSpan(val start: Int, val end: Int, val insertedLength: Int) {
+    val insertedEnd: Int get() = start + insertedLength
+}
+
+private data class CodeEditReplay(val value: TextFieldValue, val rawEdit: CodeEditSpan, val acceptedEdit: CodeEditSpan)
+
+internal fun preserveCodeLineBreaks(previous: TextFieldValue, next: TextFieldValue): TextFieldValue =
+    lineBreakCorrection(previous, next)?.value ?: next
+
+private fun lineBreakCorrection(previous: TextFieldValue, next: TextFieldValue): CodeEditReplay? {
+    if (!previous.hasPlainCaret() || !next.hasPlainCaret()) return null
+    val source = previous.text
+    val before = previous.selection.start
+    val after = next.selection.start
+    val removed = source.length - next.text.length
+
+    if (removed == -1) {
+        // Enter after a lone CR needs a separate break, not just the LF of a CRLF.
+        if (after != before + 1 || next.text[before] != '\n' ||
+            source.getOrNull(before - 1) != '\r' || source.getOrNull(before) == '\n' ||
+            !previous.unchangedOutside(before, before, next)) return null
+        return CodeEditReplay(TextFieldValue(source.replaceRange(before, before, "\r\n"), TextRange(after + 1)),
+            CodeEditSpan(before, before, 1), CodeEditSpan(before, before, 2))
+    }
+
+    if (removed <= 0 || (before != after && before != after + removed)) return null
+    // Delete before a CRLF or Backspace after it can remove just one UTF-16 unit.
+    val pairStart = if (before == after) after else after - 1
+    val partial = removed == 1 && source.startsWith("\r\n", pairStart)
+    val start = if (partial) pairStart else after
+    val end = if (partial) pairStart + 2 else after + removed
+    val joinsBreaks = source.getOrNull(start - 1) == '\r' && source.getOrNull(end) == '\n'
+    if (!partial) {
+        // Clearing a line (one grapheme or a word) and deleting a whole CRLF can both join breaks.
+        if (!joinsBreaks) return null
+        val wholePair = removed == 2 && source.startsWith("\r\n", start)
+        if (!wholePair && (start until end).any { source[it] == '\r' || source[it] == '\n' }) return null
+    }
+    if (!previous.unchangedOutside(after, after + removed, next)) return null
+
+    // As in indentCode, keep the caret before the protected CRLF on the empty line.
+    val inserted = if (joinsBreaks) "\r" else ""
+    return CodeEditReplay(TextFieldValue(source.replaceRange(start, end, inserted), TextRange(start)),
+        CodeEditSpan(after, after + removed, 0), CodeEditSpan(start, end, inserted.length))
+}
+
+/** BasicTextField can deliver another edit before it receives our corrected value. */
+internal class StudioCodeEdits(initial: TextFieldValue) {
+    private var raw = initial
+    var accepted = initial
+        private set
+
+    private data class OffsetStep(val raw: CodeEditSpan, val accepted: CodeEditSpan)
+
+    // A correction may be followed by more corrections before BasicTextField receives
+    // our value. Each step describes only the two observed/verified replacements.
+    // Walk back through raw edits, then forward through accepted edits. This retains
+    // earlier corrections without aligning repeated text or scanning the whole document.
+    private val offsets = ArrayList<OffsetStep>()
+
+    fun apply(next: TextFieldValue): TextFieldValue {
+        val stale = raw != accepted
+        if (stale && raw.text == next.text) {
+            if (raw != next) accepted = selectionAfterCorrection(next)
+        } else {
+            val replay = if (stale) replacementAfterCorrection(next) ?: deletionAfterCorrection(next) else null
+            val input = if (stale) replay?.value else next
+            val correction = input?.let { lineBreakCorrection(accepted, it) }
+            accepted = correction?.value ?: input ?: next
+            val rawEdit = replay?.rawEdit ?: correction?.rawEdit
+            val acceptedEdit = correction?.acceptedEdit ?: replay?.acceptedEdit
+            if (rawEdit != null && acceptedEdit != null) offsets.add(OffsetStep(rawEdit, acceptedEdit))
+            else offsets.clear() // No verified edit or the editor is already synchronized.
+        }
+        raw = next
+        if (raw == accepted) {
+            accepted = raw // Keep the editor's snapshot when both sides have fully synchronized.
+            offsets.clear()
+        }
+        return accepted
+    }
+
+    private fun String.splitsPair(at: Int) =
+        at in 1 until length && Character.isSurrogatePair(this[at - 1], this[at])
+
+    private fun mapOffset(offset: Int): Int {
+        var at = offset
+        // Side of each replacement matters at a zero-width insertion boundary.
+        val right = BooleanArray(offsets.size)
+        var i = offsets.lastIndex
+        while (i >= 0) {
+            val step = offsets[i]
+            if (at >= step.raw.start && at <= step.raw.insertedEnd) {
+                // The inserted content is paired by the observed edit, not by a
+                // text search. A deletion's collapsed boundary stays at edit start.
+                at = if (step.raw.insertedLength != 0 && at == step.raw.insertedEnd)
+                    step.accepted.insertedEnd
+                else step.accepted.start + minOf(at - step.raw.start, step.accepted.insertedLength)
+                break
+            }
+            right[i] = at > step.raw.insertedEnd
+            if (right[i]) at += step.raw.end - step.raw.insertedEnd
+            i--
+        }
+        while (++i < offsets.size) {
+            val edit = offsets[i].accepted
+            at = when {
+                at < edit.start -> at
+                at > edit.end -> at + (edit.insertedEnd - edit.end)
+                at == edit.end && (edit.start != edit.end || right[i]) -> edit.insertedEnd
+                else -> edit.start
+            }
+        }
+        return at.coerceIn(0, accepted.text.length)
+    }
+
+    private fun position(offset: Int): Int {
+        val text = accepted.text
+        val at = mapOffset(offset)
+        return if (text.splitsPair(at) || text.startsWith("\r\n", at - 1)) at - 1 else at
+    }
+
+    private fun selectionAfterCorrection(next: TextFieldValue): TextFieldValue {
+        fun mapped(range: TextRange): TextRange? {
+            val mapped = TextRange(position(range.start), position(range.end))
+            // If relative-cursor edits happened at different document positions, an
+            // absolute range need not have corresponding ordered endpoints. Do not
+            // invent a reversed selection in that case.
+            return mapped.takeIf { it.collapsed || it.reversed == range.reversed }
+        }
+        return accepted.copy(
+            selection = if (raw.selection == next.selection) accepted.selection
+                else mapped(next.selection) ?: accepted.selection,
+            composition = if (raw.composition == next.composition) accepted.composition
+                else next.composition?.let(::mapped)?.takeUnless { it.collapsed },
+        )
+    }
+
+    // SetComposingText and CommitText replace the active composition or the prior
+    // selection. A nonempty selected span is eligible only when both snapshots
+    // already contain that exact corresponding selection, not after a guessed batch.
+    private fun replacementAfterCorrection(next: TextFieldValue): CodeEditReplay? {
+        if (!next.selection.collapsed) return null
+        if ((raw.composition == null) != (accepted.composition == null)) return null
+        val explicit = raw.composition == null && !raw.selection.collapsed
+        if (explicit) {
+            // Use the very same mapping as the separately delivered selection. A UTF-16
+            // endpoint inside a CRLF or a supplementary character snaps to its start.
+            if (position(raw.selection.start) != accepted.selection.start ||
+                position(raw.selection.end) != accepted.selection.end ||
+                !accepted.selection.collapsed && raw.selection.reversed != accepted.selection.reversed) return null
+        } else if (raw.composition == null &&
+            (!accepted.selection.collapsed || next.text.length <= raw.text.length)) {
+            // Without a composition or verified selection, only an insertion can replay here.
+            return null
+        }
+        // While composing, CommitText/SetComposingText replace the composing region,
+        // not the selection inside (or outside) it. Verify that region and the surrounding
+        // unchanged text below; finishing the composition re-enables selected replacement.
+        val oldSpan = raw.composition ?: raw.selection
+        val target = accepted.composition ?: accepted.selection
+
+        val start = oldSpan.min
+        val suffix = raw.text.length - oldSpan.max
+        val end = next.text.length - suffix
+        val composing = next.composition
+        if (end < start || !next.text.regionMatches(0, raw.text, 0, start) ||
+            !next.text.regionMatches(end, raw.text, oldSpan.max, suffix) ||
+            composing != null && (composing.min != start || composing.max != end)) return null
+        // A separately delivered selection identified the displayed range by both endpoints.
+        // Its text need not be verbatim: it can span a corrected break or map only to a caret.
+        // Apply the observed replacement to that visible range, leaving all other corrections
+        // intact. An IME composing region has no such explicit selection evidence.
+        if (!explicit && (oldSpan.length != target.length ||
+                !raw.text.regionMatches(start, accepted.text, target.min, oldSpan.length))) return null
+        // A single CommitText/SetComposingText places its cursor at/before the start
+        // or at/after the end. A strictly internal cursor proves another operation
+        // (for example, a batched SetSelection). Do not replay such a snapshot.
+        if (next.selection.start > start && next.selection.start < end) return null
+
+        val text = accepted.text.replaceRange(target.min, target.max, next.text.substring(start, end))
+        // The IME cursor position is relative to its replacement, not
+        // an absolute position in the stale document. Count the UTF-16 displacement
+        // from the verified start even when the cursor passes over the old CR or LF.
+        // If the stale IME clipped at its document edge, the command's original distance
+        // is not recoverable; carry only the observed displacement, then clamp again.
+        val cursor = (target.min.toLong() + next.selection.start - start).coerceIn(0L, text.length.toLong()).toInt()
+        val targetEnd = target.min + (end - start)
+        return CodeEditReplay(TextFieldValue(text, TextRange(cursor),
+            composing?.let { TextRange(target.min, targetEnd) }),
+            CodeEditSpan(start, oldSpan.max, end - start),
+            CodeEditSpan(target.min, target.max, end - start))
+    }
+
+    // Only replay a verified change at the old caret.
+    private fun deletionAfterCorrection(next: TextFieldValue): CodeEditReplay? {
+        if (!raw.hasPlainCaret() || !accepted.hasPlainCaret() || !next.hasPlainCaret()) return null
+        val count = next.text.length - raw.text.length
+        val start = raw.selection.start
+        val end = next.selection.start
+        val text = accepted.text
+        if (count >= 0 || start != end && start + count != end) return null
+        val until = end - count
+        if (!raw.unchangedOutside(end, until, next)) return null
+        val rawEdit = CodeEditSpan(end, until, 0)
+        // Verify the source range in literal UTF-16 coordinates. Snapping an endpoint
+        // inside a CRLF would hide the half-deletion from lineBreakCorrection.
+        val from = mapOffset(end)
+        val to = mapOffset(until)
+        fun keepAccepted() = CodeEditReplay(accepted, rawEdit, CodeEditSpan(from, from, 0))
+        // A second key press and clearing the residual CR or LF can be indistinguishable.
+        // If that raw range is already absent (or no longer matches an exact visible
+        // range), absorb the observed raw deletion without reviving old corrections.
+        if (raw.text.splitsPair(end) || raw.text.splitsPair(until) ||
+            to - from != until - end || !text.regionMatches(from, raw.text, end, to - from))
+            return keepAccepted()
+
+        val caret = accepted.selection.start
+        val backward = start != end
+        val first = if (backward) (caret + count).coerceAtLeast(0) else caret
+        val last = if (backward) caret else (caret.toLong() - count).coerceAtMost(text.length.toLong()).toInt()
+        if (first == last) return keepAccepted()
+        if (first != from || last != to) {
+            // The previous verified relative IME cursor may not be a corresponding
+            // document offset. Replay the observed direction/width at the displayed
+            // caret, but never infer a wider keypress from a clipped callback.
+            // An absolute cursor snapped out of a CRLF/surrogate is not such a cursor.
+            if (caret == position(start) || text.splitsPair(first) || text.splitsPair(last))
+                return keepAccepted()
+            // Code-point and UTF-16 deletion commands can yield the same raw callback.
+            // When the target differs, do not guess across a surrogate pair.
+            val sameUnits = last - first == until - end &&
+                text.regionMatches(first, raw.text, end, until - end)
+            if (!sameUnits && ((end until until).any { Character.isSurrogate(raw.text[it]) } ||
+                    (first until last).any { Character.isSurrogate(text[it]) })) return keepAccepted()
+        }
+        return CodeEditReplay(TextFieldValue(text.removeRange(first, last), TextRange(first)),
+            rawEdit, CodeEditSpan(first, last, 0))
+    }
+}
+
 @Composable
 internal fun StudioCodeField(
     path: String,
@@ -287,9 +536,10 @@ internal fun StudioCodeField(
     }
     var value by remember(path, firstLine) { mutableStateOf(TextFieldValue(content)) }
     val field = if (value.text == content) value else TextFieldValue(content)
-    fun update(next: TextFieldValue) {
+    val edits = remember(path, firstLine, field, enabled, editable) { StudioCodeEdits(field) }
+    fun update(next: TextFieldValue, previous: String = content) {
         value = next
-        if (enabled && editable && next.text != content) onChange(next.text)
+        if (enabled && editable && next.text != previous) onChange(next.text)
     }
     val scroll = rememberScrollState()
     val density = LocalDensity.current
@@ -310,7 +560,11 @@ internal fun StudioCodeField(
     Column(modifier.clip(MaterialTheme.shapes.medium).background(colors.surfaceContainerLow)) {
         Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(vertical = 12.dp)) {
             BasicTextField(
-                value = field, onValueChange = ::update, enabled = enabled, readOnly = !editable,
+                value = field, enabled = enabled, readOnly = !editable,
+                onValueChange = { next ->
+                    val previous = edits.accepted.text
+                    update(if (enabled && editable) edits.apply(next) else next, previous)
+                },
                 modifier = Modifier.fillMaxWidth().padding(start = gutter, end = 10.dp)
                     .semantics { contentDescription = "文件内容" },
                 cursorBrush = SolidColor(colors.primary), keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
