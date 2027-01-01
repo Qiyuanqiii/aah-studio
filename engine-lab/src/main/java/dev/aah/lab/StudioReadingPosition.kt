@@ -62,13 +62,26 @@ internal data class StudioReadingPosition(
     }
 }
 
-internal data class StudioHistoryPage(val cursors: List<String>, val page: StudioConversationPage)
+internal data class StudioHistoryPage(
+    val cursors: List<String>,
+    val page: StudioConversationPage,
+    val needsRetry: Boolean = false,
+) {
+    fun restoredPosition(mark: StudioReadingPosition, latest: String): StudioReadingPosition? = when {
+        needsRetry -> mark // The visible fallback is not a new reading position.
+        mark.turn == latest || page.turns.any { it.changeId == mark.turn } -> mark.copy(cursors = cursors)
+        else -> null
+    }
+}
 
 // Appending a turn shifts every page boundary, including the one before the first saved cursor.
 // Follow the current history from its head and reuse the page that contains the saved turn.
 internal suspend fun StudioReadingPosition.restoreCursors(
     latest: String, read: suspend (String?) -> StudioConversationPage,
 ): StudioHistoryPage {
+    // The active turn is rendered outside the pager and is present beside *every* archive page.
+    // If it owns the scroll anchor, the last saved inclusive cursor identifies the selected page.
+    val anchor = if (turn == latest) cursors.lastOrNull() else turn
     val path = mutableListOf<String>()
     val visited = mutableSetOf<String>()
     currentCoroutineContext().ensureActive()
@@ -76,9 +89,10 @@ internal suspend fun StudioReadingPosition.restoreCursors(
     var page = first
     while (true) {
         currentCoroutineContext().ensureActive()
-        if (turn == latest || page.turns.any { it.changeId == turn }) return StudioHistoryPage(path, page)
-        val before = page.before ?: break
-        if (page.incomplete || !visited.add(before)) break
+        if (anchor == null || page.turns.any { it.changeId == anchor }) return StudioHistoryPage(path, page)
+        if (page.incomplete) return StudioHistoryPage(emptyList(), first, needsRetry = true)
+        val before = page.before ?: return StudioHistoryPage(emptyList(), first)
+        if (!visited.add(before)) return StudioHistoryPage(emptyList(), first, needsRetry = true)
         path.add(before)
         page = try {
             read(before)
@@ -87,10 +101,9 @@ internal suspend fun StudioReadingPosition.restoreCursors(
         } catch (_: Exception) {
             // A failed older link must not hide the readable first page.
             currentCoroutineContext().ensureActive()
-            break
+            return StudioHistoryPage(emptyList(), first, needsRetry = true)
         }
     }
-    return StudioHistoryPage(emptyList(), first)
 }
 
 internal data class ReadingSample(

@@ -67,13 +67,14 @@ class StudioReadingPositionTest {
         val first = StudioConversationPage(listOf(row), "loop")
         val fallback = StudioHistoryPage(emptyList(), first)
         val reads = mutableSetOf<String?>()
-        assertEquals(fallback, mark.restoreCursors(mark.turn) { assertNull(it); first })
-        assertEquals(fallback, mark.restoreCursors("new") {
+        assertEquals(fallback, mark.copy(cursors = emptyList()).restoreCursors(mark.turn) { assertNull(it); first })
+        val retry = fallback.copy(needsRetry = true)
+        assertEquals(retry, mark.restoreCursors("new") {
             check(reads.add(it)) { "Repeated cursor" }
             first
         })
         assertEquals(setOf(null, "loop"), reads)
-        assertEquals(fallback, mark.restoreCursors("new") {
+        assertEquals(retry, mark.restoreCursors("new") {
             if (it == null) first else StudioConversationPage(emptyList(), null, incomplete = true)
         })
 

@@ -64,9 +64,7 @@ internal class StudioConversationReader(
     fun acceptRestoredPage(history: StudioHistoryPage) {
         if (requestedCursors != null) return
         cursors = history.cursors
-        position = position?.takeIf { mark ->
-            mark.turn == latest || history.page.turns.any { it.changeId == mark.turn }
-        }?.copy(cursors = cursors)
+        position = position?.let { history.restoredPosition(it, latest) }
     }
 
     fun locate(row: StudioBookmarkRow) {

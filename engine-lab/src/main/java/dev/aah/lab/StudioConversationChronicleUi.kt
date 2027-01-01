@@ -55,7 +55,12 @@ internal class StudioConversationSource(
 
 internal typealias StudioWorkPageReader = suspend (StudioPublicWorkCursor?) -> StudioPublicWorkPage
 
-internal data class StudioArchiveLoad<T>(val page: T? = null, val unavailable: Boolean = false)
+internal data class StudioArchiveLoad<T>(val page: T? = null, val unavailable: Boolean = false) {
+    // An older-page read can fail while the first page remains readable for display.
+    val ready: Boolean get() = page != null && !unavailable
+}
+
+internal fun StudioHistoryPage.archiveLoad() = StudioArchiveLoad(page, unavailable = needsRetry)
 
 internal suspend fun loadStudioReply(source: StudioConversationSource): StudioArchiveLoad<String> = try {
     val body = source.completedReply()
@@ -93,13 +98,12 @@ internal fun StudioHistoricalConversation(
         produceState(StudioArchiveLoad<StudioConversationPage>()) {
             value = try {
                 val mark = reader.initial
-                val page = if (requested == null && mark != null) {
+                if (requested == null && mark != null) {
                     val restored = mark.restoreCursors(reader.latest, source::turns)
                     reader.acceptRestoredPage(restored)
                     if (reader.requestedCursors == null && restored.cursors.isNotEmpty()) onReadingArchive()
-                    restored.page
-                } else source.turns(requested?.lastOrNull())
-                StudioArchiveLoad(page = page)
+                    restored.archiveLoad()
+                } else StudioArchiveLoad(page = source.turns(requested?.lastOrNull()))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -114,7 +118,7 @@ internal fun StudioHistoricalConversation(
         }
     }
     SideEffect {
-        reader.historyReady = page != null
+        reader.historyReady = request.ready
         reader.unreadTurn = unread
     }
     if (request.unavailable) {
