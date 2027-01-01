@@ -105,6 +105,8 @@
     <string name="studio_home_draft_cleared">Draft cleared</string>
     <string name="studio_home_draft_undo">Undo</string>
     <string name="studio_home_draft_badge">Draft</string>
+    <string name="studio_draft_box_read_failure">Some drafts could not be read.</string>
+    <string name="studio_draft_box_retry">Retry</string>
     <string name="studio_home_saf_expired">Attachment expired · Reselect</string>
     <string name="studio_home_saf_zip">ZIP · Copied · This turn only</string>
     <string name="studio_home_saf_text">Text · Copied · This turn only</string>

@@ -35,13 +35,14 @@ internal fun DraftBoxAction(count: Int, enabled: Boolean, onClick: () -> Unit) {
 
 @Composable
 internal fun StudioDraftBoxDialog(
-    drafts: StudioDrafts, namespace: String, sessions: List<StudioTaskSummary>, selected: String?,
-    busy: Boolean, error: String, onBack: () -> Unit, onClose: () -> Unit, onContinue: (String?) -> Unit,
+    drafts: StudioDrafts, box: DraftBoxSnapshot, selected: String?,
+    busy: Boolean, error: String, onBack: () -> Unit, onClose: () -> Unit,
+    onRemoved: (String) -> Unit, onRetry: () -> Unit,
+    onContinue: (String?) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf<DraftBoxEntry?>(null) }
-    var revision by remember { mutableIntStateOf(0) }
-    val entries = remember(namespace, sessions, revision) { drafts.entriesFor(namespace, sessions) }
+    val entries = box.entries
     val term = query.trim()
     val results = remember(entries, term) { entries.filter { it.matches(term) } }
     val snackbar = remember { SnackbarHostState() }
@@ -52,11 +53,11 @@ internal fun StudioDraftBoxDialog(
         confirm = null
         val previous = drafts[entry.key]
         drafts[entry.key] = StudioDraft()
-        revision++
+        onRemoved(entry.key)
         scope.launch {
             snackbar.currentSnackbarData?.dismiss()
             val result = snackbar.showSnackbar("已清空草稿", actionLabel = "撤销", duration = SnackbarDuration.Long)
-            if (result == SnackbarResult.ActionPerformed && drafts.restoreIfEmpty(entry.key, previous)) revision++
+            if (result == SnackbarResult.ActionPerformed) drafts.restoreIfEmpty(entry.key, previous)
         }
     }
 
@@ -73,10 +74,15 @@ internal fun StudioDraftBoxDialog(
                 StudioIconButton(StudioSymbol.Close, "清空搜索", onClick = { query = "" })
             }))
         if (error.isNotBlank()) Text(error, color = colors.error)
+        if (box.readFailure != null) TextButton(enabled = !busy, onClick = onRetry) {
+            Text(stringResource(R.string.studio_draft_box_retry))
+        }
         if (results.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text(if (entries.isEmpty()) "当前工作区还没有草稿" else "没有找到匹配的草稿",
-                    color = colors.onSurfaceVariant)
+                if (box.readFailure == null) {
+                    Text(if (entries.isEmpty()) "当前工作区还没有草稿" else "没有找到匹配的草稿",
+                        color = colors.onSurfaceVariant)
+                }
             }
         } else key(term) {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp),

@@ -1,6 +1,7 @@
 package dev.aah.lab
 
 import android.content.SharedPreferences
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import java.security.MessageDigest
 import kotlinx.serialization.json.*
@@ -35,11 +36,15 @@ internal data class StudioDraft(val text: String = "", val quote: StudioMessage?
     }.toString()
 
     companion object {
+        // JsonPrimitive.content also renders numbers, booleans and JSON null as text.
+        private fun JsonElement.storedString() = jsonPrimitive.let { require(it.isString); it.content }
+
         fun decode(raw: String): StudioDraft? = try {
             val json = Json.parseToJsonElement(raw).jsonObject
-            StudioDraft(json.getValue("text").jsonPrimitive.content, json["quote"]?.let {
-                StudioMessage(it.jsonPrimitive.content, json.getValue("fromUser").jsonPrimitive.boolean,
-                    json["quoteTurn"]?.jsonPrimitive?.contentOrNull, json["quoteSelection"]?.jsonPrimitive?.booleanOrNull == true)
+            StudioDraft(json.getValue("text").storedString(), json["quote"]?.let {
+                val fromUser = requireNotNull(json.getValue("fromUser").jsonPrimitive.booleanOrNull)
+                StudioMessage(it.storedString(), fromUser,
+                    json["quoteTurn"]?.takeUnless { turn -> turn == JsonNull }?.storedString(), json["quoteSelection"]?.jsonPrimitive?.booleanOrNull == true)
             })
         } catch (_: IllegalArgumentException) {
             null
@@ -61,6 +66,8 @@ internal class StudioDrafts(
     })
 
     private val pending = mutableStateMapOf<String, StudioDraft>()
+    private val edits = mutableIntStateOf(0)
+    val revision get() = edits.intValue
 
     operator fun get(key: String) = pending[key] ?: read(key)?.let(StudioDraft::decode) ?: StudioDraft()
 
@@ -69,6 +76,7 @@ internal class StudioDrafts(
     operator fun set(key: String, draft: StudioDraft) {
         pending[key] = draft
         if (draft.empty) flush()
+        edits.intValue++
     }
 
     fun flush() {
