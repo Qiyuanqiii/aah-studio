@@ -16,4 +16,21 @@
     <string name="studio_version_compare_equal">The archived source files match.</string>
     <string name="studio_version_compare_empty">Empty file</string>
     <string name="studio_version_compare_read_error">Unable to read the source file.</string>
+    <string name="studio_version_compare_browse_partial">This snapshot is incomplete. Only archived source files are shown.</string>
+    <string name="studio_version_compare_no_content">No archived source files are available to view in this version.</string>
+    <string name="studio_version_compare_no_content_either">Neither version has archived source files to compare. It is not possible to tell whether their sources match.</string>
+    <string name="studio_version_compare_latest">Compared with the most recent build (version %1$d)</string>
+    <string name="studio_version_compare_added_empty">Added empty file</string>
+    <string name="studio_version_compare_deleted_empty">Deleted empty file</string>
+    <string name="studio_version_compare_content_equal">The file contents match.</string>
+    <string name="studio_version_preview_restore_title">Restore source</string>
+    <string name="studio_version_preview_metadata">%1$s · Version %2$d · %3$s</string>
+    <string name="studio_version_preview_restore_description">The current project will be backed up before its source is restored. Installed apps will not change.</string>
+    <string name="studio_version_preview_internal_storage">Internal storage</string>
+    <string name="studio_version_preview_storage_volume">Storage volume %1$s</string>
+    <plurals name="studio_version_archived_files">
+        <item quantity="one">%1$d archived file</item>
+        <item quantity="other">%1$d archived files</item>
+    </plurals>
+    <string name="studio_version_compare_omitted_detail">A full restore is unavailable. Not archived: %1$s</string>
 </resources>

@@ -27,7 +27,7 @@ class StudioLibraryTest {
         val first = save("<svg/>")
         val next = save("<svg><circle/></svg>")
         assertEquals(first.id, next.previous)
-        assertEquals(listOf("修改  $path"), next.difference(first))
+        assertEquals(mapOf(path to StudioSourceChange.MODIFIED), compareVersionSources(next, first).changes)
         assertThrows(IllegalStateException::class.java) {
             library.save("uri-a", "same", null, null, mapOf("new.apk" to root.resolve("bad").apply { writeText("broken") }),
                 packageName = "test.app", expectedApk = "wrong")

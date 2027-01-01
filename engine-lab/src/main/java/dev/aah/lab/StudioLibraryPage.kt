@@ -20,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -197,7 +198,7 @@ private fun PartialLibraryBrowser(library: StudioLibrary, entries: List<StudioVe
             }
         } else {
             item { Text(version.name, style = MaterialTheme.typography.headlineSmall) }
-            if (version.source.isNotEmpty()) item {
+            if (version.hasSourceEvidence) item {
                 ToolRow(stringResource(R.string.studio_version_compare_source), StudioSymbol.Code, { source = true })
             }
             items(version.files.keys.toList(), key = { it }) { path ->
@@ -255,6 +256,7 @@ private enum class VersionView { HISTORY, FILES, PREVIEW, INFO, EVIDENCE, COMPAR
 private val StudioVersion.description: String?
     get() = summary.takeUnless { it.isBlank() || it == name || it == "本机构建 APK · $name" }
 
+@Composable
 private fun Uri.restoreLocation(): String {
     if (scheme != "content" || authority != "com.android.externalstorage.documents") return toString()
     // Segments are already decoded. Use the selected document, not its parent tree grant.
@@ -265,7 +267,8 @@ private fun Uri.restoreLocation(): String {
         else -> return toString()
     }
     val volume = id.substringBefore(':', "").ifEmpty { return toString() }
-    val storage = if (volume == "primary") "内部存储" else "存储卷 $volume"
+    val storage = if (volume == "primary") stringResource(R.string.studio_version_preview_internal_storage)
+        else stringResource(R.string.studio_version_preview_storage_volume, volume)
     val path = id.substringAfter(':')
     return if (path.isEmpty()) storage else "$storage / $path"
 }
@@ -304,7 +307,7 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
     val source = v.source
     val apkFile = v.apkPath
     val number = versions.size - versions.indexOf(v)
-    val canCompare = versions.any { it.id != v.id && it.source.isNotEmpty() }
+    val canCompare = remember(v, versions) { v.sourceComparisonCandidates(versions).isNotEmpty() }
     var path by rememberSaveable(v.id) { mutableStateOf(apkFile ?: v.files.keys.firstOrNull()) }
     var exportPath by rememberSaveable(v.id) { mutableStateOf<String?>(null) }
     var view by rememberSaveable(v.id) { mutableStateOf<VersionView?>(null) }
@@ -468,16 +471,23 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
         if (apkFile != null || v.evidence.isNotEmpty()) ToolRow("测试与验收", StudioSymbol.Check, { view = VersionView.EVIDENCE },
             if (v.tests.isBlank() && v.evidence.isEmpty()) "未记录测试或验收结果" else null)
         ToolRow("版本信息与校验值", StudioSymbol.Shield, { view = VersionView.INFO })
-        if (v.omitted.isNotBlank()) Text("无法完整恢复，${v.omitted}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-        if (source.isNotEmpty()) {
+        if (v.omitted.isNotBlank()) {
+            // Older manifests store this sentence, rather than a filename, when there was no snapshot.
+            // Translate it for display only; comparison never interprets omitted paths or this sentence.
+            val message = if (source.isEmpty() && v.omitted == "没有对应的源码快照")
+                stringResource(R.string.studio_version_compare_no_content)
+            else stringResource(R.string.studio_version_compare_omitted_detail, v.omitted)
+            Text(message, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+        if (v.hasSourceEvidence) {
             ToolRow(stringResource(if (canCompare) R.string.studio_version_compare_title else R.string.studio_version_compare_source),
                 if (canCompare) StudioSymbol.Git else StudioSymbol.Code,
-                { view = VersionView.COMPARE }, "${source.size} 个文件")
-            if (v.restorable) {
-                ToolRow("从此版本创建副本", StudioSymbol.Plus, { view = VersionView.COPY }, local?.copyReason, enabled = !busy)
-                if (local?.canRestore == true)
-                    ToolRow("恢复工程源码", StudioSymbol.Refresh, { view = VersionView.RESTORE }, enabled = editable)
-            }
+                { view = VersionView.COMPARE }, pluralStringResource(R.plurals.studio_version_archived_files, source.size, source.size))
+        }
+        if (v.restorable) {
+            ToolRow("从此版本创建副本", StudioSymbol.Plus, { view = VersionView.COPY }, local?.copyReason, enabled = !busy)
+            if (local?.canRestore == true)
+                ToolRow("恢复工程源码", StudioSymbol.Refresh, { view = VersionView.RESTORE }, enabled = editable)
         }
         HorizontalDivider(color = colors.outlineVariant)
         if (reserved) Text("任务占用工程，暂时无法恢复源码或删除归档。", color = colors.onSurfaceVariant,
@@ -547,7 +557,7 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
         VersionView.COPY, VersionView.RESTORE, VersionView.DELETE -> {
             val title = when (dialog) {
                 VersionView.COPY -> "创建副本"
-                VersionView.RESTORE -> "恢复源码"
+                VersionView.RESTORE -> stringResource(R.string.studio_version_preview_restore_title)
                 else -> "删除归档"
             }
             val enabled = when (dialog) {
@@ -559,7 +569,7 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
             val haptics = rememberStudioActionHaptics(dialog == VersionView.DELETE && enabled, v.id)
             AlertDialog(onDismissRequest = close, containerColor = colors.surface, title = { Text(title) }, text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("${v.name}   版本 $number   ${studioTime(v.date)}", style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.studio_version_preview_metadata, v.name, number, studioTime(v.date)), style = MaterialTheme.typography.titleMedium)
                     when (dialog) {
                         VersionView.COPY -> {
                             if (project.workspaceUri == null) {
@@ -584,18 +594,16 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
                                 modifier = Modifier.fillMaxWidth(), singleLine = true, isError = copyName.isBlank())
                         }
                         VersionView.RESTORE -> {
-                            Text("将先备份当前工程，再恢复源码。已安装的应用保持不变。")
+                            Text(stringResource(R.string.studio_version_preview_restore_description))
                             Text(target.restoreLocation(), style = MaterialTheme.typography.bodySmall)
                             latest?.let {
-                                val changes = v.difference(it)
-                                val partial = v.omitted.isNotEmpty() || it.omitted.isNotEmpty()
-                                if (changes.isEmpty()) Text(if (partial) stringResource(R.string.studio_version_compare_partial_equal)
-                                    else "与最近构建的源码相同")
-                                else {
-                                    Text("与最近构建（版本 ${versions.size - versions.indexOf(it)}）相比",
-                                        style = MaterialTheme.typography.titleSmall)
-                                    if (partial) Text(stringResource(R.string.studio_version_compare_partial))
-                                    Text(changes.joinToString("\n"))
+                                val listing = remember(v, it) { v.sourceListing(it) }
+                                Text(stringResource(R.string.studio_version_compare_latest, versions.size - versions.indexOf(it)),
+                                    style = MaterialTheme.typography.titleSmall)
+                                listing.notice?.let { notice -> Text(stringResource(notice.label)) }
+                                if (listing.changes.isNotEmpty()) {
+                                    val lines = listing.changes.map { (path, change) -> "${stringResource(change.label)}  $path" }
+                                    Text(lines.joinToString("\n"))
                                 }
                             }
                         }
@@ -635,7 +643,7 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
                         }
                     }
                 }) { Text(title, color = if (dialog == VersionView.DELETE && enabled) colors.error else LocalContentColor.current) }
-            }, dismissButton = { TextButton(onClick = close) { Text("取消") } })
+            }, dismissButton = { TextButton(onClick = close) { Text(stringResource(R.string.studio_cancel)) } })
         }
     }
 }
@@ -749,6 +757,15 @@ private fun ArchiveText(text: String) {
     }
 }
 
+private val StudioSourceNotice.label get() = when (this) {
+    StudioSourceNotice.BROWSE_PARTIAL -> R.string.studio_version_compare_browse_partial
+    StudioSourceNotice.NO_CONTENT -> R.string.studio_version_compare_no_content
+    StudioSourceNotice.NO_CONTENT_EITHER -> R.string.studio_version_compare_no_content_either
+    StudioSourceNotice.PARTIAL -> R.string.studio_version_compare_partial
+    StudioSourceNotice.PARTIAL_MATCH -> R.string.studio_version_compare_partial_equal
+    StudioSourceNotice.MATCH -> R.string.studio_version_compare_equal
+}
+
 private val StudioSourceChange.label get() = when (this) {
     StudioSourceChange.ADDED -> R.string.studio_version_compare_added
     StudioSourceChange.DELETED -> R.string.studio_version_compare_deleted
@@ -761,10 +778,9 @@ private val StudioSourceChange.label get() = when (this) {
 private fun VersionComparison(v: StudioVersion, versions: List<StudioVersion>, library: StudioLibrary, close: () -> Unit) {
     var comparison by rememberSaveable(v.id) { mutableStateOf(v.previous) }
     var path by rememberSaveable(v.id) { mutableStateOf<String?>(null) }
-    val candidates = versions.filter { it.source.isNotEmpty() && it.id != v.id }
+    val candidates = remember(v, versions) { v.sourceComparisonCandidates(versions) }
     val other = candidates.find { it.id == comparison }
-    val result = remember(v, other) { other?.let { compareVersionSources(v, it) } }
-    val files = remember(v, other) { result?.changes?.keys?.toList() ?: v.source.keys.sorted() }
+    val listing = remember(v, other) { v.sourceListing(other) }
     val list = rememberLazyListState()
     val back: () -> Unit = { path = null }
     val title = if (path != null) {
@@ -786,17 +802,11 @@ private fun VersionComparison(v: StudioVersion, versions: List<StudioVersion>, l
                         }
                     }
                     LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(vertical = 8.dp)) {
-                        if (result?.incomplete == true && files.isNotEmpty()) item {
-                            ToolNotice(stringResource(R.string.studio_version_compare_partial))
+                        listing.notice?.let { notice ->
+                            item { ToolNotice(stringResource(notice.label)) }
                         }
-                        if (result != null && files.isEmpty()) item {
-                            Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(stringResource(if (result.incomplete) R.string.studio_version_compare_partial_equal
-                                    else R.string.studio_version_compare_equal), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        items(files, key = { it }) { item ->
-                            val change = result?.changes?.get(item)?.let { stringResource(it.label) }
+                        items(listing.paths, key = { it }) { item ->
+                            val change = listing.changes[item]?.let { stringResource(it.label) }
                             val folder = item.substringBeforeLast('/', "").ifEmpty { null }
                             val detail = listOfNotNull(change, folder).joinToString(" · ").ifEmpty { null }
                             ToolRow(item.substringAfterLast('/'), if (change == null) StudioSymbol.File else StudioSymbol.Git,
@@ -804,7 +814,7 @@ private fun VersionComparison(v: StudioVersion, versions: List<StudioVersion>, l
                         }
                     }
                 } else key(library, v.id, other?.id, file) {
-                    val kind = result?.changes?.get(file)
+                    val kind = listing.changes[file]
                     val change by produceState<Result<ProjectChangeJournal.Change>?>(null) {
                         value = try {
                             Result.success(withContext(Dispatchers.IO) {
