@@ -1,7 +1,10 @@
 package dev.aah.lab
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+
+private const val FIND_PAGE_SIZE = 8
 
 internal data class StudioFindRequest(
     val session: String,
@@ -16,7 +19,7 @@ internal data class StudioFindRequest(
 
 // Keep counts rather than a copy of every message or an object per occurrence.
 internal data class StudioFindGroup(val changeId: String, val fromUser: Boolean, val count: Int)
-internal data class StudioFindIndex(val groups: List<StudioFindGroup>) {
+internal data class StudioFindIndex(val groups: List<StudioFindGroup>, val incomplete: Boolean = false) {
     private val ends = IntArray(groups.size).apply {
         var total = 0
         groups.forEachIndexed { index, group ->
@@ -160,17 +163,31 @@ private fun StudioFindRequest.display(turn: StudioConversationTurn): StudioConve
 internal suspend fun StudioTaskStore.findInConversation(
     scope: StudioTaskScope, request: StudioFindRequest, term: String,
 ): StudioFindIndex {
+    val context = currentCoroutineContext()
+    context.ensureActive()
     if (term.isBlank()) return StudioFindIndex(emptyList())
     val pattern = StudioFindPattern(term)
     val groups = mutableListOf<StudioFindGroup>()
     val seen = hashSetOf<String>()
     var cursor: String? = null
-    do {
-        currentCoroutineContext().ensureActive()
-        val page = conversationPage(scope, request.session, before = cursor)
+    var singleReadsLeft = 0
+    var complete = false
+    search@ while (true) {
+        context.ensureActive()
+        val limit = if (singleReadsLeft > 0) 1 else FIND_PAGE_SIZE
+        val page = try {
+            conversationPage(scope, request.session, before = cursor, limit = limit)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) {
+            // An unreadable older turn can hide newer hits in this batch. Recover only up to the gap.
+            if (limit == 1) break
+            singleReadsLeft = limit
+            continue
+        }
+        if (singleReadsLeft > 0) singleReadsLeft--
         for (raw in page.turns.asReversed()) {
-            currentCoroutineContext().ensureActive()
-            if (!seen.add(raw.changeId)) continue
+            context.ensureActive()
+            if (!seen.add(raw.changeId)) break@search
             val turn = request.display(raw)
             suspend fun add(text: String?, user: Boolean) {
                 val count = text?.let { pattern.scan(it) } ?: 0
@@ -180,9 +197,16 @@ internal suspend fun StudioTaskStore.findInConversation(
             add(turn.task, true)
             add(turn.reply, false)
         }
+        if (page.incomplete || page.turns.isEmpty()) break
         cursor = page.before
-    } while (cursor != null && cursor !in seen)
-    return StudioFindIndex(groups)
+        if (cursor == null) {
+            complete = request.changeId in seen
+            break
+        }
+        if (cursor in seen) break
+    }
+    context.ensureActive()
+    return StudioFindIndex(groups, incomplete = !complete)
 }
 
 internal fun StudioTaskStore.readFindTurn(
