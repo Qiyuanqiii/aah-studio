@@ -70,7 +70,11 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             find(mark)
             assertFalse(current().any { it.matches(unmark) })
             back()
+            // Save destinations is a dialog; the question's actions live in a separate popup.
+            // Observe that popup before sending Back again, not merely an idle accessibility queue.
+            find(app.getString(R.string.studio_message_edit)) { it.control()?.isClickable == true }
             back()
+            find(app.getString(R.string.studio_home_task_input)) { it.control()?.isEditable == true }
             openMessage(ISOLATED_REPLY)
             click(save)
             find(unmark)
