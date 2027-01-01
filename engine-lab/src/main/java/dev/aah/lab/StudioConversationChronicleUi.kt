@@ -265,18 +265,26 @@ internal fun StudioInlineWorkHistory(
     var loading by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     val latest by rememberUpdatedState(head.page)
-    val page = paging.page ?: head.page ?: paging.recoveredHead
-    val live = paging.page == null
-    if (head.page != null && paging.recoveredHead != null) SideEffect { paging = StudioWorkPaging() }
+    val page = paging.visible(head.page)
+    val live = paging.followsLive
+    // Only release a freshly read page once the displayed head actually matches it. A different
+    // non-null cached page could be older, or could already have moved beyond an unread range.
+    if (paging.canRelease(head.page)) {
+        val observed = paging
+        SideEffect { if (paging === observed) paging = StudioWorkPaging() }
+    }
 
-    fun move(earlier: Boolean) {
+    fun move(earlier: Boolean, retry: Boolean = false) {
         if (loading || page == null) return
         loading = true
         failed = false
         scope.launch {
             try {
-                paging = if (earlier) paging.earlier(page, readPage)
-                    else paging.later({ latest }, readPage)
+                paging = when {
+                    retry -> paging.retry({ latest }, readPage)
+                    earlier -> paging.earlier(page, readPage)
+                    else -> paging.later({ latest }, readPage)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -289,6 +297,12 @@ internal fun StudioInlineWorkHistory(
 
     val work = if (live) reconcileWorkHead(page, preview.currentWorkAttempt(actualAttempt))
         else page?.attempts.orEmpty()
+    if (paging.incomplete) {
+        Text(stringResource(R.string.studio_public_work_partial_page), style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { move(earlier = false, retry = true) }, enabled = !loading) {
+            Text(stringResource(R.string.studio_public_work_retry_page))
+        }
+    }
     if (failed || (live && page == null && head.unavailable)) {
         Text(stringResource(R.string.studio_public_work_work_unavailable), style = MaterialTheme.typography.bodySmall)
     } else if (loading || (page == null && work.isEmpty())) {
@@ -296,7 +310,7 @@ internal fun StudioInlineWorkHistory(
     }
     StudioChroniclePager(
         onEarlier = if (page?.before != null) { { move(earlier = true) } } else null,
-        onLater = if (!live) { { move(earlier = false) } } else null,
+        onLater = if (paging.hasNewer(head.page)) { { move(earlier = false) } } else null,
         earlier = stringResource(R.string.studio_public_work_earlier_steps),
         later = stringResource(R.string.studio_public_work_later_steps),
     )
