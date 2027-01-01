@@ -226,7 +226,9 @@ internal class StudioConversationLedger(private val root: File) {
     ): StudioConversationPage {
         val session = session(scope, sessionId)
         val count = limit.coerceIn(1, 32)
-        val latest = turnHead(session, preserveSearchHead)
+        // An explicit continuation already supplies its starting turn; it needs no fallback scan.
+        val policy = if (preserveSearchHead || before != null) TurnHeadPolicy.INDEXED else TurnHeadPolicy.READABLE
+        val latest = turnHead(session, policy)
         // A known selected turn anchors the chronicle to what happened before it.
         // Its absent previous link means first turn, not "fall back to the latest".
         val anchor = if (before == null) excludeChangeId?.let { turn(session, it).readLedger() } else null
@@ -341,15 +343,14 @@ internal class StudioConversationLedger(private val root: File) {
         }
     }
 
-    private fun turnHead(directory: File, preserveSearchHead: Boolean = false): String? {
+    // How to use a current-format index whose turn is temporarily missing.
+    private enum class TurnHeadPolicy { REPAIR, INDEXED, READABLE }
+
+    private fun turnHead(directory: File, policy: TurnHeadPolicy = TurnHeadPolicy.REPAIR): String? {
         directory.replayLedger()
         val head = File(directory, "head.json")
-        val indexed = head.readLedger()
-        indexed?.takeIf { it.positiveInt("links") == LEDGER_LINK_VERSION }?.ledgerText("changeId")
-            // A missing indexed turn makes search incomplete. Rebuilding here would move the
-            // head backwards and prevent a later retry from seeing the restored turn.
-            ?.takeIf { preserveSearchHead || turn(directory, it).isFile }?.let { return it }
-        // Rebuild once for pre-journal indexes and only on index loss afterwards.
+        val indexedId = head.readLedger()?.takeIf { it.positiveInt("links") == LEDGER_LINK_VERSION }?.ledgerText("changeId")
+        if (indexedId != null && (policy == TurnHeadPolicy.INDEXED || turn(directory, indexedId).isFile)) return indexedId
         val candidates = directory.listFiles().orEmpty().filter { it.isFile && turnName.matches(it.name) }.mapNotNull { file ->
             val body = file.readLedger() ?: return@mapNotNull null
             val id = body.ledgerText("changeId")?.takeIf { turn(directory, it).name == file.name } ?: return@mapNotNull null
@@ -358,7 +359,9 @@ internal class StudioConversationLedger(private val root: File) {
         val precedents = candidates.mapNotNullTo(hashSetOf()) { it.second }
         val latest = candidates.filterNot { it.first in precedents }
             .maxWithOrNull(compareBy({ it.third }, { it.first }))?.first ?: return null
-        head.writeLedger(turnIndex(latest))
+        // A readable older turn is a temporary display fallback, not a replacement for the indexed
+        // turn. Keep the pointer for retry; missing/legacy indexes and writer repairs still persist.
+        if (indexedId == null || policy == TurnHeadPolicy.REPAIR) head.writeLedger(turnIndex(latest))
         return latest
     }
 
