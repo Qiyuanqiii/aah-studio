@@ -397,6 +397,73 @@ class StudioCodeFieldTest {
         }
     }
 
+    @Test fun activeCompositionOwnsReplacementEvenAfterSeparateRangeSelection() {
+        for ((caret, remove) in listOf(3 to backspace, 1 to forwardDelete)) {
+            for (length in 1..2) for (reverse in listOf(false, true)) {
+                for (finish in listOf(false, true)) for (composing in listOf(false, true)) {
+                    val trace = CorrectionTrace("a\r\nbcd", caret)
+                    trace.send(remove)
+                    val rawStart = trace.source.text.length
+                    val visibleStart = trace.expected.text.length
+                    trace.send(SetSelectionCommand(rawStart, rawStart), SetSelectionCommand(visibleStart, visibleStart))
+                    trace.send(SetComposingTextCommand("ni", 1))
+                    fun selected(at: Int) = if (reverse) SetSelectionCommand(at + length, at)
+                        else SetSelectionCommand(at, at + length)
+                    trace.send(selected(rawStart), selected(visibleStart))
+                    if (finish) trace.send(FinishComposingTextCommand())
+                    if (composing) {
+                        trace.send(SetComposingTextCommand("hao", 1))
+                        trace.send(CommitTextCommand("你", 1))
+                    } else {
+                        trace.send(CommitTextCommand("你", 1))
+                    }
+                    val suffix = if (finish && length == 1) "i" else ""
+                    assertEquals(TextFieldValue("abcd你" + suffix, TextRange(5)), trace.expected)
+                }
+            }
+        }
+    }
+
+    @Test fun separatelyDisplayedSelectionUsesWholeCrlfAndSurrogateBoundariesWhenReplaced() {
+        for ((caret, remove) in listOf(3 to backspace, 1 to forwardDelete)) {
+            for (reverse in listOf(false, true)) for (replacement in listOf("", "界", "🚀")) {
+                fun selected(a: Int, b: Int) = if (reverse) SetSelectionCommand(b, a) else SetSelectionCommand(a, b)
+                val crlf = CorrectionTrace("p\r\nqX\r\nz", caret)
+                crlf.send(remove)
+                // The second raw endpoint is inside CRLF. The displayed selection contains only X.
+                crlf.send(selected(3, 5), selected(2, 3))
+                crlf.send(CommitTextCommand(replacement, 1))
+                assertEquals(TextFieldValue("pq" + replacement + "\r\nz", TextRange(2 + replacement.length)), crlf.expected)
+
+                val emoji = CorrectionTrace("a\r\n🚀文", caret)
+                emoji.send(remove)
+                // The stale endpoint splits 🚀; the selection shown to the user ends before it.
+                emoji.send(selected(0, 3), selected(0, 1))
+                emoji.send(CommitTextCommand(replacement, 1))
+                assertEquals(TextFieldValue(replacement + "🚀文", TextRange(replacement.length)), emoji.expected)
+                emoji.send(SetComposingTextCommand("ni", 1))
+                emoji.send(CommitTextCommand("你", 1))
+            }
+        }
+    }
+
+    @Test fun unchangedStaleTextDoesNotProveAnIdenticalPasteOccurred() {
+        fun after(command: EditCommand): Pair<TextFieldValue, TextFieldValue> {
+            val initial = TextFieldValue("a\r\nb", TextRange(3))
+            val ime = EditProcessor().also { it.reset(initial, null) }
+            val edits = StudioCodeEdits(initial)
+            edits.apply(ime.apply(listOf(backspace)))
+            edits.apply(ime.apply(listOf(SetSelectionCommand(0, 3))))
+            val raw = ime.apply(listOf(command))
+            return raw to edits.apply(raw)
+        }
+        // BasicTextField supplies identical snapshots for these two histories. Never
+        // infer a paste from a selection-only callback and resurrect the deleted break.
+        val collapse = after(SetSelectionCommand(3, 3))
+        assertEquals(collapse, after(CommitTextCommand("a\rb", 1)))
+        assertEquals(TextFieldValue("ab", TextRange(2)), collapse.second)
+    }
+
     @Test fun directionalDeletionAfterRelativeCommitUsesDisplayedCaret() {
         for (compose in listOf(false, true)) {
             val backward = CorrectionTrace("az\r\nb", 4)

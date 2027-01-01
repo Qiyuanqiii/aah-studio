@@ -419,17 +419,24 @@ internal class StudioCodeEdits(initial: TextFieldValue) {
     // already contain that exact corresponding selection, not after a guessed batch.
     private fun replacementAfterCorrection(next: TextFieldValue): CodeEditReplay? {
         if (!next.selection.collapsed) return null
-        val explicit = !raw.selection.collapsed && raw.composition == null && accepted.composition == null &&
-            mapOffset(raw.selection.start) == accepted.selection.start &&
-            mapOffset(raw.selection.end) == accepted.selection.end &&
-            (accepted.selection.collapsed || raw.selection.reversed == accepted.selection.reversed)
-        if (!explicit && (!raw.selection.collapsed || !accepted.selection.collapsed)) return null
-        // Without a composition or verified selection the only replacement is an insertion.
-        // Directional deletions use the more conservative range-mapping rule below.
-        if (!explicit && raw.composition == null && next.text.length <= raw.text.length) return null
+        if ((raw.composition == null) != (accepted.composition == null)) return null
+        val explicit = raw.composition == null && !raw.selection.collapsed
+        if (explicit) {
+            // Use the very same mapping as the separately delivered selection. A UTF-16
+            // endpoint inside a CRLF or a supplementary character snaps to its start.
+            if (position(raw.selection.start) != accepted.selection.start ||
+                position(raw.selection.end) != accepted.selection.end ||
+                !accepted.selection.collapsed && raw.selection.reversed != accepted.selection.reversed) return null
+        } else if (raw.composition == null &&
+            (!accepted.selection.collapsed || next.text.length <= raw.text.length)) {
+            // Without a composition or verified selection, only an insertion can replay here.
+            return null
+        }
+        // While composing, CommitText/SetComposingText replace the composing region,
+        // not the selection inside (or outside) it. Verify that region and the surrounding
+        // unchanged text below; finishing the composition re-enables selected replacement.
         val oldSpan = raw.composition ?: raw.selection
         val target = accepted.composition ?: accepted.selection
-        if ((raw.composition == null) != (accepted.composition == null)) return null
 
         val start = oldSpan.min
         val suffix = raw.text.length - oldSpan.max
