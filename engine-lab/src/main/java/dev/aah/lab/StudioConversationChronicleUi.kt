@@ -98,12 +98,12 @@ internal fun StudioHistoricalConversation(
         produceState(StudioArchiveLoad<StudioConversationPage>()) {
             value = try {
                 val mark = reader.initial
+                val history = loadStudioHistoryPage(requested, mark, reader.latest, source::turns)
                 if (requested == null && mark != null) {
-                    val restored = mark.restoreCursors(reader.latest, source::turns)
-                    reader.acceptRestoredPage(restored)
-                    if (reader.requestedCursors == null && restored.cursors.isNotEmpty()) onReadingArchive()
-                    restored.archiveLoad()
-                } else StudioArchiveLoad(page = source.turns(requested?.lastOrNull()))
+                    reader.acceptRestoredPage(history)
+                    if (reader.requestedCursors == null && history.cursors.isNotEmpty()) onReadingArchive()
+                }
+                history.archiveLoad()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

@@ -129,7 +129,8 @@ internal class StudioConversationReader(
 
     fun sample(current: ReadingSample, previous: ReadingSample?) {
         val (y, end, scrolling, running) = current
-        if (end == Int.MAX_VALUE || width <= 0) return
+        // A navigation can invalidate the page before Compose cancels the old sampling effect.
+        if (!historyReady || end == Int.MAX_VALUE || width <= 0) return
         val old = position
         if (old != null && old.cursors == cursors && old.section == section(old.turn) &&
             !current.movedSince(previous)) {

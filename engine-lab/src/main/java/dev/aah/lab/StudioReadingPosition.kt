@@ -65,13 +65,24 @@ internal data class StudioReadingPosition(
 internal data class StudioHistoryPage(
     val cursors: List<String>,
     val page: StudioConversationPage,
-    val needsRetry: Boolean = false,
+    // A readable suffix can contain the anchor without confirming all rows on its page.
+    val needsRetry: Boolean = page.incomplete,
 ) {
     fun restoredPosition(mark: StudioReadingPosition, latest: String): StudioReadingPosition? = when {
         needsRetry -> mark // The visible fallback is not a new reading position.
         mark.turn == latest || page.turns.any { it.changeId == mark.turn } -> mark.copy(cursors = cursors)
         else -> null
     }
+}
+
+// An explicit page (even the empty path) takes precedence over restoring the saved anchor.
+internal suspend fun loadStudioHistoryPage(
+    requested: List<String>?, mark: StudioReadingPosition?, latest: String,
+    read: suspend (String?) -> StudioConversationPage,
+): StudioHistoryPage {
+    if (requested == null && mark != null) return mark.restoreCursors(latest, read)
+    val path = requested.orEmpty()
+    return StudioHistoryPage(path, read(path.lastOrNull()))
 }
 
 // Appending a turn shifts every page boundary, including the one before the first saved cursor.

@@ -56,4 +56,54 @@ class StudioHistoryRestoreRegressionTest {
         assertFalse(exhausted.needsRetry)
         assertNull(exhausted.restoredPosition(gone, "5"))
     }
+
+    @Test fun aPartialPageCanLocateAnAnchorWithoutConfirmingItsReadingPosition() = runBlocking {
+        val row = StudioConversationTurn("3", "Q", "A", StudioTaskStatus.COMPLETED, false)
+        val first = StudioConversationPage(listOf(row.copy(changeId = "4")), "3")
+        val older = StudioConversationPage(listOf(row), null)
+        // A broken first row leaves the current turn visible by itself. A broken link
+        // after a readable older row can still leave the saved historical turn on screen.
+        for (current in listOf(true, false)) {
+            val saved = middle.copy(turn = if (current) "5" else "3", seen = "2",
+                cursors = if (current) emptyList() else listOf("obsolete"), section = 2)
+            val path = if (current) emptyList() else listOf("3")
+            val partial = if (current) StudioConversationPage(emptyList(), null, incomplete = true)
+                else older.copy(incomplete = true)
+            val result = saved.restoreCursors("5") { if (current || it != null) partial else first }
+            assertEquals(path, result.cursors)
+            assertSame(partial, result.archiveLoad().page)
+            assertTrue(result.archiveLoad().unavailable)
+            assertFalse(result.archiveLoad().ready)
+            assertSame(saved, result.restoredPosition(saved, "5"))
+            val recovered = saved.restoreCursors("5") { if (it == null) first else older }
+            assertTrue(recovered.archiveLoad().ready)
+            assertEquals(saved.copy(cursors = path), recovered.restoredPosition(saved, "5"))
+        }
+    }
+
+    @Test fun freshAndExplicitPagesKeepReadableRowsWithoutStartingTracking() = runBlocking {
+        val row = StudioConversationTurn("3", "Q", "A", StudioTaskStatus.COMPLETED, false)
+        // An unmarked first visit can return either an incomplete empty page or a truly empty history.
+        // A non-null request overrides even a valid saved mark and retains any readable rows.
+        for (path in listOf(null, emptyList(), listOf("4", "3"))) {
+            val rows = if (path == null) emptyList() else listOf(row)
+            val partial = StudioConversationPage(rows, null, incomplete = true)
+            val complete = partial.copy(incomplete = false)
+            val saved = if (path == null) null else middle
+            val reads = mutableListOf<String?>()
+            suspend fun load(page: StudioConversationPage) = loadStudioHistoryPage(path, saved, "5") {
+                reads += it
+                page
+            }
+            val result = load(partial)
+            assertEquals(path.orEmpty(), result.cursors)
+            assertSame(partial, result.archiveLoad().page)
+            assertTrue(result.archiveLoad().unavailable)
+            assertFalse(result.archiveLoad().ready)
+            val recovered = load(complete)
+            assertSame(complete, recovered.archiveLoad().page)
+            assertTrue(recovered.archiveLoad().ready)
+            assertEquals(listOf(path?.lastOrNull(), path?.lastOrNull()), reads)
+        }
+    }
 }
