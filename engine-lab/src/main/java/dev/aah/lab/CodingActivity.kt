@@ -317,6 +317,8 @@ open class CodingActivity : ComponentActivity() {
                 }
                 fun cancelTask() { (if (agentPrompt != null) activeTask?.record else liveRecord)?.let { queue.cancel(it.changeId) } }
                 var libraryPage by rememberSaveable { mutableStateOf<String?>(null) }
+                // Both layouts share the filter until the task panel closes, even when the detail ID changes.
+                var taskTab by rememberSaveable(center != null) { mutableStateOf<Int?>(null) }
                 val panel = center?.let { StudioPage.TASKS to it } ?: libraryPage?.let { StudioPage.LIBRARY to it }
                 val focus = LocalFocusManager.current
                 val keyboard = LocalSoftwareKeyboardController.current
@@ -863,7 +865,8 @@ open class CodingActivity : ComponentActivity() {
                 }
                 val overlays: @Composable (Pair<StudioPage, String>) -> Unit = { displayed ->
                     if (displayed.first == StudioPage.TASKS) {
-                        TaskCenter(queue, records, displayed.second, select = { center = it }, close = { center = null },
+                        TaskCenter(queue, records, displayed.second, tab = taskTab, onTabChange = { taskTab = it },
+                            select = { center = it }, close = { center = null },
                             version = { libraryPage = it; center = null },
                             notifications = { launchWallpaperPermission { notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS) } },
                             open = ::openTaskConversation, composeTask = {
