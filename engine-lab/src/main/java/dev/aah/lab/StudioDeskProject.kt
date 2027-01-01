@@ -211,6 +211,21 @@ private fun DeskOpenProject(enabled: Boolean, select: () -> Unit, create: () -> 
     }
 }
 
+internal fun recentDeskBuilds(records: List<StudioTaskRecord>, currentProject: String?): List<StudioTaskRecord> {
+    if (currentProject == null) return emptyList()
+    return records.filter { record ->
+        val run = record.run ?: return@filter false
+        val projects = record.projects
+        if (projects == null) {
+            record.target == currentProject && (run.kind == RunKind.BUILD || run.fact("apk") != null)
+        } else {
+            val root = projects.primary.takeIf { it.uri == currentProject }
+                ?: projects.secondary.singleOrNull { it.uri == currentProject } ?: return@filter false
+            run.fact(crossProjectFact(root.id, "apk")) != null
+        }
+    }.sortedByDescending { it.updatedAtMillis }.take(3)
+}
+
 @Composable
 internal fun DeskBuild(
     project: ProjectSession, enabled: Boolean, screenshot: BuildScreenshot,

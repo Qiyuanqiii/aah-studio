@@ -949,10 +949,7 @@ open class CodingActivity : ComponentActivity() {
                                     buildSigned = ::buildManuallySigned, install = ::install, export = ::export, verify = ::prepareUiCheck,
                                     createProject = ::beginProject, onGradle = gradleJobs,
                                     builds = remember(records, currentProject) {
-                                        records.filter { item ->
-                                            currentProject != null && item.target == currentProject &&
-                                                (item.run?.kind == RunKind.BUILD || item.run?.fact("apk") != null)
-                                        }.sortedByDescending { it.updatedAtMillis }.take(3)
+                                        recentDeskBuilds(records, currentProject)
                                     }, onTask = { center = it })
                             }
                         }
