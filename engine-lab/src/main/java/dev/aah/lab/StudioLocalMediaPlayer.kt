@@ -110,14 +110,15 @@ internal fun StudioLocalMediaPlayer(media: StudioLocalMedia, modifier: Modifier 
             if (state.failed) Text(LOCAL_PLAYBACK_ERROR, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
         }
         if (state.ready) {
+            val displayPosition = mediaDisplayPosition(state.position, state.duration, drag)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 StudioButton(onClick = controller::toggle) { Text(if (state.playing) "暂停" else "播放") }
-                Text("${mediaTime(state.position)} / ${mediaTime(state.duration)}",
+                Text("${mediaTime(displayPosition)} / ${mediaTime(state.duration)}",
                     style = MaterialTheme.typography.labelLarge, fontFamily = FontFamily.Monospace)
             }
             if (state.duration > 0) Slider(
-                value = (drag ?: state.position.toFloat()).coerceIn(0f, state.duration.toFloat()),
+                value = displayPosition.toFloat(),
                 onValueChange = { drag = it },
                 onValueChangeFinished = {
                     drag?.let { controller.seek(it.toInt()) }
@@ -142,6 +143,9 @@ private data class LocalPlaybackStatus(
     val videoHeight: Int = 0,
     val notice: String? = null,
 )
+
+internal fun mediaDisplayPosition(position: Int, duration: Int, drag: Float?): Int =
+    (drag?.toInt() ?: position).coerceIn(0, duration.coerceAtLeast(0))
 
 private fun mediaTime(milliseconds: Int): String {
     val seconds = milliseconds.coerceAtLeast(0) / 1000
