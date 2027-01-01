@@ -8,6 +8,8 @@
     <string name="studio_find_match_count">第 %1$d 处，共 %2$d 处</string>
     <string name="studio_find_empty">搜索这段对话中的提问和 AAH 回复</string>
     <string name="studio_find_no_results">当前对话中没有匹配的内容</string>
+    <string name="studio_find_incomplete">部分消息无法读取，点此重试</string>
+    <string name="studio_find_partial_retry">结果不全，重试</string>
     <string name="studio_find_read_failed">读取失败，点此重试</string>
     <string name="studio_find_updated">消息已更新，重新搜索</string>
     <string name="studio_find_question">我的提问</string>
