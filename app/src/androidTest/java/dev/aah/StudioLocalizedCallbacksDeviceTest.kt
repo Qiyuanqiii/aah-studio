@@ -180,6 +180,26 @@ class StudioLocalizedCallbacksDeviceTest : StudioUiFixture() {
             // Here the private presentation language is deliberately opposite the Activity.
             val composerLabel = if (hostEnglish) "任务指令" else "Task instructions"
             verifyMixedNativeSelection(hostEnglish, composerLabel)
+
+            assertArrayEquals(original, file.readBytes())
+            fixture.getJSONObject(0).put("title", "x".repeat(257))
+            val mixed = fixture.toString().encodeToByteArray()
+            file.writeBytes(mixed)
+            withStudio(phone = true, composerDescription = composerLabel) {
+                click(if (hostEnglish) "提示词收藏夹" else "Prompt library")
+                click(if (hostEnglish) "导入导出" else "Import & export")
+                find("0 / 1")
+                click(if (hostEnglish) "全选可导出项" else "Select all eligible")
+                find("1 / 1")
+                assertTrue(radio("Keep this").chosen())
+                val blocked = radio(if (hostEnglish) "标题不能为空，且最多为 256 个 UTF-16 单元。"
+                    else "The title cannot be blank or exceed 256 UTF-16 units.")
+                assertFalse(blocked.isEnabled)
+                assertFalse(blocked.chosen())
+                capture("mixed-prompt-transfer-${if (hostEnglish) "zh" else "en"}")
+            }
+            assertArrayEquals(mixed, file.readBytes())
+
             file.writeBytes(malformed)
             withStudio(phone = true, composerDescription = composerLabel) {
                 assertEquals("The resumed Activity must retain the host language", expectedHostError, resumedActivityError())
