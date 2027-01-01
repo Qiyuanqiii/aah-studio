@@ -3,6 +3,7 @@ package dev.aah.lab
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StudioCssAssetTokensTest {
@@ -27,6 +28,30 @@ class StudioCssAssetTokensTest {
         assertFalse(result.incomplete)
         assertArrayEquals(outer, result.assets.asset("styles/a&b.css")?.open()?.readBytes())
         assertArrayEquals(inner, result.assets.asset("styles/theme.css")?.open()?.readBytes())
+    }
+
+    @Test fun compactQuotedImportsResolveRelativeToEachStylesheet() {
+        val html = """<style>@import"css/site.css";/* @import'comment.css'; */</style>"""
+        val theme = """@IMPORT"../palette.css";p::before{content:'@import"caption.css"'}"""
+        val palette = "body{color:navy}".toByteArray()
+        val files = mapOf(
+            "demo/css/site.css" to """@import'theme/dark.css';@imported"typo.css";""".toByteArray(),
+            "demo/css/theme/dark.css" to theme.toByteArray(),
+            "demo/css/palette.css" to palette,
+        )
+        val seen = mutableListOf<String>()
+        val result = loadStudioWebAssets("demo/index.html", html) { name, _ ->
+            seen += name
+            files[name]
+        }
+        assertEquals(files.keys.toList(), seen)
+        assertFalse(result.incomplete)
+        assertArrayEquals(palette, result.assets.asset("css/palette.css")?.open()?.readBytes())
+
+        val missing = loadStudioWebAssets("demo/index.html", html) { name, _ ->
+            if (name == "demo/css/palette.css") null else files[name]
+        }
+        assertTrue(missing.incomplete)
     }
 
     @Test fun embeddedOrRepeatedBomRemainsPartOfACssName() {
