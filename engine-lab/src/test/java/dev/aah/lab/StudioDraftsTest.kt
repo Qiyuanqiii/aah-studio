@@ -151,33 +151,58 @@ class StudioDraftsTest {
         val store = StudioTaskStore(temp.root.resolve("tasks.json"))
         fun save(title: String) = store.save(StudioTaskRecord(scope, title).complete("reply", scope))
         val good = save("Readable")
-        val bad = save("Temporarily unreadable")
+        val earlier = save("Earlier turn")
+        val bad = store.save(earlier.forNext("Temporarily unreadable", scope, false).complete("reply", scope))
         repeat(25) { save("Newer $it") }
-        val records = listOf(good, bad, StudioTaskRecord(scope, "No owner", sessionId = "missing"))
+        val noOwner = StudioTaskRecord(scope, "No owner", sessionId = "missing")
+        val records = listOf(good, bad, noOwner)
         for (record in records) saved[draftKey(namespace, record.sessionId)] = StudioDraft("draft").encode()
         val recent = store.recent(scope)
         assertTrue(recent.none { it.sessionId in records.map { record -> record.sessionId } })
         val drafts = open()
-        suspend fun load() = drafts.loadDraftBox(scope, recent, records) { store.draftSummary(scope, it) }
+        // The earlier archived turn keeps this session discoverable even if its indexed entry is damaged.
+        suspend fun load() = drafts.loadDraftBox(scope, recent, store.tasks() + noOwner) { store.draftSummary(scope, it) }
         val healthy = setOf(good.sessionId, bad.sessionId)
-        val before = load()
-        assertEquals(healthy, before.entries.map { it.sessionId }.toSet())
-        assertNull(before.readFailure)
+        val storedDrafts = saved.toMap()
+        suspend fun assertReadable() {
+            val snapshot = load()
+            assertEquals(healthy, snapshot.entries.map { it.sessionId }.toSet())
+            assertNull(snapshot.readFailure)
+        }
+        suspend fun assertPartial() {
+            assertNull(store.conversationFromTask(scope, bad.sessionId)) // Other history callers stay best effort.
+            val snapshot = load()
+            assertEquals(listOf(good.sessionId), snapshot.entries.map { it.sessionId })
+            assertTrue(snapshot.readFailure is java.io.IOException)
+            assertNull(snapshot.readFailure?.message)
+            assertEquals(storedDrafts, saved)
+        }
+        assertReadable()
 
-        val head = temp.root.resolve("task-history/heads").resolve(studioDigest(bad.sessionId))
+        val archive = temp.root.resolve("task-history")
+        val head = archive.resolve("heads").resolve(studioDigest(bad.sessionId))
         val original = head.readBytes()
-        head.writeText("{") // Simulate one unreadable index in this temporary store.
-        assertNull(store.conversationFromTask(scope, bad.sessionId)) // Other history callers stay best effort.
-        val partial = load()
-        assertEquals(listOf(good.sessionId), partial.entries.map { it.sessionId })
-        assertTrue(partial.readFailure is java.io.IOException)
-        assertNull(partial.readFailure?.message)
+        head.writeText("{")
+        assertPartial()
         assertEquals("{", head.readText())
-        assertEquals(3, saved.size)
+        head.writeText("missing-synthetic-entry")
+        val missing = load()
+        assertEquals(listOf(good.sessionId), missing.entries.map { it.sessionId })
+        assertNull(missing.readFailure)
         head.writeBytes(original)
-        val recovered = load()
-        assertNull(recovered.readFailure)
-        assertEquals(healthy, recovered.entries.map { it.sessionId }.toSet())
+        assertReadable()
+
+        val entry = archive.resolve("${studioDigest(bad.changeId)}.json")
+        for (file in listOf(head, entry)) {
+            val bytes = file.readBytes()
+            assertTrue(file.delete())
+            assertTrue(file.mkdir())
+            assertPartial()
+            assertTrue(file.isDirectory) // Reading the inbox must not replace or remove it.
+            assertTrue(file.delete())
+            file.writeBytes(bytes)
+            assertReadable()
+        }
     }
 
     @Test fun draftCandidatesAreScopedDeduplicatedAndCheckedBeforeListing() = runBlocking {

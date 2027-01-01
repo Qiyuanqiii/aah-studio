@@ -374,7 +374,7 @@ internal class StudioTaskStore @JvmOverloads constructor(
     }
 
     private fun conversationOwner(
-        scope: StudioTaskScope, sessionId: String, onArchiveReadFailure: (Exception) -> Unit = {},
+        scope: StudioTaskScope, sessionId: String, onArchiveReadFailure: ((Exception) -> Unit)? = null,
     ): ColdOwner? {
         fun Sessions.current() = records.firstOrNull { it.sessionId == sessionId }
         synchronized(lock) {
@@ -397,11 +397,17 @@ internal class StudioTaskStore @JvmOverloads constructor(
     private data class ColdOwner(val task: StudioTaskRecord, val alias: String? = null)
 
     private fun archivedConversation(
-        scope: StudioTaskScope, sessionId: String, state: Sessions, onReadFailure: (Exception) -> Unit = {},
-    ): ColdOwner? = historyBestEffort(onReadFailure) {
+        scope: StudioTaskScope, sessionId: String, state: Sessions, onReadFailure: ((Exception) -> Unit)? = null,
+    ): ColdOwner? = historyBestEffort(onReadFailure ?: {}) {
+        fun File.isIndexedFile(): Boolean {
+            if (isFile) return true
+            // Only the draft inbox distinguishes damaged metadata from an absent owner.
+            if (onReadFailure != null && exists()) throw IOException()
+            return false
+        }
         val head = archiveHead(sessionId)
         if (head.exists()) {
-            if (!head.isFile) return null
+            if (!head.isIndexedFile()) return null
             val value = head.readText()
             // The original index is just the opaque change ID; keep accepting it unchanged.
             val meta = if (value.startsWith("{") && !archiveEntry(value).isFile)
@@ -409,7 +415,7 @@ internal class StudioTaskStore @JvmOverloads constructor(
             if (meta != null && meta.text("version") != "1") return null
             val id = meta?.let { it.text("changeId") ?: return null } ?: value
             val entry = archiveEntry(id)
-            if (!entry.isFile) return null
+            if (!entry.isIndexedFile()) return null
             return Json.parseToJsonElement(entry.readText()).jsonObject.toRecord().takeIf {
                 it.changeId == id && it.sessionId == sessionId && it.scope == scope
             }?.let { ColdOwner(it, meta?.text("alias")) }
