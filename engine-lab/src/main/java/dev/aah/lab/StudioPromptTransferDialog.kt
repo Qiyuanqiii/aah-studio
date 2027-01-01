@@ -31,6 +31,7 @@ private val PromptTransferIssue.messageRes: Int
         PromptTransferIssue.TITLE -> R.string.studio_transfer_invalid_title
         PromptTransferIssue.CATEGORY -> R.string.studio_transfer_invalid_category
         PromptTransferIssue.BODY -> R.string.studio_transfer_invalid_body
+        PromptTransferIssue.ENCODING -> R.string.studio_transfer_invalid_encoding
         PromptTransferIssue.COUNT -> R.string.studio_transfer_count_limit
         PromptTransferIssue.SIZE -> R.string.studio_transfer_size_limit
         PromptTransferIssue.FORMAT -> R.string.studio_transfer_format_error

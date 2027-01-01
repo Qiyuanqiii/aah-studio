@@ -24,6 +24,7 @@
     <string name="studio_transfer_invalid_title">标题不能为空，且最多为 %1$d 个 UTF-16 单元。</string>
     <string name="studio_transfer_invalid_category">分类最多为 %1$d 个 UTF-16 单元。</string>
     <string name="studio_transfer_invalid_body">正文不能为空，且最多为 %1$d 个 UTF-16 单元。</string>
+    <string name="studio_transfer_invalid_encoding">这条提示词含有无效字符，请修改后再导出。</string>
     <string name="studio_transfer_count_limit">每份文件需要包含 1 至 %1$d 条提示词，请分批操作。</string>
     <string name="studio_transfer_size_limit">文件超过 2 MiB，请分批操作。</string>
     <string name="studio_transfer_format_error">请选择 AAH 导出的提示词 JSON 文件。</string>

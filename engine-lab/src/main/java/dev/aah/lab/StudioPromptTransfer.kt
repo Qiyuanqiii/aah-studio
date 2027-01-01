@@ -11,7 +11,7 @@ internal const val MAX_PROMPT_TRANSFER_TITLE = 256
 internal const val MAX_PROMPT_TRANSFER_CATEGORY = 80
 private const val FORMAT = "aah-prompts-v1"
 
-internal enum class PromptTransferIssue { TITLE, CATEGORY, BODY, COUNT, SIZE, FORMAT }
+internal enum class PromptTransferIssue { TITLE, CATEGORY, BODY, ENCODING, COUNT, SIZE, FORMAT }
 
 internal class PromptFileError(val issue: PromptTransferIssue) : IllegalArgumentException(issue.name)
 
@@ -23,10 +23,25 @@ private fun checkSize(size: Int) {
     if (size > MAX_BYTES) throw PromptFileError(PromptTransferIssue.SIZE)
 }
 
+// A legacy local JSON escape can decode to an unpaired UTF-16 surrogate.
+// Check without allocating encoded copies of every body when the export picker opens.
+private fun String.hasUnpairedSurrogate(): Boolean {
+    var index = 0
+    while (index < length) {
+        val char = this[index++]
+        if (char.isHighSurrogate()) {
+            if (index == length || !this[index].isLowSurrogate()) return true
+            index++
+        } else if (char.isLowSurrogate()) return true
+    }
+    return false
+}
+
 private fun StudioSavedPrompt.transferIssue(): PromptTransferIssue? = when {
     title.length > MAX_PROMPT_TRANSFER_TITLE || title.isBlank() -> PromptTransferIssue.TITLE
     category.length > MAX_PROMPT_TRANSFER_CATEGORY -> PromptTransferIssue.CATEGORY
     body.length > EngineSession.MAX_TASK_TEXT || body.isBlank() -> PromptTransferIssue.BODY
+    title.hasUnpairedSurrogate() || category.hasUnpairedSurrogate() || body.hasUnpairedSurrogate() -> PromptTransferIssue.ENCODING
     else -> null
 }
 

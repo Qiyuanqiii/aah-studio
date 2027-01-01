@@ -45,6 +45,33 @@ class StudioPromptTransferTest {
         assertEquals(saved, local)
     }
 
+    @Test fun escapedLegacySurrogatesOnlyBlockTheAffectedPrompts() {
+        // These are valid UTF-8 JSON bytes on disk. The local reader accepts the
+        // escapes; the resulting unpaired UTF-16 units cannot be exported as UTF-8.
+        val raw = """
+            [
+              {"id":"healthy","title":"A\uD83D\uDE80","category":"\uD83C\uDF1F","body":"ok\n\uD83D\uDE80","starred":true},
+              {"id":"title","title":"end\uD800","category":"","body":"ok","starred":false},
+              {"id":"category","title":"ok","category":"\uDC00start","body":"ok","starred":false},
+              {"id":"body","title":"ok","category":"","body":"x\uD800\uD801y","starred":false}
+            ]
+        """.trimIndent()
+        val rows = decodeStudioPrompts(raw)
+        val eligibility = promptExportEligibility(rows)
+        assertEquals(setOf("healthy"), eligibility.availableIds)
+        assertEquals(setOf("title", "category", "body"), eligibility.issues.keys)
+        for (row in rows.filter { it.id in eligibility.issues }) {
+            val failure = assertThrows(PromptFileError::class.java) { exportPrompts(listOf(row)) }
+            assertEquals(PromptTransferIssue.ENCODING, failure.issue)
+            assertEquals(failure.issue, eligibility.issues[row.id])
+        }
+
+        val healthy = rows.filter { it.id in eligibility.availableIds }
+        val restored = read(exportPrompts(healthy)).additions.single()
+        assertEquals(StudioSavedPrompt(restored.id, "A🚀", "🌟", "ok\n🚀", true), restored)
+        assertEquals(decodeStudioPrompts(raw), rows)
+    }
+
     @Test fun deduplicatesInsideFileAndAgainstLocalItemsEvenWhenStarChanges() {
         val file = exportPrompts(listOf(template, template.copy(starred = false)))
         assertEquals(1, read(file).skipped)

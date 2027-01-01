@@ -24,6 +24,7 @@
     <string name="studio_transfer_invalid_title">The title cannot be blank or exceed %1$d UTF-16 units.</string>
     <string name="studio_transfer_invalid_category">The category cannot exceed %1$d UTF-16 units.</string>
     <string name="studio_transfer_invalid_body">The prompt text cannot be blank or exceed %1$d UTF-16 units.</string>
+    <string name="studio_transfer_invalid_encoding">This prompt contains an invalid character. Edit it before exporting.</string>
     <string name="studio_transfer_count_limit">Each file must contain 1 to %1$d prompts. Split larger selections into batches.</string>
     <string name="studio_transfer_size_limit">The file exceeds 2 MiB. Split it into smaller batches.</string>
     <string name="studio_transfer_format_error">Choose a prompt JSON file exported by AAH.</string>
