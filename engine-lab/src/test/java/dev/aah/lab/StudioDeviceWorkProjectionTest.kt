@@ -47,6 +47,42 @@ class StudioDeviceWorkProjectionTest {
         }
     }
 
+    @Test fun ordinarySummaryTracksDurableJUnitFailureAndNewerWorkPastAStaleCheckpoint() {
+        val root = folders.newFolder()
+        val record = StudioTaskRecord(scope, "interrupted test run", run = active)
+        val writer = StudioConversationLedger(root)
+        fun loadHead() = StudioConversationLedger(root)
+            .publicWorkPage(scope, record.sessionId, record.changeId, before = null, limit = 4)
+        val device = row(1, StudioPublicWorkState.SUBMITTED)
+        val pending = StudioPublicWorkStep(2, StudioPublicWorkKind.JUNIT, StudioPublicWorkState.UNCONFIRMED)
+        val checkpoint = StudioPublicWorkAttempt(1, listOf(device, pending))
+        val attempts = listOf(checkpoint)
+        writer.work(record, 1, device)
+        writer.work(record, 1, pending)
+        val live = checkpoint.copy(steps = listOf(device, pending.copy(state = StudioPublicWorkState.RUNNING)))
+        assertEquals(live, currentWorkSummary(listOf(live), 1, loadHead()))
+        assertEquals(checkpoint, currentWorkSummary(attempts, 1, null))
+
+        // The display ledger advances, but the process never writes another checkpoint.
+        val failed = pending.copy(state = StudioPublicWorkState.FAILED, junit = StudioJUnitCounts(7, 2))
+        val later = StudioPublicWorkStep(3, StudioPublicWorkKind.READ_FILE, StudioPublicWorkState.PASSED)
+        for (receipt in listOf(failed, later)) {
+            writer.work(record, 1, receipt)
+            val page = loadHead()
+            val summary = requireNotNull(currentWorkSummary(attempts, 1, page))
+            assertEquals(receipt, summary.steps.last())
+            assertEquals(reconcileWorkHead(page, checkpoint).single(), summary)
+            assertEquals(summary, currentWorkSummary(listOf(live), 1, page))
+            assertEquals(summary, currentWorkSummary(emptyList(), 1, page))
+            assertEquals(device, currentDeviceReceipt(attempts, 1, page, true))
+        }
+
+        val oldPage = loadHead()
+        assertNull(currentWorkSummary(attempts, 2, oldPage))
+        val retry = StudioPublicWorkAttempt(2, listOf(pending))
+        assertEquals(retry, currentWorkSummary(attempts + retry, 2, oldPage))
+    }
+
     @Test fun laterIndexedDeviceAfterStaleSuccessAndMoreThan24OrdinaryRowsWinsColdHead() {
         val root = folders.newFolder()
         val record = StudioTaskRecord(scope, "interrupted later receipt", run = active)
