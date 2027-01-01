@@ -351,7 +351,10 @@ internal class StudioCodeEdits(initial: TextFieldValue) {
             else offsets.clear() // No verified edit or the editor is already synchronized.
         }
         raw = next
-        if (raw == accepted) offsets.clear()
+        if (raw == accepted) {
+            accepted = raw // Keep the editor's snapshot when both sides have fully synchronized.
+            offsets.clear()
+        }
         return accepted
     }
 
@@ -435,16 +438,12 @@ internal class StudioCodeEdits(initial: TextFieldValue) {
         if (end < start || !next.text.regionMatches(0, raw.text, 0, start) ||
             !next.text.regionMatches(end, raw.text, oldSpan.max, suffix) ||
             composing != null && (composing.min != start || composing.max != end)) return null
-        val matching = oldSpan.length == target.length &&
-            raw.text.regionMatches(start, accepted.text, target.min, oldSpan.length)
-        if (!matching) {
-            // A separately selected stale range can be cleared just like a stale
-            // directional deletion. It is not evidence to remove any visible text.
-            if (explicit && end == start && composing == null && next.selection.start == start)
-                return CodeEditReplay(accepted, CodeEditSpan(start, oldSpan.max, 0),
-                    CodeEditSpan(target.min, target.min, 0))
-            return null
-        }
+        // A separately delivered selection identified the displayed range by both endpoints.
+        // Its text need not be verbatim: it can span a corrected break or map only to a caret.
+        // Apply the observed replacement to that visible range, leaving all other corrections
+        // intact. An IME composing region has no such explicit selection evidence.
+        if (!explicit && (oldSpan.length != target.length ||
+                !raw.text.regionMatches(start, accepted.text, target.min, oldSpan.length))) return null
         // A single CommitText/SetComposingText places its cursor at/before the start
         // or at/after the end. A strictly internal cursor proves another operation
         // (for example, a batched SetSelection). Do not replay such a snapshot.

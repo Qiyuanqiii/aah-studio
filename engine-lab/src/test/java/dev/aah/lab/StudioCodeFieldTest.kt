@@ -325,6 +325,78 @@ class StudioCodeFieldTest {
         }
     }
 
+    @Test fun separateSelectAllDeletesVisibleTextEvenWhenStaleAndCorrectedLengthsDiffer() {
+        for ((caret, remove) in listOf(3 to backspace, 1 to forwardDelete)) {
+            for (reverse in listOf(false, true)) {
+                val trace = CorrectionTrace("a\r\nb", caret)
+                trace.send(remove)
+                assertEquals("ab", trace.expected.text)
+                fun all(text: String) = if (reverse) SetSelectionCommand(text.length, 0)
+                    else SetSelectionCommand(0, text.length)
+                trace.send(all(trace.source.text), all(trace.expected.text))
+                trace.send(CommitTextCommand("", 1))
+                assertEquals(TextFieldValue("", TextRange.Zero), trace.expected)
+                // The raw processor has caught up. Subsequent preedit/commit cannot revive the CR.
+                trace.send(SetComposingTextCommand("ni", 1))
+                trace.send(CommitTextCommand("你", 1))
+                assertEquals(TextFieldValue("你", TextRange(1)), trace.expected)
+            }
+        }
+    }
+
+    @Test fun replacingAnExplicitSelectionCrossingOneCorrectionPreservesOtherCorrections() {
+        for (reverse in listOf(false, true)) for (inserted in listOf("", "X", "你🚀")) {
+            val trace = CorrectionTrace("a\r\nbc\r\nd", 3)
+            trace.send(backspace)
+            trace.select('d')
+            trace.send(backspace)
+            assertEquals("a\rbc\rd", trace.source.text)
+            assertEquals("abcd", trace.expected.text)
+            // Select the visible "ab" by separate callbacks before clearing or typing.
+            trace.select(if (reverse) 'c' else 'a', if (reverse) 'a' else 'c')
+            trace.send(CommitTextCommand(inserted, 1))
+            assertEquals(TextFieldValue(inserted + "cd", TextRange(inserted.length)), trace.expected)
+            trace.select('d')
+            trace.send(CommitTextCommand("!", 1))
+            assertEquals(inserted + "c!d", trace.expected.text)
+        }
+    }
+
+    @Test fun clearingOnlyTheResidualSelectionDoesNotDeleteEitherVisibleNeighbour() {
+        for ((caret, remove) in listOf(3 to backspace, 1 to forwardDelete)) {
+            for (reverse in listOf(false, true)) {
+                val trace = CorrectionTrace("a\r\nb", caret)
+                trace.send(remove)
+                trace.send(if (reverse) SetSelectionCommand(2, 1) else SetSelectionCommand(1, 2),
+                    SetSelectionCommand(1, 1))
+                trace.send(CommitTextCommand("", 1))
+                assertEquals(TextFieldValue("ab", TextRange(1)), trace.expected)
+            }
+        }
+    }
+
+    @Test fun everyExplicitRangeAcrossTwoStaleBreaksMatchesTheCorrectedProcessor() {
+        val replacements = listOf(CommitTextCommand("", 1), CommitTextCommand("字", 1),
+            SetComposingTextCommand("ni", 1))
+        for (directions in 0..3) for (from in 0..5) for (to in 0..5) {
+            if (from == to) continue
+            for (replacement in replacements) {
+                val trace = CorrectionTrace("a\r\nb\r\nc", 0)
+                for ((i, marker) in "bc".withIndex()) {
+                    val backward = directions and (1 shl i) != 0
+                    trace.select(marker, adjustment = if (backward) 0 else -2)
+                    trace.send(if (backward) backspace else forwardDelete)
+                }
+                // Raw has two leftover units at indices 1 and 3. The independently
+                // reset processor contains "abc" and shows the projected selection.
+                fun visible(offset: Int) = offset - listOf(1, 3).count { it < offset }
+                trace.send(SetSelectionCommand(from, to), SetSelectionCommand(visible(from), visible(to)))
+                trace.send(replacement)
+                trace.send(CommitTextCommand("好", 1))
+            }
+        }
+    }
+
     @Test fun directionalDeletionAfterRelativeCommitUsesDisplayedCaret() {
         for (compose in listOf(false, true)) {
             val backward = CorrectionTrace("az\r\nb", 4)
