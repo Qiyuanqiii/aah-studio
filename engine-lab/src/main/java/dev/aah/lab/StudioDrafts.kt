@@ -38,7 +38,8 @@ internal data class StudioDraft(val text: String = "", val quote: StudioMessage?
         fun decode(raw: String): StudioDraft? = try {
             val json = Json.parseToJsonElement(raw).jsonObject
             StudioDraft(json.getValue("text").jsonPrimitive.content, json["quote"]?.let {
-                StudioMessage(it.jsonPrimitive.content, json.getValue("fromUser").jsonPrimitive.boolean,
+                val fromUser = requireNotNull(json.getValue("fromUser").jsonPrimitive.booleanOrNull)
+                StudioMessage(it.jsonPrimitive.content, fromUser,
                     json["quoteTurn"]?.jsonPrimitive?.contentOrNull, json["quoteSelection"]?.jsonPrimitive?.booleanOrNull == true)
             })
         } catch (_: IllegalArgumentException) {
