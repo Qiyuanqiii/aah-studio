@@ -2,7 +2,6 @@ package dev.aah.lab
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -104,7 +103,8 @@ private fun DeskProjectDirectory(
     var menu by remember(active) { mutableStateOf(false) }
     fun up() { directory = directory.substringBeforeLast('/', "") }
     BackHandler(enabled = active && !menu && directory.isNotEmpty(), onBack = ::up)
-    Column(Modifier.fillMaxSize().padding(bottom = 6.dp)) {
+    Column(Modifier.fillMaxSize().padding(bottom = 12.dp)
+        .studioGlass(StudioGlassRole.Reader).padding(horizontal = 12.dp, vertical = 6.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val labelSize = MaterialTheme.typography.labelLarge.fontSize
             // Back/settings, two icons and spacing, plus nine label and eight path characters.
@@ -131,11 +131,8 @@ private fun DeskProjectDirectory(
                 Box {
                     StudioIconButton(StudioSymbol.Settings, "目录设置", enabled = enabled,
                         onClick = { menu = true }, modifier = Modifier.studioMenuState(menu && active))
-                    DropdownMenu(
+                    StudioDropdownMenu(
                         expanded = menu && active, onDismissRequest = { menu = false },
-                        shape = MaterialTheme.shapes.large,
-                        containerColor = colors.surface,
-                        border = BorderStroke(1.dp, colors.outlineVariant),
                     ) {
                         StudioMenuItems(listOf(
                             StudioProjectAction(StudioSymbol.FolderOpen, "更换工程", run = select),
@@ -206,8 +203,10 @@ private fun DeskProjectDirectory(
 @Composable
 private fun DeskOpenProject(enabled: Boolean, select: () -> Unit, create: () -> Unit) {
     Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
-        contentAlignment = Alignment.TopCenter) {
-        ProjectEntryActions(enabled, select, create)
+        contentAlignment = Alignment.Center) {
+        Box(Modifier.studioGlass(StudioGlassRole.Reader).padding(16.dp)) {
+            ProjectEntryActions(enabled, select, create)
+        }
     }
 }
 
@@ -225,7 +224,8 @@ internal fun DeskBuild(
     val empty = project.apk == null && builds.isEmpty()
     val alignment = if (empty) Alignment.CenterHorizontally else Alignment.Start
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 2.dp, bottom = 18.dp),
+        Modifier.fillMaxSize().padding(bottom = 12.dp).studioGlass(StudioGlassRole.Reader)
+            .verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = if (empty) Arrangement.Center else Arrangement.Top,
         horizontalAlignment = alignment,
     ) {

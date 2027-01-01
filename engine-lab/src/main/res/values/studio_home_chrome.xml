@@ -7,6 +7,10 @@
     <string name="studio_home_files">文件</string>
     <string name="studio_home_build">构建</string>
     <string name="studio_home_close_nav">关闭导航</string>
+    <string name="studio_dock_move">移动快捷栏</string>
+    <string name="studio_dock_reset">重置快捷栏位置</string>
+    <string name="studio_dock_fold">收起工作台</string>
+    <string name="studio_dock_restore">恢复工作台</string>
     <string name="studio_home_private_workspace">私有工作区</string>
     <string name="studio_home_current_project">当前工程</string>
     <string name="studio_home_new_project">新建工程</string>
@@ -14,6 +18,7 @@
     <string name="studio_home_new_chat">新对话</string>
     <string name="studio_home_resume_new_draft">新对话 · 继续草稿</string>
     <string name="studio_home_recent_chats">最近对话</string>
+    <string name="studio_home_no_recent_chats">还没有最近对话</string>
     <string name="studio_home_search_chat">搜索当前对话</string>
     <string name="studio_home_new_android">新建 Android 工程</string>
     <string name="studio_home_choose_workspace">选择工作区</string>
@@ -51,6 +56,8 @@
     <string name="studio_home_prompts">提示词收藏夹</string>
     <string name="studio_home_bookmarks">消息书签</string>
     <string name="studio_home_task_input">任务指令</string>
+    <string name="studio_home_expand_input">展开输入框</string>
+    <string name="studio_home_collapse_input">收起输入框</string>
     <string name="studio_home_hint_android">描述你想做的 Android 应用</string>
     <string name="studio_home_hint_project">描述要修改的功能</string>
     <string name="studio_home_hint_code">输入开发需求</string>

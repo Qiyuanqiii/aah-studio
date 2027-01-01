@@ -281,7 +281,7 @@ private fun RenameConversation(session: StudioTaskSummary, onDismiss: () -> Unit
     val name = title.trim()
     val count = name.codePointCount(0, name.length)
     val valid = count in 1..120 && name.none { it.isISOControl() }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("重命名对话") },
+    StudioAlertDialog(onDismissRequest = onDismiss, title = { Text("重命名对话") },
         text = {
             Column {
                 OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), singleLine = true,

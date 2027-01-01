@@ -556,7 +556,7 @@ private fun VersionPane(v: StudioVersion, versions: List<StudioVersion>, queue: 
             }
             // Use the page's view: the dialog window closes before the IO operation completes.
             val haptics = rememberStudioActionHaptics(dialog == VersionView.DELETE && enabled, v.id)
-            AlertDialog(onDismissRequest = close, containerColor = colors.surface, title = { Text(title) }, text = {
+            StudioAlertDialog(onDismissRequest = close, title = { Text(title) }, text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("${v.name}   版本 $number   ${studioTime(v.date)}", style = MaterialTheme.typography.titleMedium)
                     when (dialog) {

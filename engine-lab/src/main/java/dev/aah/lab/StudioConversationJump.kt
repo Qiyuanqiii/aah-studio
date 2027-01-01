@@ -73,7 +73,7 @@ internal fun StudioConversationViewport(
         Column(
             Modifier.fillMaxSize().verticalScroll(scroll).then(reader?.contentModifier() ?: Modifier)
                 .padding(vertical = 10.dp, horizontal = 2.dp),
-            verticalArrangement = if (blank) Arrangement.Center else Arrangement.spacedBy(16.dp),
+            verticalArrangement = if (blank) Arrangement.Bottom else Arrangement.spacedBy(16.dp),
             content = content,
         )
         if (!blank && LocalStudioActive.current) key(scroll) {

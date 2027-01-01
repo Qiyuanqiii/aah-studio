@@ -6,7 +6,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -19,9 +18,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -29,10 +28,30 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+
+internal data class StudioToolFrame(val wide: Boolean, val short: Boolean, val margin: Dp) {
+    val floating get() = margin > 0.dp
+    // Keep the phone's 16dp text inset and content breakpoints as the window lifts off the edge.
+    val inset get() = if (wide) 24.dp else 16.dp - margin
+    val verticalMargin get() = if (wide && short) 6.dp else margin
+}
+
+internal fun studioToolFrame(width: Dp, height: Dp, availableHeight: Dp, fullScreen: Boolean): StudioToolFrame {
+    val wide = !fullScreen && width >= 720.dp && height >= 620.dp
+    val short = availableHeight < 340.dp
+    val margin = when {
+        wide -> 24.dp
+        fullScreen || short || width < 320.dp -> 0.dp
+        else -> 8.dp
+    }
+    return StudioToolFrame(wide, short, margin)
+}
 
 @Composable
 internal fun ToolDialogFrame(
@@ -45,8 +64,8 @@ internal fun ToolDialogFrame(
     backEnabled: Boolean = true,
     onRequestDismiss: () -> Unit = onDismiss,
     fullScreen: Boolean = false,
-    navigationBackLabel: String = "返回",
-    dismissLabel: String = "关闭",
+    navigationBackLabel: String = stringResource(R.string.studio_back),
+    dismissLabel: String = stringResource(R.string.studio_close),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Dialog(
@@ -55,53 +74,51 @@ internal fun ToolDialogFrame(
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val density = LocalDensity.current
-            val floating = !fullScreen && maxWidth >= 720.dp && maxHeight >= 620.dp
             val available = maxHeight - with(density) { WindowInsets.ime.getBottom(this).toDp() }
-            val short = available < 340.dp
-            val inset = if (floating) 24.dp else 16.dp
+            val frame = studioToolFrame(maxWidth, maxHeight, available, fullScreen)
+            val showSymbol = frame.floating && !frame.short && maxWidth >= 380.dp * density.fontScale
             val colors = MaterialTheme.colorScheme
             val view = LocalView.current
             val window = (view.parent as? DialogWindowProvider)?.window
-            StudioSystemBars(window, floating)
+            StudioSystemBars(window, frame.floating)
             Box(
-                Modifier.fillMaxSize().then(if (floating) Modifier else Modifier.background(colors.surface))
-                    .safeDrawingPadding().then(if (floating) Modifier.padding(
-                        horizontal = 24.dp, vertical = if (short) 6.dp else 24.dp) else Modifier),
+                Modifier.fillMaxSize().then(if (frame.floating) Modifier else Modifier.background(colors.surface))
+                    .safeDrawingPadding().padding(horizontal = frame.margin, vertical = frame.verticalMargin),
                 contentAlignment = Alignment.Center,
             ) {
-                val dialogShape = if (floating) MaterialTheme.shapes.extraLarge else RectangleShape
-                Surface(
-                    Modifier.then(if (floating) Modifier.sizeIn(maxWidth = 840.dp, maxHeight = 820.dp) else Modifier)
-                        .fillMaxSize().then(if (floating) Modifier.studioInkFrame(dialogShape) else Modifier),
-                    shape = dialogShape,
-                    color = colors.surface,
-                    border = if (floating) BorderStroke(1.dp, colors.outlineVariant) else null,
+                StudioDialogSurface(
+                    Modifier.then(if (frame.wide) Modifier.sizeIn(maxWidth = 840.dp, maxHeight = 820.dp) else Modifier)
+                        .fillMaxSize(),
+                    floating = frame.floating,
                 ) {
                     Column {
                         Row(
-                            Modifier.fillMaxWidth().heightIn(min = if (short) 48.dp else 60.dp)
-                                .padding(horizontal = if (floating) inset else 10.dp),
+                            Modifier.fillMaxWidth().heightIn(min = if (frame.short) 48.dp else 60.dp)
+                                .padding(horizontal = if (frame.wide) 18.dp else 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             if (onBack != null) {
                                 StudioIconButton(StudioSymbol.Back, navigationBackLabel, onClick = onBack, enabled = backEnabled)
-                            } else if (floating) {
+                            } else if (showSymbol) {
                                 StudioIconTile(symbol, size = 36.dp, accented = true)
-                            } else {
-                                Spacer(Modifier.width(2.dp))
                             }
-                            Text(title, Modifier.weight(1f).semantics { heading() },
-                                style = if (short) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
-                                maxLines = if (short) 1 else 2, overflow = TextOverflow.Ellipsis)
-                            StudioIconButton(StudioSymbol.Close, dismissLabel, onClick = onDismiss, enabled = dismissEnabled)
+                            val titleInset = if (!frame.floating && onBack == null) 8.dp else 0.dp
+                            Text(title, Modifier.weight(1f).padding(start = titleInset).semantics { heading() },
+                                style = if (frame.short) MaterialTheme.typography.titleMedium
+                                    else MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, lineHeight = 26.sp),
+                                maxLines = if (frame.short) 1 else 2, overflow = TextOverflow.Ellipsis)
+                            StudioIconButton(StudioSymbol.Close, dismissLabel,
+                                fill = colors.surfaceContainerLow, rim = colors.outlineVariant,
+                                onClick = onDismiss, enabled = dismissEnabled)
                         }
-                        Box(Modifier.fillMaxWidth().padding(horizontal = inset).height(2.dp), contentAlignment = Alignment.BottomCenter) {
+                        Box(Modifier.fillMaxWidth().padding(horizontal = frame.inset).height(2.dp), contentAlignment = Alignment.BottomCenter) {
                             HorizontalDivider(color = colors.outlineVariant)
                             ToolBusyIndicator(busy)
                         }
                         Column(
-                            Modifier.weight(1f).fillMaxWidth().padding(horizontal = inset),
+                            Modifier.weight(1f).fillMaxWidth().padding(horizontal = frame.inset)
+                                .padding(bottom = if (frame.floating && !frame.wide) 8.dp else 0.dp),
                             content = content,
                         )
                     }

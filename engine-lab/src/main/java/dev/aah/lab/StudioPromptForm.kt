@@ -95,7 +95,7 @@ internal fun StudioPromptBodyEditor(
         var initial by rememberSaveable { mutableStateOf("") }
         val token = studioPromptToken(name, initial)
         val error = promptInsertionError(body, selection, token)
-        AlertDialog(
+        StudioAlertDialog(
             onDismissRequest = { insertion = null },
             title = { Text(stringResource(R.string.studio_template_add_variable)) },
             text = {

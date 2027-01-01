@@ -1,11 +1,12 @@
 package dev.aah.lab
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -18,10 +19,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -33,10 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun StudioStart(
-    mode: TaskMode, project: ProjectSession, enabled: Boolean, compact: Boolean, wide: Boolean,
-    onCreate: () -> Unit, onOpen: () -> Unit, onFiles: () -> Unit, onBuild: () -> Unit, onWorkspace: () -> Unit,
-) {
+internal fun StudioStartHeading(mode: TaskMode, project: ProjectSession, compact: Boolean, wide: Boolean) {
     val inProject = mode == TaskMode.PROJECT && project.uri != null
     val visual = LocalStudioVisuals.current
     val creating = mode == TaskMode.NEW_PROJECT
@@ -45,24 +42,48 @@ internal fun StudioStart(
         creating -> stringResource(R.string.studio_home_new_android)
         else -> "AAH Studio"
     }
+    val sketch = visual.mode == StudioThemeMode.SKETCHBOOK && !visual.highContrast
+    val titleStyle = when {
+        compact -> MaterialTheme.typography.titleLarge
+        wide -> MaterialTheme.typography.headlineLarge
+        else -> MaterialTheme.typography.headlineMedium
+    }
+    val halo = if (visual.useGlass) Shadow(
+        color = visual.colors.background.copy(alpha = .85f), blurRadius = with(LocalDensity.current) { 10.dp.toPx() },
+    ) else null
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        if (!compact) {
-            if (visual.mode == StudioThemeMode.SKETCHBOOK && !visual.highContrast) StudioSketchCover()
-            else StudioIllustration()
+        if (sketch && !compact) {
+            StudioSketchCover()
             Spacer(Modifier.height(12.dp))
         }
-        Text(title, Modifier.studioPhotoBacking(12.dp, 2.dp, maxPhotoAlpha = .55f).padding(horizontal = 12.dp)
-            .then(if (inProject || creating) Modifier else Modifier.studioInkTitle()).semantics { heading() },
-            style = if (wide) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.headlineMedium,
-            color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.MiddleEllipsis,
-            textAlign = TextAlign.Center)
-        Spacer(Modifier.height(if (compact) 12.dp else 24.dp))
-        if (creating) {
+        Row(
+            Modifier.studioPhotoBacking(12.dp, 6.dp, maxPhotoAlpha = .25f).padding(horizontal = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!sketch && !compact) DeskBrandMark(if (wide) 38.dp else 32.dp)
+            Text(title, Modifier.weight(1f, fill = false)
+                .then(if (inProject || creating) Modifier else Modifier.studioInkTitle()).semantics { heading() },
+                style = titleStyle.copy(shadow = halo),
+                color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.MiddleEllipsis,
+                textAlign = TextAlign.Center)
+        }
+    }
+}
+
+@Composable
+internal fun StudioStartActions(
+    mode: TaskMode, project: ProjectSession, enabled: Boolean,
+    onCreate: () -> Unit, onOpen: () -> Unit, onFiles: () -> Unit, onBuild: () -> Unit, onWorkspace: () -> Unit,
+) {
+    val inProject = mode == TaskMode.PROJECT && project.uri != null
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        if (mode == TaskMode.NEW_PROJECT) {
             StartAction(StudioSymbol.Workspace, project.workspaceName.ifBlank { stringResource(R.string.studio_home_choose_workspace) },
                 enabled, onWorkspace, Modifier.widthIn(max = 300.dp), accented = false)
         } else {
             val size = LocalDensity.current.fontScale.coerceIn(1f, 1.45f)
-            ProjectActionPair(Modifier.widthIn(max = 306.dp * size), iconAndPadding = 20.dp + 20.dp + 8.dp) { button ->
+            ProjectActionPair(Modifier.widthIn(max = 336.dp * size), iconAndPadding = 20.dp + 20.dp + 8.dp) { button ->
                 if (inProject) {
                     StartAction(StudioSymbol.Files, stringResource(R.string.studio_home_project_files), enabled, onFiles, button, true)
                     StartAction(StudioSymbol.Build, stringResource(R.string.studio_home_build_apk), enabled, onBuild, button, false)
@@ -81,37 +102,23 @@ private fun StartAction(
 ) {
     val colors = MaterialTheme.colorScheme
     val visual = LocalStudioVisuals.current
-    val primaryAction = accented && enabled && visual.mode != StudioThemeMode.NATIVE
-    val shape = MaterialTheme.shapes.medium
+    val primaryAction = accented && enabled
+    val shape = if (visual.mode == StudioThemeMode.SKETCHBOOK) MaterialTheme.shapes.medium else RoundedCornerShape(16.dp)
     val interactions = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick, enabled = enabled, interactionSource = interactions,
         modifier = modifier.then(if (enabled) Modifier.studioInkFrame(shape) else Modifier)
-            .studioFocusRing(interactions, shape, enabled, if (primaryAction) visual.onAction else colors.primary)
+            .studioFocusRing(interactions, shape, enabled)
+            .studioGlass(StudioGlassRole.Toolbar, shape, elevated = false)
             .semantics { role = Role.Button },
         shape = shape,
-        color = when {
-            primaryAction -> visual.action
-            accented && enabled -> colors.primaryContainer
-            else -> visual.panel
-        },
-        contentColor = when {
-            !enabled -> colors.onSurface.copy(alpha = .38f)
-            primaryAction -> visual.onAction
-            accented -> colors.onPrimaryContainer
-            visual.mode == StudioThemeMode.LIGHT -> colors.onSurfaceVariant
-            else -> colors.onSurface
-        },
-        border = when {
-            primaryAction -> BorderStroke(1.dp, visual.actionBorder)
-            accented -> null
-            else -> BorderStroke(1.dp, colors.outlineVariant)
-        },
+        color = Color.Transparent,
+        contentColor = if (enabled) colors.onSurface else colors.onSurface.copy(alpha = .38f),
     ) {
-        Row(Modifier.heightIn(min = 50.dp).studioPressScale(interactions, enabled).padding(horizontal = 10.dp, vertical = 9.dp),
+        Row(Modifier.heightIn(min = 48.dp).studioPressScale(interactions, enabled).padding(horizontal = 10.dp, vertical = 9.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically) {
-            StudioMark(icon, Modifier.size(20.dp))
+            StudioMark(icon, Modifier.size(20.dp), if (primaryAction) colors.primary else LocalContentColor.current)
             Text(title, style = MaterialTheme.typography.labelLarge,
                 fontWeight = if (primaryAction) FontWeight.SemiBold else null, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
@@ -152,42 +159,6 @@ internal fun StudioEmptyState(symbol: StudioSymbol, title: String, action: Strin
             Spacer(Modifier.height(18.dp))
             StudioButton(onClick = onAction, enabled = enabled, shape = MaterialTheme.shapes.medium, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(action)
-            }
-        }
-    }
-}
-
-// An editor and the app it builds. Use the theme surfaces for the screen and for the paper edge.
-@Composable
-private fun StudioIllustration() {
-    val colors = MaterialTheme.colorScheme
-    val ink = colors.primary
-    val paper = colors.surface
-    val shade = ink.copy(alpha = .38f).compositeOver(paper)
-    Canvas(Modifier.size(134.dp, 98.dp)) {
-        scale(size.width / 134f, size.height / 98f, pivot = Offset.Zero) {
-            drawOval(ink.copy(alpha = .07f), Offset(20f, 79f), Size(97f, 11f))
-            rotate(-9f, Offset(61f, 49f)) {
-                drawRoundRect(shade, Offset(14f, 15f), Size(92f, 65f), CornerRadius(13f))
-                drawRoundRect(Brush.linearGradient(listOf(shade, ink), Offset(22f, 5f), Offset(70f, 76f)),
-                    Offset(14f, 11f), Size(92f, 65f), CornerRadius(13f))
-                drawRoundRect(paper, Offset(19f, 28f), Size(82f, 43f), CornerRadius(9f))
-                repeat(3) { drawCircle(paper.copy(alpha = 1f - it * .23f), 2.2f, Offset(26f + 7f * it, 20f)) }
-                listOf(0f to 22f, 7f to 31f, 7f to 18f, 0f to 10f).forEachIndexed { i, (indent, width) ->
-                    drawRoundRect(if (i == 1) ink else shade, Offset(30f + indent, 37f + i * 7f),
-                        Size(width, 3.4f), CornerRadius(2f))
-                }
-            }
-            rotate(11f, Offset(97f, 58f)) {
-                drawRoundRect(ink.copy(alpha = .16f), Offset(72f, 33f), Size(43f, 59f), CornerRadius(11f))
-                drawRoundRect(paper, Offset(75f, 26f), Size(43f, 64f), CornerRadius(11f))
-                drawRoundRect(Brush.verticalGradient(listOf(ink, ink.copy(alpha = .76f)), 27f, 88f),
-                    Offset(78f, 29f), Size(37f, 58f), CornerRadius(8f))
-                drawRoundRect(colors.onPrimary.copy(alpha = .78f), Offset(91f, 80f), Size(11f, 2f), CornerRadius(1f))
-                val triangle = listOf(Offset(93f, 48f), Offset(103f, 55f), Offset(93f, 62f))
-                triangle.forEachIndexed { i, point ->
-                    drawLine(colors.onPrimary, point, triangle[(i + 1) % 3], 3.5f, StrokeCap.Round)
-                }
             }
         }
     }

@@ -70,7 +70,11 @@ class StudioMessageSaveDeviceTest : StudioUiFixture() {
             find(mark)
             assertFalse(current().any { it.matches(unmark) })
             back()
+            // Closing the dialog opens a new popup window. Wait for that window
+            // to take focus before sending the second system Back.
+            settledBounds(app.getString(R.string.studio_message_copy)) { it.isEnabled }
             back()
+            find(app.getString(R.string.studio_home_task_input)) { it.control()?.isEditable == true }
             openMessage(ISOLATED_REPLY)
             click(save)
             find(unmark)

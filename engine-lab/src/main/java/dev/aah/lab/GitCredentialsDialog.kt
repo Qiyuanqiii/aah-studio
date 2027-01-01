@@ -167,7 +167,7 @@ internal fun GitCredentialsDialog(onDismiss: () -> Unit) {
         }
     }
     if (confirmingClear) {
-        AlertDialog(
+        StudioAlertDialog(
             onDismissRequest = { confirmingClear = false },
             title = { Text("清除已保存的推送凭证？") },
             text = { Text("将删除本机保存的用户名与访问令牌。已推送的提交不受影响。") },

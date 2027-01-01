@@ -306,7 +306,7 @@ internal fun ReleaseSigningDialog(onDismiss: () -> Unit) {
         }
     }
     if (confirmingClear) {
-        AlertDialog(
+        StudioAlertDialog(
             onDismissRequest = { confirmingClear = false },
             title = { Text("清除已导入的签名密钥？") },
             text = { Text("将删除本机保存的 keystore 与口令，之后将不能使用自有签名，普通调试构建不受影响。已构建或已保存的 APK 不受影响。") },

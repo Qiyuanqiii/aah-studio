@@ -1,6 +1,5 @@
 package dev.aah.lab
 
-import androidx.compose.ui.res.stringResource
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
@@ -68,6 +67,7 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -100,6 +100,7 @@ internal fun StudioDestinations(
     onPage: (StudioPage) -> Unit,
     useWallpaper: Boolean = false,
     photo: StudioPhotoFrame? = null,
+    showLandscape: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -109,18 +110,24 @@ internal fun StudioDestinations(
     val backdrop = if (useWallpaper) Modifier.wallpaperSystemBars() else Modifier.studioWindowBackground()
     Surface(modifier = backdrop, color = Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.fillMaxWidth().weight(1f)) {
-                CompositionLocalProvider(
-                    LocalStudioPhoto provides photo, LocalStudioSystemWallpaperVisible provides useWallpaper,
-                ) { content() }
-            }
-            if (showNavigation && !keyboardVisible) {
-                PhoneNavigation(page) { next ->
-                    if (next != page) {
-                        focus.clearFocus()
-                        keyboard?.hide()
-                        onPage(next)
+        CompositionLocalProvider(LocalStudioSystemWallpaperVisible provides useWallpaper) {
+            // Keep the illustration stationary behind the dock, navigation and page transitions.
+            // Imported photos still belong only to the measured, user-cropped workspace.
+            Box(Modifier.fillMaxSize()) {
+                StudioSceneContent(showArt = showLandscape && photo == null) {
+                    Column(Modifier.fillMaxSize().safeDrawingPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(Modifier.fillMaxWidth().weight(1f)) {
+                            CompositionLocalProvider(LocalStudioPhoto provides photo, content = content)
+                        }
+                        if (showNavigation && !keyboardVisible) {
+                            PhoneNavigation(page) { next ->
+                                if (next != page) {
+                                    focus.clearFocus()
+                                    keyboard?.hide()
+                                    onPage(next)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -213,31 +220,38 @@ internal fun StudioShell(
     val state = rememberSaveableStateHolder()
     BoxWithConstraints(Modifier.fillMaxSize().onSizeChanged(onWorkspaceSize)) {
         val showHeader = WindowInsets.ime.getBottom(LocalDensity.current) == 0 || maxHeight >= 310.dp
-        StudioPhotoBackground(LocalStudioPhoto.current)
-        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-            if (showHeader) {
-                Row(
-                    Modifier.widthIn(max = 600.dp).fillMaxWidth().studioPhotoBacking()
-                        .padding(start = 8.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (page == StudioPage.SESSION) {
-                        StudioTarget(target, targets, controlsEnabled, Modifier.weight(1f))
-                        if (onFind != null) StudioIconButton(StudioSymbol.Search, stringResource(R.string.studio_home_search_chat), onClick = onFind)
-                        if (onHistory != null) StudioIconButton(StudioSymbol.History, stringResource(R.string.studio_chat_history),
-                            enabled = controlsEnabled, onClick = onHistory)
-                        if (onNew != null) StudioIconButton(StudioSymbol.Edit, stringResource(R.string.studio_home_new_chat),
-                            enabled = controlsEnabled, onClick = onNew)
-                    } else {
-                        Text(stringResource(page.label), Modifier.weight(1f).padding(start = 12.dp).semantics { heading() },
-                            style = MaterialTheme.typography.titleLarge, color = colors.onBackground)
+        val compact = maxWidth < 360.dp
+        StudioSceneContent {
+            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                if (showHeader) {
+                    Row(
+                        Modifier.widthIn(max = 536.dp).fillMaxWidth()
+                            .padding(horizontal = if (compact) 8.dp else 14.dp, vertical = 4.dp)
+                            .studioGlass(StudioGlassRole.Toolbar).padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (page == StudioPage.SESSION) {
+                            StudioTarget(target, targets, controlsEnabled, Modifier.weight(1f))
+                            if (onFind != null) StudioIconButton(StudioSymbol.Search,
+                                stringResource(R.string.studio_home_search_chat), onClick = onFind)
+                            if (onHistory != null) StudioIconButton(StudioSymbol.History,
+                                stringResource(R.string.studio_chat_history), enabled = controlsEnabled, onClick = onHistory)
+                            if (onNew != null) StudioIconButton(StudioSymbol.Edit,
+                                stringResource(R.string.studio_home_new_chat), enabled = controlsEnabled, onClick = onNew)
+                            if (!compact && (onHistory != null || onFind != null || onNew != null)) {
+                                Spacer(Modifier.width(1.dp).height(16.dp).background(colors.outline))
+                            }
+                        } else {
+                            Text(stringResource(page.label), Modifier.weight(1f).padding(start = 12.dp).semantics { heading() },
+                                style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
+                        }
+                        StudioIconButton(StudioSymbol.Settings, stringResource(R.string.studio_settings_title), onClick = onSettings)
                     }
-                    StudioIconButton(StudioSymbol.Settings, stringResource(R.string.studio_settings_title), onClick = onSettings)
                 }
-            }
-            StudioSwitch(page, "phone destinations", Modifier.weight(1f).fillMaxWidth(),
-                order = { it.ordinal }) { destination ->
-                state.SaveableStateProvider(destination.name) { content(destination) }
+                StudioSwitch(page, "phone destinations", Modifier.weight(1f).fillMaxWidth(),
+                    order = { it.ordinal }) { destination ->
+                    state.SaveableStateProvider(destination.name) { content(destination) }
+                }
             }
         }
     }
@@ -247,12 +261,15 @@ internal fun StudioShell(
 private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val visual = LocalStudioVisuals.current
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(15.dp)
     val density = LocalDensity.current
     val track = remember { PhoneNavPlacement() }
     val target = StudioPhoneNavEdges.at(page.ordinal)
     val edges = remember { mutableStateOf(target) }
-    val border = visual.segmentBorder.alpha > 0f
+    val inkStyle = visual.mode == StudioThemeMode.SKETCHBOOK && !visual.highContrast
+    val cursor = if (inkStyle) visual.segment else colors.onSurface
+    val activeInk = if (inkStyle) visual.onSegment else colors.surface
+    val border = inkStyle && visual.segmentBorder.alpha > 0f
     LaunchedEffect(page) {
         val from = edges.value
         if (from == target) return@LaunchedEffect
@@ -270,18 +287,17 @@ private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
             }
         }
     }
-    Surface(
-        modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth()
-            .padding(start = 14.dp, end = 14.dp, top = 3.dp, bottom = 7.dp),
-        shape = shape,
-        color = visual.track,
+    Box(
+        Modifier.widthIn(max = 460.dp).fillMaxWidth()
+            .padding(start = 14.dp, end = 14.dp, top = 3.dp, bottom = 7.dp)
+            .studioGlass(StudioGlassRole.Dock),
     ) {
         Row(
             Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 5.dp, vertical = 4.dp)
                 .onPlaced { track.coordinates = it }
                 .drawBehind {
                     val indicator = phoneNavIndicator(edges.value, size, layoutDirection, border)
-                    drawRoundRect(visual.segment, indicator.topLeft, indicator.size, indicator.radius)
+                    drawRoundRect(cursor, indicator.topLeft, indicator.size, indicator.radius)
                     if (border) {
                         drawRoundRect(visual.segmentBorder, indicator.topLeft, indicator.size,
                             indicator.radius, style = Stroke(1.dp.toPx()))
@@ -294,8 +310,8 @@ private fun PhoneNavigation(page: StudioPage, onPage: (StudioPage) -> Unit) {
                 val artwork = remember { PhoneNavPlacement() }
                 val iconScale by animateFloatAsState(if (active) 1.06f else 1f,
                     spring(dampingRatio = .88f, stiffness = 850f), label = "selected destination")
-                val tint = if (active) visual.onSegment else colors.onSurfaceVariant
-                val movingTint = if (active) colors.onSurfaceVariant else visual.onSegment
+                val tint = if (active) activeInk else colors.onSurfaceVariant
+                val movingTint = if (active) colors.onSurfaceVariant else activeInk
                 Column(
                     Modifier.weight(1f).heightIn(min = 54.dp)
                         .studioControl(shape, selected = active, role = Role.Tab, pressedScale = .94f) {
@@ -384,7 +400,7 @@ private fun Density.phoneNavIndicator(
         (viewport.height - line).coerceAtLeast(0f),
     )
     return PhoneNavIndicator(Offset(x - indicator.width / 2, line / 2), indicator,
-        CornerRadius(18.dp.toPx() - line / 2))
+        CornerRadius(15.dp.toPx() - line / 2))
 }
 
 private fun Modifier.phoneNavInk(
@@ -446,7 +462,7 @@ internal fun PhoneProjectCard(
         Modifier.widthIn(max = 476.dp).fillMaxWidth()
             .studioControl(shape, enabled = enabled, pressedScale = .982f, onClick = onClick)
             .alpha(if (enabled) 1f else .62f)
-            .background(visual.panel, shape).border(1.dp, colors.outlineVariant, shape),
+            .studioGlass(StudioGlassRole.Panel, shape = shape),
     ) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 92.dp).padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
@@ -567,7 +583,11 @@ internal fun StudioIconButton(
                 (scaleIn(tween(175, easing = StudioEase), initialScale = .72f) + fadeIn(tween(140, 35))
                     togetherWith scaleOut(tween(95), targetScale = .78f) + fadeOut(tween(90))).using(null)
             }, label = "icon change") { icon ->
-                StudioMark(icon, Modifier.size(20.dp), ink)
+                if (icon == StudioSymbol.Send) {
+                    // The source arrow auto-mirrors. Rotate it toward the top in both directions.
+                    val angle = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -90f else 90f
+                    StudioMark(StudioSymbol.Back, Modifier.size(20.dp).graphicsLayer { rotationZ = angle }, ink)
+                } else StudioMark(icon, Modifier.size(20.dp), ink)
             }
         }
     }

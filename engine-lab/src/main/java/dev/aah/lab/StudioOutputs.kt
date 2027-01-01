@@ -114,10 +114,9 @@ internal fun StudioProjectFileLinks(
         var menu by remember(active) { mutableStateOf(false) }
         Box {
             StudioToolAction(StudioSymbol.Folder, "工程中的预览文件", active, Modifier.studioMenuState(menu && active)) { menu = true }
-            DropdownMenu(menu && active, onDismissRequest = { menu = false }, containerColor = colors.surface,
-                shape = MaterialTheme.shapes.medium) {
+            StudioDropdownMenu(menu && active, onDismissRequest = { menu = false }) {
                 files.otherPreviews.forEach { path ->
-                    DropdownMenuItem(text = {
+                    StudioMenuItem(text = {
                         Column {
                             Text(path.substringAfterLast('/'), maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                             if ('/' in path) Text(path.substringBeforeLast('/'), style = MaterialTheme.typography.bodySmall,
@@ -149,16 +148,15 @@ internal fun StudioPreviewPane(
             error = failure.message ?: "无法读取文件"
         }
     }
-    OutlinedCard(modifier, shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.outlinedCardColors(containerColor = colors.surface),
-        border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant)) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 3.dp),
+    Column(modifier.studioGlass(StudioGlassRole.Reader)) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StudioMark(StudioSymbol.File, Modifier.size(18.dp), colors.primary)
-            Text(path.substringAfterLast('/'), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+            StudioMark(StudioSymbol.File, Modifier.size(20.dp), colors.primary)
+            Text(path.substringAfterLast('/'), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             StudioIconButton(StudioSymbol.Close, "关闭预览", onClick = onClose)
         }
+        HorizontalDivider(color = colors.outlineVariant)
         val document = page
         val canPreview = document != null && document.next == null
         if (document?.next != null) StudioPreviewPagedNotice(Modifier.padding(horizontal = 10.dp))

@@ -1,4 +1,5 @@
 <resources>
+    <string name="wallpaper_landscape">显示工作台风景插画</string>
     <string name="wallpaper_advanced">高级外观设置</string>
     <string name="wallpaper_advanced_open">已展开</string>
     <string name="wallpaper_advanced_closed">已折叠</string>

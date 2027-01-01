@@ -16,13 +16,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,13 +34,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -113,7 +108,6 @@ internal fun StudioActionMenu(
     var visible by remember(available) { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val colors = MaterialTheme.colorScheme
     Box(modifier) {
         anchor(Modifier.studioMenuState(visible && available)) {
             if (available && !visible) {
@@ -128,10 +122,9 @@ internal fun StudioActionMenu(
                 val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 val scope = rememberCoroutineScope()
                 var closing by remember { mutableStateOf(false) }
-                ModalBottomSheet(onDismissRequest = { visible = false }, sheetState = sheet,
-                    containerColor = colors.surface) {
+                StudioActionSheet(onDismissRequest = { visible = false }, sheetState = sheet) {
                     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                        .padding(start = 12.dp, end = 12.dp, bottom = 16.dp)) {
+                        .padding(vertical = 8.dp)) {
                         StudioMenuItems(actions) { action ->
                             if (visible && !closing && action.enabled) {
                                 closing = true
@@ -149,11 +142,9 @@ internal fun StudioActionMenu(
                     }
                 }
             }
-        } else DropdownMenu(
+        } else StudioDropdownMenu(
             expanded = visible && available, onDismissRequest = { visible = false },
             modifier = Modifier.widthIn(min = 212.dp, max = 328.dp),
-            shape = MaterialTheme.shapes.large, containerColor = colors.surface,
-            border = BorderStroke(1.dp, colors.outlineVariant),
         ) {
             StudioMenuItems(actions) { action ->
                 if (available && visible && action.enabled) {
@@ -170,14 +161,10 @@ internal fun StudioMenuItems(actions: List<StudioProjectAction>, choose: (Studio
     val colors = MaterialTheme.colorScheme
     actions.forEachIndexed { index, action ->
         if (index > 0 && action.startsGroup) HorizontalDivider(Modifier.padding(vertical = 5.dp), color = colors.outlineVariant)
-        DropdownMenuItem(
+        StudioMenuItem(
             text = { Text(action.label, maxLines = 2, overflow = TextOverflow.MiddleEllipsis) },
-            leadingIcon = { StudioMark(action.symbol, Modifier.size(20.dp)) },
-            trailingIcon = if (action.selected) {
-                { StudioMark(StudioSymbol.Check, Modifier.size(18.dp), colors.primary) }
-            } else null,
-            modifier = Modifier.padding(horizontal = 4.dp).heightIn(min = 52.dp)
-                .clip(MaterialTheme.shapes.medium).semantics { if (action.selected) selected = true },
+            symbol = action.symbol, checked = action.selected,
+            modifier = Modifier.heightIn(min = 52.dp),
             enabled = action.enabled, onClick = { choose(action) },
         )
     }

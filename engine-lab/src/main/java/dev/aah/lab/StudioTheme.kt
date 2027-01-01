@@ -109,6 +109,7 @@ internal val LocalStudioThemeSelect = staticCompositionLocalOf<(StudioThemeMode)
     error("Theme selection requires StudioTheme")
 }
 
+internal val LocalStudioLandscape = compositionLocalOf { true }
 internal val LocalStudioSystemWallpaper = compositionLocalOf { StudioSystemWallpaper(false, 65) }
 internal val LocalStudioMistAppearance = compositionLocalOf { StudioMistAppearance() }
 internal val LocalStudioMistSave = staticCompositionLocalOf<(StudioMistAppearance) -> Unit> {
@@ -138,6 +139,7 @@ internal fun StudioTheme(wallpaperShowing: Boolean = false, content: @Composable
         LocalStudioVisuals provides visual,
         LocalStudioThemeSelect provides select,
         LocalStudioSystemWallpaper provides wallpaper,
+        LocalStudioLandscape provides rememberStudioLandscape(context),
         LocalStudioMistAppearance provides mist,
         LocalStudioMistSave provides saveMist,
     ) {

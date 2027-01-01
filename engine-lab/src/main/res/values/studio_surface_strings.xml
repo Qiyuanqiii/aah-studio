@@ -24,6 +24,7 @@
     <string name="studio_message_replace_hint">将用这条消息替换输入框里的文字和引用。已选附件会保留，原消息不变。</string>
     <string name="studio_message_replace_edit">替换并编辑</string>
     <string name="studio_cancel">取消</string>
+    <string name="studio_back">返回</string>
     <string name="studio_close">关闭</string>
     <string name="studio_message_author_self">我</string>
     <string name="studio_quote_read">查看引用</string>

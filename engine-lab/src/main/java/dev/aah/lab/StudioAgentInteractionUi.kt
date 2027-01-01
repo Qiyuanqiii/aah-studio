@@ -35,8 +35,7 @@ internal fun StudioAgentPrompt(
     val pending by controller.pending.collectAsState()
     val prompt = pending ?: return
     key(prompt.id) {
-        Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerLow, shadowElevation = 6.dp) {
+        StudioDialogSurface(modifier.fillMaxWidth()) {
             when (prompt) {
                 is StudioAgentQuestion -> StudioQuestionPrompt(prompt, controller, onCancel, onTestsOnly, installStarted)
                 is StudioAgentPlan -> StudioPlanPrompt(prompt, controller, onTestsOnly, installStarted)

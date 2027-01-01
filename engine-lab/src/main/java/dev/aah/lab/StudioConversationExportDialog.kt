@@ -82,7 +82,7 @@ internal fun StudioConversationExportDialog(
 
     val plan = export
     val name = plan?.let { conversationFileName(it.title, format) }
-    AlertDialog(
+    StudioAlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("导出对话") },
         text = {

@@ -244,23 +244,28 @@ internal fun StudioPercentSlider(
 private fun ThemeWindow(visual: StudioVisuals, maxWidth: Dp = 140.dp) {
     val shape = RoundedCornerShape(10.dp)
     val colors = visual.colors
+    val dock = visual.glassPaint(StudioGlassRole.Dock)
+    val pane = visual.glassPaint(StudioGlassRole.Reader)
+    val editor = visual.glassPaint(StudioGlassRole.Composer)
     Canvas(Modifier.widthIn(max = maxWidth).fillMaxWidth().aspectRatio(1.5f)
         .clip(shape).studioWindowBackground(visual).border(1.dp, colors.outlineVariant, shape)) {
         scale(size.width / 120f, size.height / 80f, pivot = Offset.Zero) {
-            fun pane(x: Float, width: Float, fill: Color) {
-                drawRoundRect(fill, Offset(x, 5f), Size(width, 70f), CornerRadius(5f))
-                drawRoundRect(colors.outlineVariant, Offset(x, 5f), Size(width, 70f), CornerRadius(5f),
-                    style = Stroke(1f))
+            fun panel(x: Float, y: Float, w: Float, h: Float, radius: Float, paint: StudioGlassPaint) {
+                val topLeft = Offset(x, y)
+                val extent = Size(w, h)
+                val corner = CornerRadius(radius)
+                drawRoundRect(paint.fill, topLeft, extent, corner)
+                drawRoundRect(paint.edge, topLeft, extent, corner, style = Stroke(1f))
             }
             fun line(x: Float, y: Float, width: Float, alpha: Float = .28f) {
                 drawLine(colors.onSurface.copy(alpha = alpha), Offset(x, y), Offset(x + width, y), 2f, StrokeCap.Round)
             }
-            pane(5f, 27f, visual.sidebar)
-            pane(36f, 79f, visual.panel)
-            drawRoundRect(colors.primary, Offset(11f, 11f), Size(12f, 12f), CornerRadius(3f))
-            line(12f, 33f, 13f)
-            line(12f, 39f, 10f)
-            line(12f, 45f, 12f)
+            panel(5f, 11f, 18f, 58f, 7f, dock)
+            panel(28f, 5f, 87f, 70f, 9f, pane)
+            drawRoundRect(colors.onSurface, Offset(8f, 15f), Size(12f, 12f), CornerRadius(4f))
+            drawCircle(colors.surface, 2f, Offset(14f, 21f))
+            for (y in listOf(33f, 42f, 54f, 62f)) drawCircle(colors.onSurfaceVariant, 2f, Offset(14f, y))
+            line(10f, 48f, 8f)
             line(62f, 16f, 43f, .72f)
             line(46f, 25f, 33f)
             line(46f, 31f, 47f, .72f)
@@ -270,8 +275,7 @@ private fun ThemeWindow(visual: StudioVisuals, maxWidth: Dp = 140.dp) {
                 drawCircle(colors.onSurface, 6f, Offset(94f, 38f), style = Stroke(2f))
                 drawLine(colors.onSurface, Offset(98f, 42f), Offset(104f, 48f), 3f, StrokeCap.Round)
             }
-            drawRoundRect(visual.composer, Offset(43f, 53f), Size(65f, 16f), CornerRadius(5f))
-            drawRoundRect(visual.composerBorder, Offset(43f, 53f), Size(65f, 16f), CornerRadius(5f), style = Stroke(1f))
+            panel(35f, 52f, 73f, 17f, 6f, editor)
             line(49f, 59f, 22f)
             drawCircle(colors.primary, 3f, Offset(101f, 63f))
         }

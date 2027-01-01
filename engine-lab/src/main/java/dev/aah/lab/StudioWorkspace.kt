@@ -29,8 +29,9 @@ internal fun StudioProjects(
     val hasWorkspace = project.workspaceUri != null
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
-            Modifier.widthIn(max = 516.dp).fillMaxSize().verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+            Modifier.widthIn(max = 516.dp).fillMaxSize().padding(horizontal = 10.dp, vertical = 6.dp)
+                .studioGlass(StudioGlassRole.Reader).verticalScroll(rememberScrollState())
+                .padding(horizontal = 10.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (hasProject) {
@@ -153,21 +154,14 @@ internal fun StudioArtifactSheet(
     verify: () -> Unit,
     dismiss: () -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
     fun choose(action: () -> Unit) {
         dismiss()
         action()
     }
-    ModalBottomSheet(
-        onDismissRequest = dismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        sheetMaxWidth = 520.dp,
-        containerColor = colors.surface,
-        dragHandle = { BottomSheetDefaults.DragHandle(height = 4.dp, color = colors.outline.copy(alpha = .64f)) },
-    ) {
+    StudioActionSheet(onDismissRequest = dismiss) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
+                .padding(horizontal = 4.dp, vertical = 8.dp),
         ) {
             ProjectApkActions(artifact, enabled, screenshot,
                 install = { choose(install) }, export = { choose(export) }, verify = { choose(verify) })

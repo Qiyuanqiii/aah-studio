@@ -148,6 +148,7 @@ open class CodingActivity : ComponentActivity() {
             StudioTheme(wallpaperShowing = wallpaperWindow.showing) {
                 StudioSystemBars(window)
                 val wide = LocalConfiguration.current.screenWidthDp >= 600
+                val deskPlacement = rememberSaveable(saver = StudioDeskPlacement.Saver) { StudioDeskPlacement() }
                 var deskTab by rememberSaveable { mutableStateOf(DeskTab.SESSION) }
                 val page = if (deskTab == DeskTab.SESSION) StudioPage.SESSION else StudioPage.PROJECTS
                 var drafting by rememberSaveable { mutableStateOf(false) }
@@ -278,6 +279,7 @@ open class CodingActivity : ComponentActivity() {
                 }
                 val inputKey = draftKey(namespace, displayedRecord?.sessionId)
                 val draft by remember(inputKey) { derivedStateOf { drafts[inputKey] } }
+                var composerExpanded by key(inputKey) { rememberSaveable { mutableStateOf(false) } }
                 val task = draft.text
                 val quote = draft.quote
                 fun changeTask(text: String) { drafts[inputKey] = drafts[inputKey].copy(text = text) }
@@ -495,6 +497,8 @@ open class CodingActivity : ComponentActivity() {
                             primaryOnly = projects == StudioTurnProjects.PRIMARY_ONLY)) {
                             drafting = false
                             primaryOnlyFor = null
+                            // Confirmation and provider setup can resume submission outside the composer.
+                            composerExpanded = false
                             drafts[inputKey] = StudioDraft()
                             clearDocuments()
                             return true
@@ -810,6 +814,7 @@ open class CodingActivity : ComponentActivity() {
                         resources = resourceActions, tools = tools, attachments = attachmentChips,
                         quote = quote, changeQuote = { drafts[inputKey] = drafts[inputKey].copy(quote = it) },
                         draftKey = inputKey, focusDraft = { focusComposer = true },
+                        composerExpanded = composerExpanded, toggleComposer = { composerExpanded = !composerExpanded },
                         onSettings = ::openSettings, onCreate = ::beginProject,
                         onOpen = { chooseTree.launch(project.uri) }, onBuild = ::localBuild,
                         onWorkspace = { chooseWorkspace.launch(project.workspaceUri) },
@@ -916,9 +921,12 @@ open class CodingActivity : ComponentActivity() {
                 StudioDestinations(
                     panel?.first ?: page, showNavigation = !wide, onPage = ::navigate,
                     useWallpaper = wallpaperTint != null && wallpaperWindow.showing, photo = workspacePhoto,
+                    showLandscape = photo.image == null && !systemWallpaper.selected(Build.VERSION.SDK_INT),
                 ) {
                     if (wide) {
                         StudioDeskFrame(
+                            placement = deskPlacement,
+                            allowFold = !privateSurface,
                             projectName = project.name.takeIf { project.uri != null }, taskTitle = title,
                             target = target, targets = targets, panel = panel, overlays = overlays,
                             onHistory = history, onFind = find, onReturn = ::closePanel, sessions = recent,
@@ -928,7 +936,7 @@ open class CodingActivity : ComponentActivity() {
                             }?.sessionId, onSelect = ::selectSession,
                             tab = deskTab, onTab = { deskTab = it },
                             onWorkspaceSize = { photo.measure(landscape, it) },
-                            onNew = { newConversation() },
+                            onNew = { newConversation() }, onCreate = ::beginProject,
                             onTasks = { navigate(StudioPage.TASKS) }, onLibrary = { navigate(StudioPage.LIBRARY) },
                             onOpen = { chooseTree.launch(project.uri) }, onSettings = ::openSettings,
                             canChangeProject = controlsEnabled, drafting = drafting,

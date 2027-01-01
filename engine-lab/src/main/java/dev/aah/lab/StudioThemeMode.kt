@@ -185,3 +185,25 @@ private fun highContrastText(context: Context): Boolean {
     }
     return enabled
 }
+
+private const val LandscapeKey = "studio-landscape"
+
+@Composable
+internal fun rememberStudioLandscape(context: Context): Boolean {
+    val preferences = remember(context) { context.themePreferences() }
+    fun read() = preferences.all[LandscapeKey] as? Boolean ?: true
+    var enabled by remember(preferences) { mutableStateOf(read()) }
+    DisposableEffect(preferences) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == LandscapeKey || key == null) enabled = read()
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        enabled = read()
+        onDispose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return enabled
+}
+
+internal fun saveStudioLandscape(context: Context, enabled: Boolean) {
+    context.themePreferences().edit().putBoolean(LandscapeKey, enabled).apply()
+}

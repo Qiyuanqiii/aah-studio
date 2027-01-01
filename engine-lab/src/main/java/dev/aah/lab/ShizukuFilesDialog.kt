@@ -387,7 +387,7 @@ internal fun ShizukuFilesDialog(
         }
     }
     confirmation?.let { replacement ->
-        AlertDialog(
+        StudioAlertDialog(
             onDismissRequest = { confirmation = null },
             icon = { StudioMark(StudioSymbol.Warning, tint = MaterialTheme.colorScheme.error) },
             title = { Text("覆盖原文件？") },
@@ -411,7 +411,7 @@ internal fun ShizukuFilesDialog(
         )
     }
     discard?.let { action ->
-        AlertDialog(
+        StudioAlertDialog(
             onDismissRequest = { discard = null },
             title = { Text("放弃未保存的编辑？") },
             text = { Text(path + fileName, Modifier.verticalScroll(rememberScrollState())) },

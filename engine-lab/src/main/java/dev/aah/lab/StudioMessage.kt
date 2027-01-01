@@ -1,14 +1,12 @@
 package dev.aah.lab
 
 import androidx.compose.ui.res.stringResource
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -17,22 +15,21 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 @Composable
 internal fun StudioPrompt(
     text: String, actions: StudioMessageUiActions?, reader: StudioConversationReader?, turn: String?,
 ) {
     val visual = LocalStudioVisuals.current
-    val shape = when (visual.mode) {
-        StudioThemeMode.NATIVE -> MaterialTheme.shapes.large
-        StudioThemeMode.SKETCHBOOK -> RoundedCornerShape(12.dp, 9.dp, 2.dp, 10.dp)
-        else -> RoundedCornerShape(18.dp)
-    }
+    val shape = if (visual.mode == StudioThemeMode.SKETCHBOOK) RoundedCornerShape(12.dp, 9.dp, 2.dp, 10.dp)
+        else RoundedCornerShape(19.dp, 19.dp, 5.dp, 19.dp)
     val visible = remember(text) { AnnotatedString(redactTaskText(text)) }
     var reading by rememberSaveable(text) { mutableStateOf(false) }
     var clipped by remember(text) { mutableStateOf(false) }
@@ -44,12 +41,12 @@ internal fun StudioPrompt(
         }
         if (actions != null) StudioMessageMore(actions)
         Surface(
-            modifier = Modifier.weight(1f, fill = false).padding(start = if (actions != null || marked) 0.dp else 26.dp).widthIn(max = 520.dp)
-                .bookmarkTarget(reader, turn, true).studioInkFrame(shape),
+            modifier = Modifier.weight(1f, fill = false).padding(start = if (actions != null || marked) 0.dp else 32.dp)
+                .widthIn(max = 640.dp).bookmarkTarget(reader, turn, true).studioInkFrame(shape)
+                .studioGlass(StudioGlassRole.Bubble, shape, clip = false),
             shape = shape,
-            color = visual.bubble,
-            contentColor = if (visual.mode == StudioThemeMode.NATIVE) visual.onSelection else visual.colors.onSurface,
-            border = if (visual.bubbleBorder.alpha > 0f) BorderStroke(1.dp, visual.bubbleBorder) else null,
+            color = Color.Transparent,
+            contentColor = visual.colors.onSurface,
         ) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 11.dp)) {
                 StudioSelectableMessageText(visible, MaterialTheme.typography.bodyLarge, maxLines = 5,
@@ -61,7 +58,7 @@ internal fun StudioPrompt(
             }
         }
     }
-    if (hiddenQuote) AlertDialog(
+    if (hiddenQuote) StudioAlertDialog(
         onDismissRequest = { hiddenQuote = false },
         title = { Text(stringResource(R.string.studio_message_selection_clipped_title)) },
         text = { Text(stringResource(R.string.studio_message_selection_clipped_hint)) },
@@ -72,6 +69,24 @@ internal fun StudioPrompt(
     )
     if (reading) StudioTextDialog(stringResource(R.string.studio_message_prompt_title), StudioSymbol.Chat,
         actions?.message?.text ?: visible.text, onSelection = actions?.selectionHandler { reading = false }) { reading = false }
+}
+
+/** Keep author, actions and selection geometry identical across live and archived replies. */
+@Composable
+internal fun StudioReplyFrame(
+    reader: StudioConversationReader?, turn: String?, actions: StudioMessageUiActions?, content: @Composable () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxWidth().padding(start = 4.dp).bookmarkTarget(reader, turn, false).studioPhotoBacking(12.dp, 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            DeskBrandMark(22.dp)
+            StudioReplyAuthor(reader, turn, actions)
+        }
+        content()
+    }
 }
 
 @Composable
@@ -201,6 +216,7 @@ internal fun StudioReply(
     blocks: List<ReplyBlock>, actions: StudioMessageUiActions? = null, allowCodeCopy: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
+    val prose = MaterialTheme.typography.bodyLarge.copy(lineHeight = 27.sp)
     val literal = SpanStyle(fontFamily = FontFamily.Monospace, color = colors.onPrimaryContainer,
         background = colors.primaryContainer.copy(alpha = .62f))
     val content: @Composable () -> Unit = {
@@ -211,8 +227,8 @@ internal fun StudioReply(
                     else SelectionContainer { StudioReplyCode(block, allowCodeCopy, allowSave = true) }
                 } else {
                     val body = remember(block.content, literal) { replyStyles(block.content, literal) }
-                    if (actions == null) Text(body, style = MaterialTheme.typography.bodyMedium)
-                    else StudioSelectableMessageText(body, MaterialTheme.typography.bodyMedium, Modifier.fillMaxWidth(),
+                    if (actions == null) Text(body, style = prose)
+                    else StudioSelectableMessageText(body, prose, Modifier.fillMaxWidth(),
                         onSelection = actions.selectionHandler())
                 }
             }
