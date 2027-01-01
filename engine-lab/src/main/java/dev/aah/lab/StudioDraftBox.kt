@@ -1,5 +1,6 @@
 package dev.aah.lab
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -34,11 +35,14 @@ internal suspend fun StudioDrafts.draftSessions(
 // Only enumerate resumable sessions from this history, plus its unsent new conversation.
 // The inbox has no separate index or persisted copies of the draft bodies.
 internal fun StudioDrafts.entriesFor(
-    namespace: String, sessions: List<StudioTaskSummary>,
+    namespace: String, sessions: List<StudioTaskSummary>, onReadError: (Exception) -> Unit = { throw it },
 ): List<DraftBoxEntry> {
     fun entry(id: String?, title: String): DraftBoxEntry? {
         val key = draftKey(namespace, id)
-        val draft = this[key]
+        val draft = try {
+            this[key]
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { onReadError(failure); return null }
         if (draft.empty) return null
         val quote = draft.quote?.let { it.copy(text = redactTaskText(it.text)) }
         return DraftBoxEntry(key, id, redactTaskText(title), redactTaskText(draft.text), quote)
@@ -47,6 +51,31 @@ internal fun StudioDrafts.entriesFor(
         entry(null, "新对话")?.let { add(it) }
         sessions.forEach { session -> entry(session.sessionId, session.task)?.let { add(it) } }
     }
+}
+
+// The badge, new-conversation action, history row markers and inbox all describe this same read.
+internal data class DraftBoxSnapshot(val entries: List<DraftBoxEntry>, val readFailure: Exception?) {
+    val count get() = entries.size
+    private val sessionIds = entries.mapTo(hashSetOf()) { it.sessionId }
+    fun hasDraft(id: String?) = id in sessionIds
+    fun without(key: String) = copy(entries = entries.filterNot { it.key == key })
+}
+
+internal suspend fun StudioDrafts.loadDraftBox(
+    scope: StudioTaskScope, recent: List<StudioTaskSummary>, records: List<StudioTaskRecord>,
+    resolve: (String) -> StudioTaskSummary?,
+): DraftBoxSnapshot {
+    var problem: Exception? = null
+    val candidates = try {
+        draftSessions(scope, recent, records, resolve)
+    } catch (cancelled: CancellationException) { throw cancelled }
+    catch (failure: Exception) {
+        // Archive lookup is optional. Keep readable recent and new-conversation drafts.
+        problem = failure
+        recent
+    }
+    val entries = entriesFor(scope.draftNamespace(), candidates) { if (problem == null) problem = it }
+    return DraftBoxSnapshot(entries, problem)
 }
 
 internal fun StudioDrafts.restoreIfEmpty(key: String, draft: StudioDraft): Boolean {

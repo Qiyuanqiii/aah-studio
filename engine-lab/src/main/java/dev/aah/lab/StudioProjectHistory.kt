@@ -65,8 +65,6 @@ internal fun StudioProjectHistoryDialog(
     onChanged: () -> Unit,
 ) = key(taskScope.mode.name, taskScope.target, taskScope.endpoint, taskScope.model, taskScope.planProfile) {
     var sessions by remember { mutableStateOf<List<StudioTaskSummary>?>(null) }
-    val namespace = remember(taskScope) { taskScope.draftNamespace() }
-    fun hasDraft(id: String?) = drafts.has(draftKey(namespace, id))
     var showDrafts by rememberSaveable { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var refresh by remember { mutableIntStateOf(0) }
@@ -124,19 +122,21 @@ internal fun StudioProjectHistoryDialog(
     }
     val recent = sessions
     // Keep the open inbox and its undo action alive while another lookup runs in this scope.
-    var restored by remember { mutableIntStateOf(0) }
-    val available = produceState<List<StudioTaskSummary>?>(null, recent, taskIds, refresh, restored) {
-        if (recent == null) return@produceState
-        value = try {
-            withContext(Dispatchers.IO) {
-                drafts.draftSessions(taskScope, recent, records) { store.draftSummary(taskScope, it) }
-            }
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) {
-            error = failure.message ?: "无法读取归档会话的草稿"
-            recent
+    var available by remember(drafts) { mutableStateOf<DraftBoxSnapshot?>(null) }
+    val revision = drafts.revision
+    LaunchedEffect(drafts, recent, taskIds, refresh, revision) {
+        if (recent == null) return@LaunchedEffect
+        val next = withContext(Dispatchers.IO) {
+            drafts.loadDraftBox(taskScope, recent, records) { store.draftSummary(taskScope, it) }
         }
-    }.value
+        // A clear or undo can happen before Compose cancels this old effect.
+        if (revision == drafts.revision) available = next
+    }
+    val box = available
+    val draftError = box?.readFailure?.let {
+        it.message?.takeIf(String::isNotBlank) ?: stringResource(R.string.studio_draft_box_read_failure)
+    }.orEmpty()
+    val visibleError = error.ifBlank { draftError }
     val term = query.trim()
     val results by key(sessions, term, refresh) {
         produceState<List<StudioTaskSummary>?>(if (term.isEmpty()) sessions else null) {
@@ -150,10 +150,11 @@ internal fun StudioProjectHistoryDialog(
         }
     }
     val groups = rememberConversationGroups(results.orEmpty())
-    LaunchedEffect(error, term) { list.requestScrollToItem(0) }
-    if (showDrafts && available != null) {
-        StudioDraftBoxDialog(drafts, namespace, available, selected, busy, error,
-            onBack = { showDrafts = false; error = "" }, onClose = onClose, onRestore = { restored++ },
+    LaunchedEffect(visibleError, term) { list.requestScrollToItem(0) }
+    if (showDrafts && box != null) {
+        StudioDraftBoxDialog(drafts, box, selected, busy, visibleError,
+            onBack = { showDrafts = false; error = "" }, onClose = onClose,
+            onRemoved = { key -> available = available?.without(key) }, onRetry = { refresh++ },
             onContinue = { id ->
                 when {
                     id == selected -> onResumeCurrent()
@@ -174,16 +175,15 @@ internal fun StudioProjectHistoryDialog(
                 trailingIcon = if (query.isEmpty()) null else ({
                     StudioIconButton(StudioSymbol.Close, "清空搜索", onClick = { query = "" })
                 }))
-            val count = available.orEmpty().count { hasDraft(it.sessionId) } + if (hasDraft(null)) 1 else 0
-            DraftBoxAction(count, enabled = !busy && available != null) {
+            DraftBoxAction(box?.count ?: 0, enabled = !busy && box != null) {
                 focus.clearFocus()
                 error = ""
                 showDrafts = true
             }
-            StudioToolAction(StudioSymbol.Plus, if (hasDraft(null)) "继续草稿" else "新对话", enabled = !busy, action = onNew)
+            StudioToolAction(StudioSymbol.Plus, if (box?.hasDraft(null) == true) "继续草稿" else "新对话", enabled = !busy, action = onNew)
         }
         LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 10.dp)) {
-            if (error.isNotBlank()) item { HistoryError(error) { refresh++ } }
+            if (visibleError.isNotBlank()) item { HistoryError(visibleError) { refresh++ } }
             else if (results?.isEmpty() == true) item {
                 Text(if (term.isEmpty()) "暂无对话" else "没有找到匹配的对话",
                     Modifier.padding(14.dp), color = colors.onSurfaceVariant)
@@ -198,7 +198,7 @@ internal fun StudioProjectHistoryDialog(
                     }
                 }
                 items(rows, key = { it.sessionId }) { session ->
-                    HistoryRow(session, term, selected == session.sessionId, hasDraft(session.sessionId), enabled = !busy, onOpen = {
+                    HistoryRow(session, term, selected == session.sessionId, box?.hasDraft(session.sessionId) == true, enabled = !busy, onOpen = {
                         // A nickname is not necessarily part of the conversation.
                         open(session.sessionId, if (session.match != null) term else "")
                     },

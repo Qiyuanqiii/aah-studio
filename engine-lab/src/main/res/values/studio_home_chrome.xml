@@ -105,6 +105,8 @@
     <string name="studio_home_draft_cleared">已清空草稿</string>
     <string name="studio_home_draft_undo">撤销</string>
     <string name="studio_home_draft_badge">草稿</string>
+    <string name="studio_draft_box_read_failure">部分草稿未能读取。</string>
+    <string name="studio_draft_box_retry">重试</string>
     <string name="studio_home_saf_expired">附件已失效 · 重新选择</string>
     <string name="studio_home_saf_zip">ZIP · 已复制 · 仅本次</string>
     <string name="studio_home_saf_text">文本 · 已复制 · 仅本次</string>

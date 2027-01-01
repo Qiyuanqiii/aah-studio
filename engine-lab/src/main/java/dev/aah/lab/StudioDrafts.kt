@@ -1,6 +1,7 @@
 package dev.aah.lab
 
 import android.content.SharedPreferences
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import java.security.MessageDigest
 import kotlinx.serialization.json.*
@@ -62,6 +63,8 @@ internal class StudioDrafts(
     })
 
     private val pending = mutableStateMapOf<String, StudioDraft>()
+    private val edits = mutableIntStateOf(0)
+    val revision get() = edits.intValue
 
     operator fun get(key: String) = pending[key] ?: read(key)?.let(StudioDraft::decode) ?: StudioDraft()
 
@@ -70,6 +73,7 @@ internal class StudioDrafts(
     operator fun set(key: String, draft: StudioDraft) {
         pending[key] = draft
         if (draft.empty) flush()
+        edits.intValue++
     }
 
     fun flush() {
