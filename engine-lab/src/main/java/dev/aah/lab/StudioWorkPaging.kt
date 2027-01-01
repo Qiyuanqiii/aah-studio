@@ -23,8 +23,11 @@ internal class StudioWorkPaging private constructor(
     fun canRelease(cached: StudioPublicWorkPage?): Boolean =
         !incomplete && recoveredHead != null && recoveredHead.sameWindow(cached)
 
+    // A pinned tip may be only the unread suffix of the cached window. An older or overlapping
+    // cache is not evidence of another page; wait until its last recorded row actually advances.
     fun hasNewer(cached: StudioPublicWorkPage?): Boolean =
-        page != null || (recoveredHead != null && !recoveredHead.sameWindow(cached))
+        page != null || (recoveredHead != null && cached != null &&
+            cached.attempts.isNotEmpty() && cached.last > recoveredHead.last)
 
     private fun canRetry(origin: StudioWorkPaging, earlierHead: StudioPublicWorkPage? = null): StudioWorkPaging {
         val cleanOrigin = StudioWorkPaging(origin.page, origin.newer, origin.recoveredHead)
@@ -42,8 +45,11 @@ internal class StudioWorkPaging private constructor(
         val cursor = visible.before ?: return this
         val older = readPage.checked(cursor)
         check(older.last < visible.first)
-        val result = StudioWorkPaging(older, page?.let { Link(it.last, newer) })
-        return if (older.endsAt(cursor)) result else result.canRetry(this, visible)
+        val returnPath = page?.let { Link(it.last, newer) }
+        if (older.endsAt(cursor)) return StudioWorkPaging(older, returnPath)
+        // The missing inclusive endpoint is still ahead of this page, even if other return
+        // links already exist. Revisit that exact endpoint before stepping past the gap.
+        return StudioWorkPaging(older, Link(cursor, returnPath)).canRetry(this, visible)
     }
 
     suspend fun later(head: StudioPublicWorkPage, readPage: StudioWorkPageReader) = later({ head }, readPage)
@@ -56,8 +62,9 @@ internal class StudioWorkPaging private constructor(
         while (link != null) {
             val next = readPage.bounded(link.cursor)
             if (next.attempts.isNotEmpty() && next.last > boundary) {
-                val result = StudioWorkPaging(next.after(boundary), link.next)
-                return if (!missingLink && next.endsAt(link.cursor) && !next.missingOverlap(boundary)) result else result.canRetry(this)
+                val reached = next.endsAt(link.cursor)
+                val result = StudioWorkPaging(next.after(boundary), if (reached) link.next else link)
+                return if (!missingLink && reached && !next.missingOverlap(boundary)) result else result.canRetry(this)
             }
             // Every row in this saved hop may be missing. Keep walking to the next readable hop.
             missingLink = true
@@ -84,7 +91,10 @@ internal class StudioWorkPaging private constructor(
         head: StudioPublicWorkPage, boundary: StudioPublicWorkCursor, readPage: StudioWorkPageReader,
     ): StudioWorkPaging {
         check(head.last >= boundary)
-        if (head.last == boundary) return StudioWorkPaging()
+        if (head.last == boundary) {
+            // Repeating a tap cannot replace a trimmed suffix with an older, overlapping prefix.
+            return if (page == null) this else StudioWorkPaging(null, null, recoveredHead = page, retryFrom = retryFrom)
+        }
         var candidate = head
         var path: Link? = null
         var missing = false
@@ -97,18 +107,21 @@ internal class StudioWorkPaging private constructor(
                 break
             }
             check(previous.last < candidate.first)
-            if (!previous.endsAt(cursor)) missing = true
+            val reached = previous.endsAt(cursor)
+            if (!reached) missing = true
             if (previous.last <= boundary) break
             if (candidate !== head) path = Link(candidate.last, path)
+            if (!reached) path = Link(cursor, path)
             candidate = previous
         }
         val visible = candidate.after(boundary)
-        val atHead = candidate === head && visible === head
-        if (missing || candidate.missingOverlap(boundary)) {
-            val partial = if (atHead) StudioWorkPaging(null, null, recoveredHead = head) else StudioWorkPaging(visible, path)
-            return partial.canRetry(this)
+        val partial = missing || candidate.missingOverlap(boundary)
+        val result = when {
+            candidate !== head -> StudioWorkPaging(visible, path)
+            visible !== head || partial -> StudioWorkPaging(null, null, recoveredHead = visible)
+            else -> StudioWorkPaging()
         }
-        return if (atHead) StudioWorkPaging() else StudioWorkPaging(visible, path)
+        return if (partial) result.canRetry(this) else result
     }
 }
 

@@ -144,4 +144,104 @@ class StudioWorkPagingSeamTest {
             assertEquals(rows.ids.drop(size), seen)
         }
     }
+
+    @Test fun anOverlappingTerminalSuffixNeverReplaysTheFullWindow() = runBlocking {
+        for (size in listOf(2, 3, 4, 5, 8, 16)) for (gap in 1 until size) {
+            val rows = Pages(size, (1L..2L * size).toList())
+            val initial = rows.read(null)
+            val older = StudioWorkPaging().earlier(initial, rows::read)
+            rows.missing += (size + gap).toLong()
+            val now = rows.read(null)
+            val suffix = older.later(now, rows::read)
+            val expected = now.ids().filter { it > size }
+            assertEquals(expected, suffix.visible(now)!!.ids())
+            assertFalse("size=$size gap=$gap offers a replay", suffix.hasNewer(now))
+            assertEquals(expected, suffix.later(now, rows::read).visible(now)!!.ids())
+            val previous = suffix.earlier(now, rows::read)
+            assertEquals(older.visible(initial), previous.visible(now))
+            assertEquals(expected, previous.later(now, rows::read).visible(now)!!.ids())
+        }
+    }
+
+    @Test fun aRecoveredHeadOffersOnlyStrictlyNewRowsAsItsDisplayCacheCatchesUp() = runBlocking {
+        for (size in listOf(2, 3, 4, 5, 8, 16)) {
+            for (growth in (0..size + 1) + (2 * size + 1)) {
+                val rows = Pages(size, (1L..2L * size).toList())
+                val stale = rows.read(null)
+                val older = StudioWorkPaging().earlier(stale, rows::read)
+                val end = 2L * size + 1
+                rows.ids = (1L..end).toList()
+                val tip = older.later({ stale }, rows::read).later({ stale }, rows::read)
+                assertEquals((end - size + 1..end).toList(), tip.visible(stale)!!.ids())
+                assertFalse(tip.hasNewer(stale))
+                assertFalse(tip.hasNewer(null))
+                assertEquals(tip.visible(stale), tip.later({ stale }, rows::read).visible(stale))
+                rows.ids = (1L..end + growth).toList()
+                val current = rows.read(null)
+                val seen = mutableListOf<Long>()
+                var paging = tip
+                while (paging.hasNewer(current)) {
+                    assertTrue("non-advancing newer at size=$size growth=$growth", seen.size < growth)
+                    paging = paging.later(current, rows::read)
+                    seen += paging.visible(current)!!.ids()
+                }
+                assertEquals((end + 1..end + growth).toList(), seen)
+            }
+        }
+    }
+
+    @Test fun newerFillsTheUnreadTailOfAPartialReturnHopBeforeTakingTheNextSavedLink() = runBlocking {
+        for (ids in listOf((1L..8L).toList(), listOf(5L, 11L, 23L, 43L, 71L, 113L, 173L, 251L))) {
+            val rows = Pages(2, ids)
+            val head = rows.read(null)
+            var oldest = StudioWorkPaging()
+            repeat(3) { oldest = oldest.earlier(head, rows::read) }
+            rows.missing += ids[3]
+            val partial = oldest.later(head, rows::read)
+            assertTrue(partial.incomplete)
+            assertEquals(listOf(ids[2]), partial.visible(head)!!.ids())
+            val pastGap = partial.later(head, rows::read)
+            assertEquals(ids.slice(4..5), pastGap.visible(head)!!.ids())
+            assertTrue("a skipped boundary must stay retryable", pastGap.incomplete)
+            rows.missing.clear()
+            assertEquals(listOf(ids[3]), pastGap.retry({ head }, rows::read).visible(head)!!.ids())
+            val filled = partial.later(head, rows::read)
+            assertEquals(listOf(ids[3]), filled.visible(head)!!.ids())
+            assertFalse(filled.incomplete)
+            assertEquals(ids.slice(4..5), filled.later(head, rows::read).visible(head)!!.ids())
+            assertEquals(ids.slice(2..3), partial.retry({ head }, rows::read).visible(head)!!.ids())
+        }
+    }
+
+    @Test fun anEarlierPartialPageRetainsItsOwnUpperBoundBeforeAnySavedReturnLink() = runBlocking {
+        val rows = Pages(2, listOf(5L, 11L, 23L, 43L, 71L, 113L, 173L, 251L))
+        val head = rows.read(null)
+        val middle = StudioWorkPaging().earlier(head, rows::read).earlier(head, rows::read)
+        rows.missing += 11L
+        val partial = middle.earlier(head, rows::read)
+        assertEquals(listOf(5L), partial.visible(head)!!.ids())
+        assertTrue(partial.incomplete)
+        rows.missing.clear()
+        val filled = partial.later(head, rows::read)
+        assertEquals(listOf(11L), filled.visible(head)!!.ids())
+        assertFalse(filled.incomplete)
+        assertEquals(listOf(23L, 43L), filled.later(head, rows::read).visible(head)!!.ids())
+    }
+
+    @Test fun aPartialCursorDiscoveredByTheBackwardWalkIsStillVisitedOnTheWayForward() = runBlocking {
+        val rows = Pages(2, (1L..4L).toList())
+        val initial = rows.read(null)
+        val older = StudioWorkPaging().earlier(initial, rows::read)
+        rows.ids = (1L..10L).toList()
+        rows.missing += 4L
+        val head = rows.read(null)
+        val partial = older.later(head, rows::read)
+        assertEquals(listOf(3L), partial.visible(head)!!.ids())
+        assertTrue(partial.incomplete)
+        rows.missing.clear()
+        val filled = partial.later(head, rows::read)
+        assertEquals(listOf(4L), filled.visible(head)!!.ids())
+        assertFalse(filled.incomplete)
+        assertEquals(listOf(5L, 6L), filled.later(head, rows::read).visible(head)!!.ids())
+    }
 }
