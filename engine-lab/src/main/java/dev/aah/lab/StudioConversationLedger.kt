@@ -229,9 +229,14 @@ internal class StudioConversationLedger(private val root: File) {
         // A known selected turn anchors the chronicle to what happened before it.
         // Its absent previous link means first turn, not "fall back to the latest".
         val anchor = if (before == null) excludeChangeId?.let { turn(session, it).readLedger() } else null
+        val anchorPrevious = anchor?.ledgerText("previous")
+        if (anchor != null && "previous" in anchor && anchorPrevious == null) {
+            // An explicitly malformed link is not evidence that the first turn was reached.
+            return StudioConversationPage(emptyList(), before = null, incomplete = true)
+        }
         var id = when {
             before != null -> before
-            anchor != null -> anchor.ledgerText("previous")
+            anchor != null -> anchorPrevious
             else -> latest
         }
         val turns = ArrayList<StudioConversationTurn>(count)
