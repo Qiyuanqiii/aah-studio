@@ -35,6 +35,14 @@ internal data class StudioConversationSearchResult(
     val rows: List<StudioTaskSummary>, val incomplete: Boolean = false,
 )
 
+// A failed row action and a partial search can coexist. Show one retry without hiding either.
+internal fun conversationHistoryNotice(actionError: String, result: StudioConversationSearchResult?, partial: String): String? =
+    when {
+        result?.incomplete != true -> actionError.takeIf { it.isNotBlank() }
+        actionError.isBlank() -> partial
+        else -> "$partial\n$actionError"
+    }
+
 private const val SEARCH_PAGE_SIZE = 8
 
 // Search only the user-visible transcript. Never index model context, tool arguments or receipts.
@@ -60,7 +68,7 @@ internal suspend fun StudioTaskStore.searchConversations(
             context.ensureActive()
             val limit = if (singleReadsLeft > 0) 1 else SEARCH_PAGE_SIZE
             val page = try {
-                conversationPage(scope, session.sessionId, before = cursor, limit = limit)
+                conversationPage(scope, session.sessionId, before = cursor, limit = limit, preserveSearchHead = true)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
                 // A malformed older turn can hide newer matches. Retry only this page one turn at a time.

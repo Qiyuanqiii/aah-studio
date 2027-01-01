@@ -222,10 +222,11 @@ internal class StudioConversationLedger(private val root: File) {
         excludeChangeId: String?,
         before: String?,
         limit: Int,
+        preserveSearchHead: Boolean = false,
     ): StudioConversationPage {
         val session = session(scope, sessionId)
         val count = limit.coerceIn(1, 32)
-        val latest = turnHead(session)
+        val latest = turnHead(session, preserveSearchHead)
         // A known selected turn anchors the chronicle to what happened before it.
         // Its absent previous link means first turn, not "fall back to the latest".
         val anchor = if (before == null) excludeChangeId?.let { turn(session, it).readLedger() } else null
@@ -340,12 +341,14 @@ internal class StudioConversationLedger(private val root: File) {
         }
     }
 
-    private fun turnHead(directory: File): String? {
+    private fun turnHead(directory: File, preserveSearchHead: Boolean = false): String? {
         directory.replayLedger()
         val head = File(directory, "head.json")
         val indexed = head.readLedger()
         indexed?.takeIf { it.positiveInt("links") == LEDGER_LINK_VERSION }?.ledgerText("changeId")
-            ?.takeIf { turn(directory, it).isFile }?.let { return it }
+            // A missing indexed turn makes search incomplete. Rebuilding here would move the
+            // head backwards and prevent a later retry from seeing the restored turn.
+            ?.takeIf { preserveSearchHead || turn(directory, it).isFile }?.let { return it }
         // Rebuild once for pre-journal indexes and only on index loss afterwards.
         val candidates = directory.listFiles().orEmpty().filter { it.isFile && turnName.matches(it.name) }.mapNotNull { file ->
             val body = file.readLedger() ?: return@mapNotNull null

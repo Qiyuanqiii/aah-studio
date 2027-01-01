@@ -129,6 +129,7 @@ internal fun StudioProjectHistoryDialog(
             catch (_: Exception) { StudioConversationSearchResult(emptyList(), incomplete = true) }
         }.value
     }
+    val notice = conversationHistoryNotice(error, results, stringResource(R.string.studio_history_search_incomplete))
     val groups = rememberConversationGroups(results?.rows.orEmpty())
     LaunchedEffect(error, term) { list.requestScrollToItem(0) }
     if (showDrafts && available != null) {
@@ -163,10 +164,8 @@ internal fun StudioProjectHistoryDialog(
             StudioToolAction(StudioSymbol.Plus, if (hasDraft(null)) "继续草稿" else "新对话", enabled = !busy, action = onNew)
         }
         LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 10.dp)) {
-            if (error.isNotBlank()) item { HistoryError(error) { refresh++ } }
-            else if (results?.incomplete == true) item {
-                HistoryError(stringResource(R.string.studio_history_search_incomplete)) { refresh++ }
-            } else if (results?.rows?.isEmpty() == true) item {
+            if (notice != null) item { HistoryError(notice) { refresh++ } }
+            else if (results?.rows?.isEmpty() == true) item {
                 Text(if (term.isEmpty()) "暂无对话" else "没有找到匹配的对话",
                     Modifier.padding(14.dp), color = colors.onSurfaceVariant)
             }

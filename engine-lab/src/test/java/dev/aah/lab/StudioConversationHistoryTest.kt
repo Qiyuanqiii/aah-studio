@@ -174,6 +174,43 @@ class StudioConversationHistoryTest {
         assertEquals(listOf(affected.copy(match = "needle hidden")), retry.rows)
     }
 
+    @Test fun missingIndexedNewestTurnStaysPartialUntilItCanBeReadAgain() = runBlocking {
+        val db = store()
+        val first = add("topic", "ordinary first reply")
+        val latest = db.save(first.forNext("second turn", scope, false).complete("violet comet", scope))
+        val other = add("another topic", "violet violet")
+        val file = displayTurn(latest.changeId)
+        val headFile = file.parentFile!!.resolve("head.json")
+        val savedHead = headFile.readBytes()
+        val savedTurn = file.readBytes()
+        assertTrue(file.delete())
+
+        repeat(2) {
+            val sessions = db.recent(scope)
+            val result = db.searchConversations(scope, sessions, "violet")
+            assertTrue("Missing newest turn must not yield complete search results", result.incomplete)
+            assertEquals(listOf(other.sessionId), result.rows.map { it.sessionId })
+            assertArrayEquals("Searching must not move the head to an older turn", savedHead, headFile.readBytes())
+        }
+        file.writeBytes(savedTurn)
+        val reopened = store()
+        val sessions = reopened.recent(scope)
+        val retry = reopened.searchConversations(scope, sessions, "violet")
+        assertFalse(retry.incomplete)
+        assertEquals(sessions.map { it.sessionId }, retry.rows.map { it.sessionId })
+        assertEquals("violet comet", retry.rows.single { it.sessionId == latest.sessionId }.match)
+    }
+
+    @Test fun partialWarningSurvivesAnEarlierActionErrorAndClearsOnSuccessfulRetry() {
+        val complete = StudioConversationSearchResult(emptyList())
+        val partial = complete.copy(incomplete = true)
+        assertEquals("Partial\nAction failed", conversationHistoryNotice("Action failed", partial, "Partial"))
+        assertEquals("Partial", conversationHistoryNotice("", partial, "Partial"))
+        assertEquals("Action failed", conversationHistoryNotice("Action failed", complete, "Partial"))
+        assertEquals("Action failed", conversationHistoryNotice("Action failed", null, "Partial"))
+        assertNull(conversationHistoryNotice("", complete, "Partial"))
+    }
+
     @Test fun brokenFirstPageKeepsNewerMatchesButDoesNotSearchPastTheGap() = runBlocking {
         val db = store()
         val first = add("session", "before the gap")
