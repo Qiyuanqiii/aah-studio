@@ -24,6 +24,7 @@ SHARED = [
 PHONE = [
     "StudioUiLanguageDeviceTest#switchingLanguageKeepsTheDraftAndRestoresTheDeviceDefault",
     "StudioNavigationDeviceTest#phoneTabHighlightMovesWithBothIconAndLabel",
+    "StudioEditorDraftDeviceTest#newKotlinDraftSurvivesRecreationUntilDiscarded",
     "StudioNavigationDeviceTest#singleComposerKeepsDraftAcrossDestinations",
     "StudioNavigationDeviceTest#settingsSubpagesReturnToTheSameIndex",
     "StudioInteractionPolishDeviceTest#taskGroupsExposeOnlyTheActiveTabAndKeepItAfterCancellingBudget",

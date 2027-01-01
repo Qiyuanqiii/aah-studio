@@ -46,6 +46,7 @@ open class CodingActivity : ComponentActivity() {
         const val PENDING_GRADLE_BUILD = "pending-gradle-build"
     }
     private val saf by viewModels<StudioSafModel>()
+    private val editorDrafts by viewModels<ProjectEditorDrafts>()
     // Window callbacks may arrive before onCreate has initialized our controller.
     private var wallpaperController: StudioWallpaperWindow? = null
     private var wallpaperFileRequests by mutableStateOf(emptySet<Int>())
@@ -1151,16 +1152,25 @@ open class CodingActivity : ComponentActivity() {
                     }, onClose = { showExtensionSettings = false }, dismissSettings = ::closeSettings,
                 )
                 if (editFiles) {
-                    if (mode == TaskMode.PROJECT && project.uri != null) {
-                        val tree = remember(project.uri) { AndroidProjectTree(this@CodingActivity, requireNotNull(project.uri)) }
-                        ProjectEditor(tree, queue, initialPath = editorPath, writable = !projectBusy, onSaved = { change ->
+                    val target = project.uri?.takeIf { mode == TaskMode.PROJECT }
+                    val editorDraft = remember(target, editorPath) {
+                        editorDrafts.bind(target?.toString() ?: directory.absolutePath, editorPath)
+                    }
+                    fun closeEditor() {
+                        if (!editorDrafts.close(editorDraft)) return
+                        editFiles = false
+                        editorPath = null
+                    }
+                    if (target != null) {
+                        val tree = remember(target) { AndroidProjectTree(this@CodingActivity, target) }
+                        ProjectEditor(tree, queue, editorDraft, initialPath = editorPath, writable = !projectBusy, onSaved = { change ->
                             if (externalProject.uri == tree.uri) externalProject.rememberApk(null)
                             fileRevision++
                             line(change.summary)
-                        }, onClose = { editFiles = false; editorPath = null })
+                        }, onClose = ::closeEditor)
                     } else {
                         val workspace = remember { CodingWorkspace(this@CodingActivity, directory) {} }
-                        ProjectEditor(workspace, writable = !reserved, onClose = { editFiles = false })
+                        ProjectEditor(workspace, editorDraft, writable = !reserved, onClose = ::closeEditor)
                     }
                 }
                 if (showTestsOnly && pendingApproval == null && agentPrompt == null) {

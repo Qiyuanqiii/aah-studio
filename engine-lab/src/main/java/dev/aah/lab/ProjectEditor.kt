@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
@@ -43,8 +44,9 @@ internal fun ProjectFileRow(
 }
 
 @Composable
-internal fun ProjectEditor(project: CodingWorkspace, writable: Boolean = true, onClose: () -> Unit) {
+internal fun ProjectEditor(project: CodingWorkspace, draft: ProjectEditorDraft, writable: Boolean = true, onClose: () -> Unit) {
     ProjectEditor(
+        draft = draft,
         writable = writable,
         projectKey = project.directory,
         sourcePrefix = "src/main",
@@ -65,7 +67,7 @@ internal fun ProjectEditor(project: CodingWorkspace, writable: Boolean = true, o
 
 @Composable
 internal fun ProjectEditor(
-    project: AndroidProjectTree, queue: StudioQueue, writable: Boolean, initialPath: String? = null,
+    project: AndroidProjectTree, queue: StudioQueue, draft: ProjectEditorDraft, writable: Boolean, initialPath: String? = null,
     onSaved: (ProjectFileChange) -> Unit, onClose: () -> Unit,
 ) {
     if (initialPath != null && initialPath.isStudioArchivePreview()) {
@@ -79,6 +81,7 @@ internal fun ProjectEditor(
     var archivePath by remember(project.uri) { mutableStateOf<String?>(null) }
     var mediaPath by remember(project.uri) { mutableStateOf<String?>(null) }
     ProjectEditor(
+        draft = draft,
         writable = writable,
         projectKey = project.uri,
         initialPath = initialPath,
@@ -114,6 +117,7 @@ private fun checkEditorBaseline(current: String, original: String) {
 
 @Composable
 private fun ProjectEditor(
+    draft: ProjectEditorDraft,
     writable: Boolean,
     projectKey: Any,
     initialPath: String? = null,
@@ -127,7 +131,7 @@ private fun ProjectEditor(
     openArchive: ((String) -> Unit)? = null,
     openMedia: ((String) -> Unit)? = null,
     loadPreviewAssets: ((String, String) -> StudioWebAssetLoad)? = null,
-) = key(projectKey) {
+) = key(projectKey, draft) {
     val scope = rememberCoroutineScope()
     var directory by remember { mutableStateOf("") }
     val trail = remember { ProjectDirectoryTrail() }
@@ -137,19 +141,21 @@ private fun ProjectEditor(
     var files by remember { mutableStateOf(ProjectFilePage(emptyList())) }
     var loaded by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
-    var saving by remember { mutableStateOf(false) }
-    var opened by remember { mutableStateOf(false) }
-    var editable by remember { mutableStateOf(false) }
+    // Read-only pages belong to this browser. Only the editable file survives activity recreation.
+    var readOnly by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val saving = draft.saving
+    val opened = draft.opened || readOnly != null
+    val editable = draft.opened
     var allowCreate by remember { mutableStateOf(false) }
-    var creating by remember { mutableStateOf(false) }
-    var initialPrefix by remember { mutableStateOf("") }
+    val creating = draft.creating
     var showingPreview by remember { mutableStateOf(false) }
-    var path by remember { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
-    var savedCode by remember { mutableStateOf("") }
+    val path = readOnly?.first ?: draft.path
+    val code = readOnly?.second ?: draft.code
+    val savedCode = readOnly?.second ?: draft.savedCode
     var discardAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     fun leaving(action: () -> Unit) {
-        if (opened && editable && (code != savedCode || creating && path != initialPrefix)) {
+        if (draft.saving) return
+        if (draft.dirty) {
             discardAction = action
         } else action()
     }
@@ -198,19 +204,22 @@ private fun ProjectEditor(
     }
 
     suspend fun openFile(file: String, positions: List<ProjectTextPosition>? = null) {
+        if (loading || draft.saving) return
         loading = true
         error = ""
         try {
             val document = runInterruptible(Dispatchers.IO) { openDocument(file, positions?.last()) }
-            code = document.page.content
-            savedCode = code
-            editable = document.editable
+            if (draft.dirty || draft.saving) return
+            if (document.editable) {
+                readOnly = null
+                draft.open(file, document.page.content)
+            } else {
+                draft.clear()
+                readOnly = file to document.page.content
+            }
             previewStarts = positions ?: listOf(ProjectTextPosition())
             previewNext = document.page.next
-            path = file
-            creating = false
             showingPreview = file.hasOfflinePreview && positions == null && document.page.next == null
-            opened = true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -221,25 +230,20 @@ private fun ProjectEditor(
     }
 
     LaunchedEffect(initialPath) {
-        if (initialPath != null) {
-            if (projectKey is android.net.Uri) refreshFiles(initialPath.substringBeforeLast('/', ""))
-            else refreshFiles()
-            openFile(initialPath)
-        } else refreshFiles()
+        val file = if (draft.opened && !draft.creating) draft.path else initialPath
+        if (projectKey is android.net.Uri && file != null) refreshFiles(file.substringBeforeLast('/', ""))
+        else refreshFiles()
+        if (!draft.opened && initialPath != null) openFile(initialPath)
     }
 
     fun createFile(prefix: String) {
-        initialPrefix = prefix
-        path = prefix
-        code = ""
-        savedCode = ""
+        if (loading || draft.saving) return
+        readOnly = null
+        draft.create(prefix)
         showingPreview = false
         previewStarts = listOf(ProjectTextPosition())
         previewNext = null
         error = ""
-        creating = true
-        editable = true
-        opened = true
     }
 
     fun returnToFiles() {
@@ -247,7 +251,8 @@ private fun ProjectEditor(
             onClose()
             return
         }
-        opened = false
+        draft.clear()
+        readOnly = null
         error = ""
         if (!loaded) scope.launch { refreshFiles() }
     }
@@ -257,28 +262,22 @@ private fun ProjectEditor(
     }
 
     fun save() {
-        if (loading || saving || !editable) return
+        if (loading || draft.saving || !draft.opened) return
         if (!writable) {
             error = "任务占用工程，暂时无法保存"
             return
         }
-        val targetPath = path
-        val content = code
-        val original = savedCode
-        val create = creating
-        saving = true
+        val save = draft.beginSave()
         error = ""
-        scope.launch {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            var written = false
             try {
                 val change = withContext(Dispatchers.IO) {
-                    saveFile(targetPath, content, if (create) null else original)
+                    saveFile(save.path, save.content, save.original).also { written = true }
                 }
-                // Keep the editor and selection alive. New input during the write stays unsaved.
-                savedCode = content
-                creating = false
                 change?.let(onSaved)
-                if (create) {
-                    val parent = if (projectKey is android.net.Uri) targetPath.substringBeforeLast('/', "") else ""
+                if (save.original == null) {
+                    val parent = if (projectKey is android.net.Uri) save.path.substringBeforeLast('/', "") else ""
                     refreshFiles(parent)
                 }
             } catch (cancelled: CancellationException) {
@@ -286,7 +285,8 @@ private fun ProjectEditor(
             } catch (failure: Exception) {
                 error = failure.message ?: "保存失败"
             } finally {
-                saving = false
+                // A completed write can outlive its UI coroutine. Keep any newer input dirty.
+                draft.finishSave(save, written)
             }
         }
     }
@@ -331,7 +331,7 @@ private fun ProjectEditor(
             ) {
                 if (creating) {
                     OutlinedTextField(
-                        path, { path = it }, Modifier.weight(1f),
+                        path, { if (draft.creating && !draft.saving) draft.path = it }, Modifier.weight(1f),
                         enabled = canEdit && !busy, singleLine = true, label = { Text("文件路径") },
                         shape = MaterialTheme.shapes.medium,
                         textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
@@ -369,7 +369,8 @@ private fun ProjectEditor(
             key(path, previewStarts.last()) {
                 StudioFilePreviewBody(path, code, canPreview, previewActive,
                     Modifier.fillMaxWidth().weight(1f), loadAssets = loadPreviewAssets) {
-                    StudioCodeField(path, code, onChange = { code = it }, editable = canEdit,
+                    StudioCodeField(path, code, onChange = { if (draft.opened && draft.path == path) draft.code = it },
+                        editable = canEdit,
                         enabled = opened && !previewActive && (!loading || saving), firstLine = previewStarts.last().line,
                         modifier = Modifier.fillMaxSize())
                 }
@@ -438,15 +439,16 @@ private fun ProjectEditor(
                         }
                     }
                     items(files.files, key = ProjectFile::path) { file ->
+                        val selected = readOnly?.first == file.path || draft.isSelected(file.path)
                         ProjectFileRow(
                             file, enabled = !busy && loaded,
                             supporting = if (directory.isEmpty()) file.path.substringBeforeLast('/', "").ifEmpty { null } else null,
-                            selected = if (split) opened && path == file.path else null,
+                            selected = if (split) selected else null,
                         ) {
                             if (file.directory) scope.launch { refreshFiles(file.path, descend = true) }
                             else if (openArchive != null && file.path.isStudioArchivePreview()) openArchive(file.path)
                             else if (openMedia != null && file.path.isStudioMediaPreview()) openMedia(file.path)
-                            else if (!opened || path != file.path) leaving { scope.launch { openFile(file.path) } }
+                            else if (!selected) leaving { scope.launch { openFile(file.path) } }
                         }
                     }
                     files.after?.let { after ->
@@ -481,7 +483,7 @@ private fun ProjectEditor(
             onDismissRequest = { discardAction = null },
             title = { Text("放弃未保存的编辑？") },
             text = { Text(path, Modifier.heightIn(max = 148.dp).verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton(onClick = { discardAction = null; action() }) {
+            confirmButton = { TextButton(onClick = { discardAction = null; draft.clear(); action() }) {
                 Text("放弃改动", color = MaterialTheme.colorScheme.error)
             } },
             dismissButton = { TextButton(onClick = { discardAction = null }) { Text("继续编辑") } },
