@@ -63,6 +63,7 @@ internal fun StudioSession(
     tools: List<StudioProjectAction>,
     attachments: @Composable () -> Unit,
     onSettings: () -> Unit,
+    onOpenPrompts: () -> Unit,
     onRun: () -> Boolean,
     onCancel: () -> Unit,
     onChangeRequirements: (() -> Unit)?,
@@ -214,7 +215,7 @@ internal fun StudioSession(
                 if (!short) StudioUsageStrip(record)
                 key(draftKey) {
                     StudioComposer(task, changeTask, mode, controlsEnabled, running, resources, tools, attachments,
-                        onRun, onCancel, onChangeRequirements, model, engine, onSettings, short, blank, inputFocus,
+                        onRun, onCancel, onChangeRequirements, model, engine, onSettings, onOpenPrompts, short, blank, inputFocus,
                         quote, { changeQuote(null) }, openBookmarks, reader?.bookmarks?.items?.size ?: 0,
                         Modifier.padding(top = if (short) 0.dp else 6.dp,
                             bottom = if (short) 2.dp else if (wide) 16.dp else 6.dp))
@@ -463,6 +464,7 @@ private fun StudioComposer(
     model: String?,
     engine: AgentEngineKind,
     onSettings: () -> Unit,
+    onOpenPrompts: () -> Unit,
     short: Boolean,
     blank: Boolean,
     inputFocus: FocusRequester,
@@ -481,17 +483,13 @@ private fun StudioComposer(
     val canSend = controlsEnabled && !running && task.isNotBlank()
     var field by remember { mutableStateOf(TextFieldValue(task, TextRange(task.length))) }
     val promptEnabled = controlsEnabled && LocalStudioActive.current
-    var showPrompts by rememberSaveable(promptEnabled, mode) { mutableStateOf(false) }
     val openPrompts = {
-        focus.clearFocus()
-        keyboard?.hide()
-        showPrompts = true
-    }
-    if (showPrompts && promptEnabled) {
-        StudioPromptLibraryDialog(task, onDismiss = { showPrompts = false }) { next ->
-            field = TextFieldValue(next, TextRange(next.length))
-            changeTask(next)
-            showPrompts = false
+        if (promptEnabled) {
+            focus.clearFocus()
+            keyboard?.hide()
+            // A cleared draft can be filled with the same text again. Discard its old selection.
+            if (field.text != task) field = TextFieldValue(task, TextRange(task.length))
+            onOpenPrompts()
         }
     }
     var focused by remember { mutableStateOf(false) }
