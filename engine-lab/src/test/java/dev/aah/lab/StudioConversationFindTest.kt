@@ -16,6 +16,16 @@ class StudioConversationFindTest {
     private fun StudioTaskRecord.request(live: String? = null) =
         StudioFindRequest(sessionId, "", changeId, task, live)
 
+    private fun turnFile(id: String) = root.root.resolve("studio-conversation-display-v1")
+        .walkTopDown().single { it.name == "${studioDigest(id)}.json" }
+
+    private fun StudioTaskStore.matchingTurns(count: Int): List<StudioTaskRecord> = buildList {
+        repeat(count) { n ->
+            val turn = nextStudioTurn(scope, "turn $n", lastOrNull())
+            add(save(turn.complete("hit $n hit", scope)))
+        }
+    }
+
     @Test fun countsEachOccurrenceAndLoadsEarlierTurnsWithoutSelectingThem() = runBlocking {
         val db = store()
         val first = db.save(StudioTaskRecord(scope, "Gradle build").complete("gradle 1, GRADLE 2", scope))
@@ -27,6 +37,7 @@ class StudioConversationFindTest {
         val other = db.save(StudioTaskRecord(scope, "Gradle elsewhere").complete("Gradle", scope))
         val request = latest.request()
         val index = db.findInConversation(scope, request, "gradle")
+        assertFalse(index.incomplete)
         assertEquals(4, index.total)
         assertEquals(latest.changeId, index.position(0).first.changeId)
         assertTrue(index.position(1).first.fromUser)
@@ -53,6 +64,80 @@ class StudioConversationFindTest {
         db.save(current.complete("later answer", scope))
         assertEquals(0, db.findInConversation(scope, beforeFirstToken, "later answer").total)
         assertEquals(1, db.findInConversation(scope, current.request(), "later answer").total)
+    }
+
+    @Test fun missingEarlierTurnKeepsTheLiveSnapshotAndMarksEvenEmptyResultsIncomplete() = runBlocking {
+        val db = store()
+        val first = db.save(StudioTaskRecord(scope, "hit").complete("older", scope))
+        val current = db.start(first.forNext("hit question", scope, false))
+        val request = current.request("live hit")
+        db.save(current.complete("published later", scope))
+        assertTrue(turnFile(first.changeId).delete())
+
+        val index = db.findInConversation(scope, request, "hit")
+        assertTrue(index.incomplete)
+        assertEquals(listOf(StudioFindGroup(current.changeId, true, 1),
+            StudioFindGroup(current.changeId, false, 1)), index.groups)
+        assertEquals("live hit", db.readFindMessage(scope, request, index.position(1).first, "hit")?.text)
+        val empty = db.findInConversation(scope, request, "published")
+        assertTrue(empty.incomplete)
+        assertEquals(0, empty.total)
+    }
+
+    @Test fun fallingBackToAnOlderHeadDoesNotHideTheMissingRequestedTurn() = runBlocking {
+        val db = store()
+        val turns = db.matchingTurns(2)
+        val request = turns.last().request()
+        assertTrue(turnFile(request.changeId).delete())
+        val index = db.findInConversation(scope, request, "hit")
+        assertTrue(index.incomplete)
+        assertEquals(turns.first().changeId, index.groups.single().changeId)
+    }
+
+    @Test fun malformedTurnKeepsEveryNewerHitNavigableWithinAndAcrossPagesUntilRepaired() = runBlocking {
+        val db = store()
+        val turns = db.matchingTurns(12)
+        val request = turns.last().request()
+        val complete = db.findInConversation(scope, request, "hit")
+        assertFalse(complete.incomplete)
+        assertEquals(24, complete.total)
+        // Eight turns per page. Break the third record on either the first or second page.
+        for (readable in listOf(2, 10)) {
+            val file = turnFile(turns[turns.lastIndex - readable].changeId)
+            val original = file.readText()
+            file.writeText("{")
+            val index = db.findInConversation(scope, request, "hit")
+            assertTrue(index.incomplete)
+            assertEquals(readable * 2, index.total)
+            turns.takeLast(readable).asReversed().forEachIndexed { i, turn ->
+                val (group, ordinal) = index.position(i * 2 + 1)
+                assertEquals(StudioFindGroup(turn.changeId, false, 2), group)
+                val message = requireNotNull(db.readFindMessage(scope, request, group, "hit"))
+                assertEquals(turn.reply(), message.text)
+                assertEquals(message.text.lastIndexOf("hit"), message.offsets[ordinal])
+            }
+            file.writeText(original)
+            assertEquals(complete, db.findInConversation(scope, request, "hit"))
+        }
+    }
+
+    @Test fun cycleAcrossTwoFullPagesStopsWithoutDuplicatingHitsOrSwallowingCancellation() = runBlocking {
+        val db = store()
+        val turns = db.matchingTurns(16)
+        val request = turns.last().request()
+        val file = turnFile(turns.first().changeId)
+        file.writeText(file.readText().replaceFirst("{", """{"previous":"${request.changeId}","""))
+        val index = db.findInConversation(scope, request, "hit")
+        assertTrue(index.incomplete)
+        assertEquals(32, index.total)
+        assertEquals(turns.asReversed().map { it.changeId }, index.groups.map { it.changeId })
+        val search = launch {
+            cancel()
+            db.findInConversation(scope, request, "hit")
+            fail("Cancelled search returned a partial index")
+        }
+        search.join()
+        assertTrue(search.isCancelled)
     }
 
     @Test fun matchingIsLiteralAndDoesNotOverlap() = runBlocking {

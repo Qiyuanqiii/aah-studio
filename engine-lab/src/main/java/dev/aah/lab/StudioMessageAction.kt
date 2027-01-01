@@ -22,7 +22,7 @@ internal data class StudioMessage(
 
     // A large response must leave room for the follow-up. The preview shows the exact excerpt.
     fun asQuote(): StudioMessage {
-        val safe = redactTaskText(text).trim()
+        val safe = redactTaskText(text).ifBlank { "" }
         if (safe.length <= QUOTE_LIMIT) return copy(text = safe)
         val prefix = safe.take(QUOTE_LIMIT).trimEnd { it.isHighSurrogate() }
         return copy(text = prefix + "\n…（仅引用前段）")
