@@ -54,11 +54,13 @@ internal class StudioConversationReader(
     var highlighted by mutableStateOf<StudioBookmark?>(null)
     private var jumpNode by mutableStateOf<LayoutCoordinates?>(null)
 
-    fun selectPage(path: List<String>) {
+    fun selectPage(path: List<String>, fromBookmark: Boolean = false) {
         if (historyReady && cursors == path) return
+        // Dialog rows share prefix views; neither state should retain the dialog's backing list.
+        val selected = if (fromBookmark) path.toList() else path
         historyReady = false
-        requestedCursors = path
-        cursors = path
+        requestedCursors = selected
+        cursors = selected
     }
 
     fun acceptRestoredPage(history: StudioHistoryPage) {
@@ -71,7 +73,7 @@ internal class StudioConversationReader(
         jumpNode = null
         highlighted = null
         jump = row.mark
-        selectPage(row.cursors)
+        selectPage(row.cursors, fromBookmark = true)
     }
 
     fun trackBookmark(mark: StudioBookmark) = if (mark != jump) Modifier else

@@ -13,6 +13,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StudioLocalMediaTest {
+    @Test fun displayFollowsTheDragAcrossPlaybackTicksUntilReleased() {
+        val duration = 120_000
+        assertEquals(5_000, mediaDisplayPosition(5_000, duration, null))
+        assertEquals(90_000, mediaDisplayPosition(5_000, duration, 90_000f))
+        assertEquals(90_000, mediaDisplayPosition(5_250, duration, 90_000f))
+        assertEquals(90_250, mediaDisplayPosition(90_250, duration, null))
+        // Converting this playback tick to Float would round it into the next second.
+        assertEquals(16_777_999, mediaDisplayPosition(16_777_999, 18_000_000, null))
+    }
+
+    @Test fun displayedTargetTruncatesAndClampsLikeSeek() {
+        fun display(drag: Float) = mediaDisplayPosition(5_000, 120_000, drag)
+        assertEquals(89_999, display(89_999.75f))
+        assertEquals(0, display(0f))
+        assertEquals(0, display(-1f))
+        assertEquals(120_000, display(120_000f))
+        assertEquals(120_000, display(120_001f))
+        assertEquals(0, mediaDisplayPosition(0, 0, 90_000f))
+        assertEquals(0, mediaDisplayPosition(5_000, -1, null))
+    }
+
     @Test fun routesCommonLocalContainersAndKnownPickerMimeTypes() {
         assertEquals(StudioLocalMediaKind.MP4_VIDEO, StudioLocalMediaKind.fromPath("assets/demo.MP4"))
         assertEquals(StudioLocalMediaKind.MP4_AUDIO, StudioLocalMediaKind.fromPath("demo.m4a"))

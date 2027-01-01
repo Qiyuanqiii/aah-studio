@@ -62,6 +62,7 @@ internal fun StudioFindDialog(
         val focus = LocalFocusManager.current
         val field = remember { FocusRequester() }
         val colors = MaterialTheme.colorScheme
+        val partialNotice = if (index?.incomplete == true) stringResource(R.string.studio_find_incomplete) else null
         fun step(delta: Int) {
             focus.clearFocus()
             if (total > 0) current = Math.floorMod(position + delta, total)
@@ -79,8 +80,15 @@ internal fun StudioFindDialog(
                 }))
             if (total > 0) Row(navigation, verticalAlignment = Alignment.CenterVertically) {
                 val count = stringResource(R.string.studio_find_match_count, position + 1, total)
-                Text(stringResource(R.string.studio_find_count, position + 1, total),
-                    Modifier.weight(1f).semantics { contentDescription = count },
+                val label = stringResource(R.string.studio_find_count, position + 1, total)
+                if (partialNotice != null) {
+                    // Keep retry in the count slot so short windows still have room for the match.
+                    TextButton(onClick = { retry++ }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(0.dp)) {
+                        Text("$label\n${stringResource(R.string.studio_find_partial_retry)}",
+                            Modifier.semantics { contentDescription = "$count\n$partialNotice" },
+                            style = MaterialTheme.typography.labelMedium)
+                    }
+                } else Text(label, Modifier.weight(1f).semantics { contentDescription = count },
                     color = colors.primary, style = MaterialTheme.typography.labelLarge)
                 IconButton(onClick = { step(-1) }, enabled = total > 1) {
                     StudioMark(StudioSymbol.Down, Modifier.rotate(180f), description = stringResource(R.string.studio_find_previous))
@@ -107,6 +115,7 @@ internal fun StudioFindDialog(
                     maxLines = 3, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
             }
             busy -> Unit
+            total == 0 && partialNotice != null -> TextButton(onClick = { retry++ }) { Text(partialNotice) }
             total == 0 -> Text(stringResource(R.string.studio_find_no_results), color = colors.onSurfaceVariant)
             else -> {
                 val (group, occurrence) = checkNotNull(index).position(position)
