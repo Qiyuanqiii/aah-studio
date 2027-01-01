@@ -51,9 +51,20 @@ private class StudioLiveAttempt(val task: StudioTaskExecution, val attempt: Int,
     }
 }
 
+/** The execution can be claimed again after a pause. Its previous clock must not follow it. */
+internal class StudioAttemptClock(val task: StudioTaskExecution, val attempt: Int, val timing: RunClock)
+
 /** Persist the terminal state before cancelling the in-flight job. */
-internal inline fun StudioTaskExecution.cancelFromQueue(work: StudioPublicWorkAttempt?, stopActive: () -> Unit) {
-    finish(StudioTaskStatus.CANCELLED, "用户已取消", work)
+internal inline fun StudioTaskExecution.cancelFromQueue(
+    work: StudioPublicWorkAttempt?,
+    clock: StudioAttemptClock? = null,
+    crossinline now: () -> Long = { SystemClock.elapsedRealtime() },
+    stopActive: () -> Unit,
+) {
+    finish(StudioTaskStatus.CANCELLED, "用户已取消", work) { run ->
+        if (clock != null && clock.task === this && run.attempt > 0 && clock.attempt == run.attempt &&
+            (run.phase.busy || run.phase == RunPhase.WAITING)) clock.timing.elapsed(now()) else null
+    }
     stopActive()
 }
 
@@ -207,9 +218,11 @@ internal class StudioQueue(
         if (screen.get() === host) start()
     }
 
-    @Volatile private var clock: RunClock? = null
+    @Volatile private var attemptClock: StudioAttemptClock? = null
     private fun publish(item: StudioTaskRecord) {
-        if (active.value?.record?.changeId == item.changeId) clock?.transition(SystemClock.elapsedRealtime(), item.phase)
+        if (active.value?.record?.changeId == item.changeId) {
+            attemptClock?.timing?.transition(SystemClock.elapsedRealtime(), item.phase)
+        }
         records.update { list -> listOf(item) + list.filterNot { it.changeId == item.changeId } }
     }
     private fun register(item: StudioTaskRecord) {
@@ -321,7 +334,8 @@ internal class StudioQueue(
         val record = task.record
         if (record.phase.ended) return
         val progress = liveAttempt?.takeIf { it.task === task }
-        task.cancelFromQueue(progress?.finalWork(StudioTaskStatus.CANCELLED, RunPhase.CANCELLED)) {
+        val clock = attemptClock?.takeIf { active.value === task }
+        task.cancelFromQueue(progress?.finalWork(StudioTaskStatus.CANCELLED, RunPhase.CANCELLED), clock) {
             if (active.value == task) {
                 liveAttempt?.takeIf { it.task === task }?.finish()
                 current?.cancel()
@@ -352,7 +366,7 @@ internal class StudioQueue(
             } finally {
                 val progress = liveAttempt
                 current = null
-                clock = null
+                attemptClock = null
                 liveAttempt = null
                 progress?.finish()
                 _liveProgress.value = progress?.snapshot()
@@ -370,7 +384,7 @@ internal class StudioQueue(
             val run = requireNotNull(record.run)
             show(record)
             val timing = RunClock(run.elapsed, SystemClock.elapsedRealtime())
-            clock = timing
+            attemptClock = StudioAttemptClock(task, run.attempt, timing)
             fun elapsed() = timing.elapsed(SystemClock.elapsedRealtime())
             val progress = if (run.kind == RunKind.MODEL) {
                 StudioLiveAttempt(task, run.attempt, StudioTaskTimeline { entry ->

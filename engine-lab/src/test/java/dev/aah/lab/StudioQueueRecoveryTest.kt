@@ -257,6 +257,64 @@ class StudioQueueRecoveryTest {
         assertEquals(RunPhase.BUDGET, interrupted(pending.copy(requests = run.limit), 100).phase)
     }
 
+    @Test fun manualCancelPersistsElapsedBeforeStoppingTheRunner() {
+        val task = claim()
+        val clock = StudioAttemptClock(task, 1, RunClock(base = 0, start = 100))
+        var atStop: StudioTaskRecord? = null
+        task.cancelFromQueue(null, clock, { 3_700L }) { atStop = task.reopen().record }
+        val saved = requireNotNull(atStop)
+        assertEquals(StudioTaskStatus.CANCELLED, saved.status)
+        assertEquals(3_600L, saved.run!!.elapsed)
+
+        task.recordRunFailure(CancellationException("late"), "late", 4_800L)
+        task.complete("late", scope, outcome = "late", elapsed = 5_100L)
+        assertEquals(saved, task.reopen().record)
+    }
+
+    @Test fun cancellingAResumedTaskCountsPriorWorkButNotDecisionTime() {
+        val task = claim()
+        task.checkpoint { it.copy(phase = RunPhase.PAUSED, elapsed = 1_200L) }
+        task.checkpoint { it.resumeAfterConfirmation(strict = false, extra = false) }
+        assertTrue(task.claim())
+        val resumed = task.record.run!!
+        val timing = RunClock(resumed.elapsed, start = 100)
+        task.checkpoint { it.copy(phase = RunPhase.WAITING) }
+        timing.transition(2_500L, RunPhase.WAITING)
+
+        task.cancelFromQueue(null, StudioAttemptClock(task, resumed.attempt, timing), { 82_500L }) {}
+        assertEquals(3_600L, task.reopen().record.run!!.elapsed)
+    }
+
+    @Test fun cancellationIgnoresClocksFromOtherTasksAndInactiveAttempts() {
+        fun cancel(task: StudioTaskExecution, clock: StudioAttemptClock) {
+            val prior = task.record.run!!.elapsed
+            task.cancelFromQueue(null, clock, { error("unrelated clock") }) {}
+            val saved = task.reopen().record
+            assertEquals(RunPhase.CANCELLED, saved.phase)
+            assertEquals(prior, saved.run!!.elapsed)
+        }
+        val timing = RunClock(base = 0, start = 100)
+        val owner = claim()
+        cancel(claim(), StudioAttemptClock(owner, 1, timing))
+        assertEquals(RunPhase.ACTIVE, owner.reopen().record.phase)
+        val resumed = claim(run.copy(attempt = 1, elapsed = 700L))
+        cancel(resumed, StudioAttemptClock(resumed, 1, timing))
+        for (phase in listOf(RunPhase.QUEUED, RunPhase.PAUSED)) {
+            val task = claim()
+            task.checkpoint { it.copy(phase = RunPhase.PAUSED, elapsed = 700L) }
+            if (phase == RunPhase.QUEUED) task.checkpoint { it.resumeAfterConfirmation(false, false) }
+            cancel(task, StudioAttemptClock(task, 1, timing))
+        }
+    }
+
+    @Test fun cancellingCannotRollBackANewerCheckpoint() {
+        val task = claim()
+        val clock = StudioAttemptClock(task, 1, RunClock(base = 0, start = 100))
+        task.checkpoint { it.copy(elapsed = 5_000L) }
+        task.cancelFromQueue(null, clock, { 3_700L }) {}
+        assertEquals(5_000L, task.reopen().record.run!!.elapsed)
+    }
+
     @Test fun explicitCancellationDenialAndUnrelatedErrorsStayTerminal() = runBlocking {
         val cancelled = claim()
         active.runClaimed(cancelled) {

@@ -889,16 +889,23 @@ internal class StudioTaskExecution(private val store: StudioTaskStore, initial: 
         final.complete(reply, scope).rememberPublicWork(work)
     }
 
-    @Synchronized fun finish(
+    @Synchronized @JvmOverloads fun finish(
         status: StudioTaskStatus,
         reason: String? = null,
         work: StudioPublicWorkAttempt? = null,
+        measureElapsed: ((StudioRun) -> Long?)? = null,
     ) {
         val note = reason?.let { redactTaskText(it).take(280).trimEnd(Char::isHighSurrogate) }
         if (!started && status == StudioTaskStatus.CANCELLED && record.status == StudioTaskStatus.RUNNING) {
             current.value = record.copy(status = status, receipts = emptyList(), endNote = note)
         } else {
-            update { it.copy(status = status, receipts = emptyList(), endNote = note).rememberPublicWork(work) }
+            update {
+                val run = it.run?.let { current ->
+                    val elapsed = measureElapsed?.invoke(current)
+                    if (elapsed != null && elapsed > current.elapsed) current.copy(elapsed = elapsed) else current
+                }
+                it.copy(status = status, receipts = emptyList(), endNote = note, run = run).rememberPublicWork(work)
+            }
         }
     }
 
