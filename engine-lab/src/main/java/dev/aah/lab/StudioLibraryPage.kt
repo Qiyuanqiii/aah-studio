@@ -774,6 +774,19 @@ private val StudioSourceChange.label get() = when (this) {
     StudioSourceChange.OTHER_UNAVAILABLE -> R.string.studio_version_compare_missing_other
 }
 
+// A comparison can show source text or a UI resource, never an exception's diagnostic text.
+internal sealed interface StudioComparisonFilePreview {
+    data class Notice(val label: Int) : StudioComparisonFilePreview
+    data class Content(val change: ProjectChangeJournal.Change, val text: String) : StudioComparisonFilePreview
+}
+
+internal fun comparisonFilePreview(read: Result<ProjectChangeJournal.Change>): StudioComparisonFilePreview {
+    val change = read.getOrNull()
+    val text = change?.after ?: change?.before
+    return if (change == null || text == null) StudioComparisonFilePreview.Notice(R.string.studio_version_compare_read_error)
+        else StudioComparisonFilePreview.Content(change, text)
+}
+
 @Composable
 private fun VersionComparison(v: StudioVersion, versions: List<StudioVersion>, library: StudioLibrary, close: () -> Unit) {
     var comparison by rememberSaveable(v.id) { mutableStateOf(v.previous) }
@@ -825,21 +838,19 @@ private fun VersionComparison(v: StudioVersion, versions: List<StudioVersion>, l
                         } catch (e: CancellationException) { throw e }
                         catch (e: Exception) { Result.failure(e) }
                     }
-                    val data = change?.getOrNull()
-                    val text = data?.after ?: data?.before
-                    when {
-                        change == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
-                        data == null || text == null -> ToolNotice(change?.exceptionOrNull()?.message
-                            ?: stringResource(R.string.studio_version_compare_read_error), error = true)
-                        kind?.showDiff == true && data.before != data.after -> FileChangeDiff(data)
-                        else -> {
+                    when (val preview = change?.let(::comparisonFilePreview)) {
+                        null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+                        is StudioComparisonFilePreview.Notice -> ToolNotice(stringResource(preview.label), error = true)
+                        is StudioComparisonFilePreview.Content -> if (kind?.showDiff == true && preview.change.before != preview.change.after) {
+                            FileChangeDiff(preview.change)
+                        } else {
                             val note = when (kind) {
                                 StudioSourceChange.CURRENT_UNAVAILABLE -> stringResource(R.string.studio_version_compare_show_other)
                                 StudioSourceChange.OTHER_UNAVAILABLE -> stringResource(R.string.studio_version_compare_show_current)
                                 else -> null
                             }
                             ToolRow(file, StudioSymbol.File, null, note)
-                            ArchiveText(text)
+                            ArchiveText(preview.text)
                         }
                     }
                 }
