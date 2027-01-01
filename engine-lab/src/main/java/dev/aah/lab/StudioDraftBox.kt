@@ -14,7 +14,7 @@ internal data class DraftBoxEntry(
 // Task rows are only candidates. Resolve each draft's current owner before showing it outside recent history.
 internal suspend fun StudioDrafts.draftSessions(
     scope: StudioTaskScope, recent: List<StudioTaskSummary>, records: List<StudioTaskRecord>,
-    resolve: (String) -> StudioTaskSummary?,
+    onReadError: (Exception) -> Unit = { throw it }, resolve: (String) -> StudioTaskSummary?,
 ): List<StudioTaskSummary> {
     val namespace = scope.draftNamespace()
     val seen = recent.mapTo(hashSetOf()) { it.sessionId }
@@ -24,9 +24,11 @@ internal suspend fun StudioDrafts.draftSessions(
         context.ensureActive()
         val id = record.sessionId
         if (record.scope != scope || !seen.add(id)) continue
-        val key = draftKey(namespace, id)
-        if (!has(key) || this[key].empty) continue
-        resolve(id)?.let { archived += it }
+        try {
+            val key = draftKey(namespace, id)
+            if (has(key) && !this[key].empty) resolve(id)?.let { archived += it }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { onReadError(failure) }
     }
     context.ensureActive()
     return recent + archived.sortedByDescending { it.updatedAtMillis }
@@ -66,15 +68,16 @@ internal suspend fun StudioDrafts.loadDraftBox(
     resolve: (String) -> StudioTaskSummary?,
 ): DraftBoxSnapshot {
     var problem: Exception? = null
+    fun noteFailure(failure: Exception) { if (problem == null) problem = failure }
     val candidates = try {
-        draftSessions(scope, recent, records, resolve)
+        draftSessions(scope, recent, records, ::noteFailure, resolve)
     } catch (cancelled: CancellationException) { throw cancelled }
     catch (failure: Exception) {
-        // Archive lookup is optional. Keep readable recent and new-conversation drafts.
-        problem = failure
+        // A failure enumerating the archive as a whole must not hide the new or recent drafts.
+        noteFailure(failure)
         recent
     }
-    val entries = entriesFor(scope.draftNamespace(), candidates) { if (problem == null) problem = it }
+    val entries = entriesFor(scope.draftNamespace(), candidates, ::noteFailure)
     return DraftBoxSnapshot(entries, problem)
 }
 

@@ -49,4 +49,18 @@ class StudioDraftDecodeIsolationTest {
         val drafts = StudioDrafts({ throw IOException("fixture read failed") }, { true }) { _, _ -> }
         drafts["unavailable"]
     }
+
+    @Test fun draftAndQuoteBodiesMustBeJsonStringsButQuotedLiteralsRemainText() {
+        for (value in listOf("null", "42", "false", "{}", "[]")) {
+            assertNull("text=$value", StudioDraft.decode("""{"text":$value}"""))
+            assertNull("quote=$value", StudioDraft.decode("""{"text":"valid","quote":$value,"fromUser":false}"""))
+        }
+        for (literal in listOf("null", "42")) {
+            val raw = """{"text":"$literal","quote":"$literal","fromUser":"true"}"""
+            assertEquals(StudioDraft(literal, StudioMessage(literal, true)), StudioDraft.decode(raw))
+        }
+        assertEquals(StudioDraft("", StudioMessage("quote", false)),
+            StudioDraft.decode("""{"text":"","quote":"quote","fromUser":false,"quoteTurn":null}"""))
+        assertNull(StudioDraft.decode("""{"text":"","quote":"quote","fromUser":false,"quoteTurn":42}"""))
+    }
 }

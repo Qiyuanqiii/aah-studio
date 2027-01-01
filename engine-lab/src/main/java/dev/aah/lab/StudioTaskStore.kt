@@ -2,6 +2,7 @@ package dev.aah.lab
 
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
@@ -282,12 +283,15 @@ internal class StudioTaskStore @JvmOverloads constructor(
         return records.sortedWith(compareBy({ it.updatedAtMillis }, { it.changeId in present }, { it.changeId }))
     }
 
-    private inline fun <T> historyBestEffort(block: () -> T): T? = try {
+    private inline fun <T> historyBestEffort(
+        onReadFailure: (Exception) -> Unit = {}, block: () -> T,
+    ): T? = try {
         block()
     } catch (e: CancellationException) {
         throw e
-    } catch (_: Exception) {
+    } catch (failure: Exception) {
         runCatching(onHistoryFailure)
+        onReadFailure(failure)
         null
     }
 
@@ -361,19 +365,23 @@ internal class StudioTaskStore @JvmOverloads constructor(
         conversationOwner(scope, sessionId)?.task
 
     fun draftSummary(scope: StudioTaskScope, sessionId: String): StudioTaskSummary? {
-        val owner = conversationOwner(scope, sessionId) ?: return null
+        // A missing owner is not an error; a failed archive read can be retried in the inbox.
+        // Leave the message empty so the UI uses its localized error, not a filename or JSON excerpt.
+        val owner = conversationOwner(scope, sessionId) { throw IOException(null, it) } ?: return null
         val task = owner.task
         return StudioTaskSummary(sessionId, owner.alias ?: task.sessionTitle, task.status,
             task.updatedAtMillis, originalTitle = task.sessionTitle)
     }
 
-    private fun conversationOwner(scope: StudioTaskScope, sessionId: String): ColdOwner? {
+    private fun conversationOwner(
+        scope: StudioTaskScope, sessionId: String, onArchiveReadFailure: (Exception) -> Unit = {},
+    ): ColdOwner? {
         fun Sessions.current() = records.firstOrNull { it.sessionId == sessionId }
         synchronized(lock) {
             val state = read()
             state.current()?.let { return if (it.scope == scope) ColdOwner(it, state.names[sessionId]) else null }
             if (archiveHead(sessionId).exists() || legacyTurns != null)
-                return archivedConversation(scope, sessionId, state)
+                return archivedConversation(scope, sessionId, state, onArchiveReadFailure)
         }
         // Inspector navigation runs on IO. If it beat startup, prepare the legacy index
         // here, then check again for an owner committed while the scan was in flight.
@@ -381,14 +389,16 @@ internal class StudioTaskStore @JvmOverloads constructor(
         return synchronized(lock) {
             val state = read()
             state.current()?.let { return if (it.scope == scope) ColdOwner(it, state.names[sessionId]) else null }
-            archivedConversation(scope, sessionId, state)
+            archivedConversation(scope, sessionId, state, onArchiveReadFailure)
         }
     }
 
     // A cold alias is display metadata, not conversation text or evidence of an owner.
     private data class ColdOwner(val task: StudioTaskRecord, val alias: String? = null)
 
-    private fun archivedConversation(scope: StudioTaskScope, sessionId: String, state: Sessions): ColdOwner? = historyBestEffort {
+    private fun archivedConversation(
+        scope: StudioTaskScope, sessionId: String, state: Sessions, onReadFailure: (Exception) -> Unit = {},
+    ): ColdOwner? = historyBestEffort(onReadFailure) {
         val head = archiveHead(sessionId)
         if (head.exists()) {
             if (!head.isFile) return null

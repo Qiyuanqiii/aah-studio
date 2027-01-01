@@ -128,4 +128,82 @@ class StudioDraftBoxSnapshotTest {
         drafts.loadDraftBox(scope, emptyList(), emptyList()) { row(it) }
         Unit
     }
+
+    @Test fun oneUnreadableColdRowNeverHidesItsNeighboursAndRetryRestoresIt() = runBlocking {
+        val ids = listOf("a", "b", "c")
+        val saved = (listOf(null, "recent") + ids).associate { key(it) to StudioDraft(it ?: "new").encode() }
+        for (badId in ids) for (operation in listOf("exists", "read", "resolve")) {
+            for (failure in listOf(IOException("unavailable"), ClassCastException("wrong preference type"))) {
+                var broken = true
+                fun check(op: String, id: String) {
+                    if (broken && operation == op && id == key(badId)) throw failure
+                }
+                val drafts = StudioDrafts({ check("read", it); saved[it] }, { check("exists", it); it in saved }) {
+                    _, _ -> error("Listing must not write")
+                }
+                suspend fun load() = drafts.loadDraftBox(scope, listOf(row("recent")), ids.map(::record)) {
+                    check("resolve", key(it)); row(it)
+                }
+                val partial = load()
+                assertEquals("$badId/$operation", listOf(null, "recent") + (ids - badId), partial.entries.map { it.sessionId })
+                assertSame(failure, partial.readFailure)
+                assertEquals(4, partial.count)
+                assertFalse(partial.hasDraft(badId))
+                broken = false
+                val complete = load()
+                assertNull(complete.readFailure)
+                assertEquals(listOf(null, "recent") + ids, complete.entries.map { it.sessionId })
+            }
+        }
+    }
+
+    @Test fun keepTheFirstReadFailureAndStillPropagateCancellationFromALaterColdRow() = runBlocking {
+        val saved = listOf(null, "recent", "a", "b", "c").associate { key(it) to StudioDraft(it ?: "new").encode() }
+        val first = IOException("first unavailable row")
+        var second: Exception = IOException("second unavailable row")
+        val drafts = readonly(saved)
+        suspend fun load() = drafts.loadDraftBox(scope, listOf(row("recent")), listOf("a", "b", "c").map(::record)) {
+            when (it) { "a" -> throw first; "b" -> throw second; else -> row(it) }
+        }
+        val partial = load()
+        assertSame(first, partial.readFailure)
+        assertEquals(listOf(null, "recent", "c"), partial.entries.map { it.sessionId })
+        second = CancellationException("cancelled after partial results")
+        try {
+            load()
+            fail("Cancellation must not publish partial results")
+        } catch (cancelled: CancellationException) {
+            assertSame(second, cancelled)
+        }
+    }
+
+    @Test fun failureEnumeratingTheArchiveAsAWholeKeepsNewAndRecent() = runBlocking {
+        val saved = listOf(null, "recent").associate { key(it) to StudioDraft(it ?: "new").encode() }
+        val failure = IOException("archive enumeration unavailable")
+        val unavailable = object : AbstractList<StudioTaskRecord>() {
+            override val size get() = 1
+            override fun get(index: Int): StudioTaskRecord = throw failure
+        }
+        val partial = readonly(saved).loadDraftBox(scope, listOf(row("recent")), unavailable) {
+            error("No archive record was read")
+        }
+        assertSame(failure, partial.readFailure)
+        assertEquals(listOf(null, "recent"), partial.entries.map { it.sessionId })
+    }
+
+    @Test fun mixedPreferencesOnlyPublishGenuineStringDraftsAndNeverRewriteThem() = runBlocking {
+        val saved = mapOf(
+            key(null) to """{"text":null}""", key("recent") to """{"text":42}""",
+            key("bad-quote") to """{"text":"","quote":null,"fromUser":false}""",
+            key("bad-array") to """{"text":[]}""", key("text") to """{"text":"42"}""",
+            key("quote") to """{"text":"","quote":"null","fromUser":false}""",
+        )
+        val records = listOf("bad-quote", "bad-array", "text", "quote").map(::record)
+        val box = readonly(saved).loadDraftBox(scope, listOf(row("recent")), records) { row(it) }
+        assertEquals(listOf("text", "quote"), box.entries.map { it.sessionId })
+        assertEquals(2, box.count)
+        assertEquals("42", box.entries.first().text)
+        assertEquals("null", box.entries.last().quote?.text)
+        assertNull(box.readFailure)
+    }
 }

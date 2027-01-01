@@ -146,6 +146,40 @@ class StudioDraftsTest {
         }
     }
 
+
+    @Test fun unreadableArchiveMetadataOffersRetryButMissingOwnersAreNotErrors() = runBlocking {
+        val store = StudioTaskStore(temp.root.resolve("tasks.json"))
+        fun save(title: String) = store.save(StudioTaskRecord(scope, title).complete("reply", scope))
+        val good = save("Readable")
+        val bad = save("Temporarily unreadable")
+        repeat(25) { save("Newer $it") }
+        val records = listOf(good, bad, StudioTaskRecord(scope, "No owner", sessionId = "missing"))
+        for (record in records) saved[draftKey(namespace, record.sessionId)] = StudioDraft("draft").encode()
+        val recent = store.recent(scope)
+        assertTrue(recent.none { it.sessionId in records.map { record -> record.sessionId } })
+        val drafts = open()
+        suspend fun load() = drafts.loadDraftBox(scope, recent, records) { store.draftSummary(scope, it) }
+        val healthy = setOf(good.sessionId, bad.sessionId)
+        val before = load()
+        assertEquals(healthy, before.entries.map { it.sessionId }.toSet())
+        assertNull(before.readFailure)
+
+        val head = temp.root.resolve("task-history/heads").resolve(studioDigest(bad.sessionId))
+        val original = head.readBytes()
+        head.writeText("{") // Simulate one unreadable index in this temporary store.
+        assertNull(store.conversationFromTask(scope, bad.sessionId)) // Other history callers stay best effort.
+        val partial = load()
+        assertEquals(listOf(good.sessionId), partial.entries.map { it.sessionId })
+        assertTrue(partial.readFailure is java.io.IOException)
+        assertNull(partial.readFailure?.message)
+        assertEquals("{", head.readText())
+        assertEquals(3, saved.size)
+        head.writeBytes(original)
+        val recovered = load()
+        assertNull(recovered.readFailure)
+        assertEquals(healthy, recovered.entries.map { it.sessionId }.toSet())
+    }
+
     @Test fun draftCandidatesAreScopedDeduplicatedAndCheckedBeforeListing() = runBlocking {
         saved[draftKey(namespace, "broken")] = "{"
         saved[draftKey(namespace, "empty")] = StudioDraft().encode()

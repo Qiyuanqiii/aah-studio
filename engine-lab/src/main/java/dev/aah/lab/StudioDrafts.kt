@@ -36,12 +36,15 @@ internal data class StudioDraft(val text: String = "", val quote: StudioMessage?
     }.toString()
 
     companion object {
+        // JsonPrimitive.content also renders numbers, booleans and JSON null as text.
+        private fun JsonElement.storedString() = jsonPrimitive.let { require(it.isString); it.content }
+
         fun decode(raw: String): StudioDraft? = try {
             val json = Json.parseToJsonElement(raw).jsonObject
-            StudioDraft(json.getValue("text").jsonPrimitive.content, json["quote"]?.let {
+            StudioDraft(json.getValue("text").storedString(), json["quote"]?.let {
                 val fromUser = requireNotNull(json.getValue("fromUser").jsonPrimitive.booleanOrNull)
-                StudioMessage(it.jsonPrimitive.content, fromUser,
-                    json["quoteTurn"]?.jsonPrimitive?.contentOrNull, json["quoteSelection"]?.jsonPrimitive?.booleanOrNull == true)
+                StudioMessage(it.storedString(), fromUser,
+                    json["quoteTurn"]?.takeUnless { turn -> turn == JsonNull }?.storedString(), json["quoteSelection"]?.jsonPrimitive?.booleanOrNull == true)
             })
         } catch (_: IllegalArgumentException) {
             null
