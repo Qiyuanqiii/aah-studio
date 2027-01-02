@@ -264,15 +264,18 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
     }
 
     fun listRepositoryFiles(directory: String, after: String, glob: String = ""): ProjectFilePage =
-        listRepositoryPage(directory, after, limit = 192, recursive = true, glob = glob)
+        listRepositoryPages(directory, ProjectFilePage(emptyList(), after), recursive = true, glob = glob)
 
     // Only the interactive Files screen may opt into ZIP or media metadata. Model tools continue using
     // listRepositoryFiles/searchRepository and never request this view.
     @JvmOverloads
     fun browseRepository(
         directory: String, after: String, includeArchives: Boolean = false, includeMedia: Boolean = false,
-    ): ProjectFilePage = listRepositoryPage(directory, after, limit = 96, recursive = false,
+    ): ProjectFilePage = listRepositoryPages(directory, ProjectFilePage(emptyList(), after),
         includeArchives = includeArchives, includeMedia = includeMedia)
+
+    fun browseRepositoryPages(directory: String, count: Int, current: ProjectFilePage): ProjectFilePage =
+        listRepositoryPages(directory, current, count, includeArchives = true, includeMedia = true)
 
     fun openProjectArchive(path: String): StudioArchivePreview =
         StudioArchivePreview.openProjectSnapshot(path, appContext.cacheDir) { output ->
@@ -310,38 +313,31 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
             access(refreshModules = false) { bytes }
         }
 
-    private fun listRepositoryPage(
+    private fun listRepositoryPages(
         directory: String,
-        after: String,
-        limit: Int,
-        recursive: Boolean,
+        current: ProjectFilePage,
+        count: Int = 1,
+        recursive: Boolean = false,
         glob: String = "",
         includeArchives: Boolean = false,
         includeMedia: Boolean = false,
-    ): ProjectFilePage =
-        access(refreshModules = false) {
+    ): ProjectFilePage {
+        if (count <= 0) return current
+        return access(refreshModules = false) {
             val matchesFilename = projectFilenameGlob(glob)
             val root = repositoryDirectory(directory)
-            if (after.isNotEmpty()) requireRepositoryAfter(directory, after)
-            val files = mutableListOf<ProjectFile>()
-            var scanned = 0
-            var outputChars = 0
-            var last = after
-            for ((path, file) in repositoryEntries(directory, root, after,
-                    recursive = recursive, includeArchives = includeArchives, includeMedia = includeMedia)) {
-                if (files.size == limit || scanned == 192 || outputChars + path.length + 1 > 12_000) {
-                    return@access ProjectFilePage(files, last)
-                }
+            readProjectDirectoryPages(count, current, limit = if (recursive) 192 else 96, entries = { after ->
+                if (after.isNotEmpty()) requireRepositoryAfter(directory, after)
+                repositoryEntries(directory, root, after, recursive = recursive,
+                    includeArchives = includeArchives, includeMedia = includeMedia)
+            }, onNextPage = { checkProjectAccess(write = false) }) { path, file ->
                 if (matchesFilename(path) &&
                     (file.directory || isInteractiveBinary(path, includeArchives, includeMedia) || isRepositoryText(file, path))) {
-                    files += ProjectFile(path, file.size, file.directory)
-                    outputChars += path.length + 1
-                }
-                scanned++
-                last = path
+                    ProjectFile(path, file.size, file.directory)
+                } else null
             }
-            ProjectFilePage(files)
         }
+    }
 
     fun searchRepository(
         query: String,
@@ -1313,17 +1309,21 @@ internal class AndroidProjectTree @JvmOverloads constructor(context: Context, va
         size = if (isNull(4)) null else getLong(4).takeIf { it >= 0 },
     )
 
+    private fun checkProjectAccess(write: Boolean) {
+        checkInterrupted()
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0
+        if (appContext.checkUriPermission(grantUri, Process.myPid(), Process.myUid(), flags) != PackageManager.PERMISSION_GRANTED) {
+            throw ProjectAccessException("项目目录授权已失效或权限不足，请重新选择目录")
+        }
+    }
+
     private inline fun <T> access(
         write: Boolean = false,
         refreshModules: Boolean = true,
         action: () -> T,
     ): T = synchronized(projectLock) {
         try {
-            checkInterrupted()
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0
-            if (appContext.checkUriPermission(grantUri, Process.myPid(), Process.myUid(), flags) != PackageManager.PERMISSION_GRANTED) {
-                throw ProjectAccessException("项目目录授权已失效或权限不足，请重新选择目录")
-            }
+            checkProjectAccess(write)
             if (refreshModules) refreshProjectModules()
             action()
         } catch (error: SecurityException) {

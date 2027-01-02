@@ -76,9 +76,7 @@ private fun DeskProjectDirectory(
             val pending = requestedPages - loadedPages
             files = runInterruptible(Dispatchers.IO) {
                 val tree = AndroidProjectTree(context, uri)
-                readProjectDirectoryPages(target, pending, current) { path, after ->
-                    tree.browseRepository(path, after, includeArchives = true, includeMedia = true)
-                }
+                tree.browseRepositoryPages(target, pending, current)
             }
             loadedPages = requestedPages
         } catch (cancel: CancellationException) {
