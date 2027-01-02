@@ -198,7 +198,13 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           jar="$RUNNER_TEMP/detekt.jar"
-          curl -fsSL --retry 3 -o "$jar" https://repo.maven.apache.org/maven2/io/gitlab/arturbosch/detekt/detekt-cli/1.23.8/detekt-cli-1.23.8-all.jar
+          artifact=io/gitlab/arturbosch/detekt/detekt-cli/1.23.8/detekt-cli-1.23.8-all.jar
+          status=$(curl -fsSL --retry 3 -o "$jar" -w '%{http_code}' "https://repo.maven.apache.org/maven2/$artifact") || {
+            rc=$?
+            [[ "$rc" == 22 && "$status" == 429 ]] || exit "$rc"
+            echo "Maven Central returned HTTP 429. Retrying detekt via repo1.maven.org."
+            curl -fsSL --retry 3 -o "$jar" "https://repo1.maven.org/maven2/$artifact" || exit
+          }
           echo "3afe89a11120303c73c9bdda3d8fe558dd9070a6937d27819ddc04b275381245  $jar" | sha256sum -c -
           # Exit 2 means findings. Tool and configuration errors must still fail this job.
           result=0
