@@ -1,0 +1,30 @@
+<resources>
+    <string name="studio_reply_code_generic">Code</string>
+    <string name="studio_reply_code_plain_text">Plain text</string>
+    <plurals name="studio_reply_code_lines">
+        <item quantity="one">%1$d line</item>
+        <item quantity="other">%1$d lines</item>
+    </plurals>
+    <string name="studio_reply_code_expand">Expand code</string>
+    <string name="studio_reply_code_fold">Collapse code</string>
+    <string name="studio_reply_code_collapse">Collapse code</string>
+    <string name="studio_reply_code_wrap">Wrap lines</string>
+    <string name="studio_reply_code_unwrap">Disable line wrapping</string>
+    <string name="studio_reply_code_wrap_short">Wrap</string>
+    <string name="studio_reply_code_unwrap_short">Unwrap</string>
+    <string name="studio_reply_code_fullscreen">View code in full screen</string>
+    <string name="studio_reply_code_exit_fullscreen">Exit full screen</string>
+    <string name="studio_reply_code_previous">Previous code section</string>
+    <string name="studio_reply_code_next">Next code section</string>
+    <string name="studio_reply_code_copy">Copy code</string>
+    <string name="studio_reply_code_copy_short">Copy</string>
+    <string name="studio_reply_code_copied">Copied</string>
+    <string name="studio_reply_code_copy_failed">Could not copy all the code. Select text in full screen to copy it.</string>
+    <string name="studio_reply_code_copy_failed_save">Could not copy all the code. In full screen, save it or copy it in sections.</string>
+    <string name="studio_reply_code_save">Save code</string>
+    <string name="studio_reply_code_save_short">Save</string>
+    <string name="studio_reply_code_save_interrupted">Save interrupted. Select the code and save location again.</string>
+    <string name="studio_reply_code_saved">Code saved</string>
+    <string name="studio_reply_code_save_failed">Could not save the code. Check available space or choose another location.</string>
+    <string name="studio_reply_code_picker_failed">Could not open the system file picker.</string>
+</resources>

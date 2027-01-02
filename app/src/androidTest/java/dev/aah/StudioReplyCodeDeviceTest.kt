@@ -1,9 +1,11 @@
 package dev.aah
 
-import dev.aah.lab.R
+import android.content.Context
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.app.LocaleManagerCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.aah.StudioPublicWorkRecordFixture.ISOLATED
+import dev.aah.lab.R
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -18,33 +20,49 @@ class StudioReplyCodeDeviceTest : StudioUiFixture() {
         assumeTrue(app.resources.configuration.screenWidthDp in 360..420)
         val code = (1..1000).joinToString("\n") { "val example$it = $it" }
         StudioPublicWorkRecordFixture.createChronicle(app, "```kotlin\n$code\n```")
-        withStudio(phone = true) {
-            click(app.getString(R.string.studio_chat_history))
+        // Studio can override the host Activity's language without changing app.resources.
+        val tags = listOfNotNull(
+            app.getSharedPreferences("studio-ui-language", Context.MODE_PRIVATE).all["choice"] as? String,
+            LocaleManagerCompat.getApplicationLocales(app).toLanguageTags(),
+            LocaleManagerCompat.getSystemLocales(app).toLanguageTags(),
+        ).filter { it.isNotEmpty() }.joinToString(",")
+        val labels = StudioUiLocaleFixture.follow(app, tags)
+        val composer = labels.getString(R.string.studio_home_task_input)
+        val expand = labels.getString(R.string.studio_reply_code_expand)
+        val fullscreen = labels.getString(R.string.studio_reply_code_fullscreen)
+        val exit = labels.getString(R.string.studio_reply_code_exit_fullscreen)
+        val save = labels.getString(R.string.studio_reply_code_save)
+        val previous = labels.getString(R.string.studio_reply_code_previous)
+        val unwrap = labels.getString(R.string.studio_reply_code_unwrap)
+        withStudio(phone = true, composerDescription = composer) {
+            click(labels.getString(R.string.studio_chat_history))
             click(ISOLATED)
-            find(app.getString(R.string.studio_home_task_input))
-            scrollTo("全屏查看代码")
-            find("复制代码")
-            click("全屏查看代码")
-            find("退出全屏")
-            find("保存代码")
-            click("下一段代码")
-            find("上一段代码")
-            find("保存代码")
-            click("自动换行")
-            find("取消自动换行")
+            find(composer)
+            scrollTo(fullscreen)
+            find(expand)
+            find(labels.getString(R.string.studio_reply_code_copy))
+            click(fullscreen)
+            find(exit)
+            find(save)
+            click(labels.getString(R.string.studio_reply_code_next))
+            find(previous)
+            find(save)
+            click(labels.getString(R.string.studio_reply_code_wrap))
+            find(unwrap)
             back()
-            find("全屏查看代码")
-            find("取消自动换行")
-            assertFalse(current().any { it.matches("上一段代码") || it.matches("退出全屏") || it.matches("保存代码") })
-            click("全屏查看代码")
-            find("退出全屏")
-            assertFalse(current().any { it.matches("上一段代码") })
-            click("退出全屏")
-            val moreReply = app.getString(R.string.studio_message_more_reply)
+            find(fullscreen)
+            find(expand)
+            find(unwrap)
+            assertFalse(current().any { it.matches(previous) || it.matches(exit) || it.matches(save) })
+            click(fullscreen)
+            find(exit)
+            assertFalse(current().any { it.matches(previous) })
+            click(exit)
+            val moreReply = labels.getString(R.string.studio_message_more_reply)
             scrollTo(moreReply)
             click(moreReply)
-            click(app.getString(R.string.studio_message_source))
-            find(app.getString(R.string.studio_message_source))
+            click(labels.getString(R.string.studio_message_source))
+            find(labels.getString(R.string.studio_message_source))
             val raw = current().mapNotNull { it.text?.toString() }.first { it.startsWith("```kotlin\n") }
             val range = raw.indexOf("example1")
             val body = find(raw) { it.className == "android.widget.TextView" }
@@ -54,15 +72,16 @@ class StudioReplyCodeDeviceTest : StudioUiFixture() {
             }))
             StudioSelectionGesture(instrumentation).quoteThroughAccessibility(raw)
             find("example1")
-            click(app.getString(R.string.studio_quote_remove))
-            val moreSelf = app.getString(R.string.studio_message_more_self)
+            val removeQuote = labels.getString(R.string.studio_quote_remove)
+            click(removeQuote)
+            val moreSelf = labels.getString(R.string.studio_message_more_self)
             scrollTo(moreSelf)
             click(moreSelf)
-            find(app.getString(R.string.studio_message_copy))
-            click(app.getString(R.string.studio_message_quote))
-            find(app.getString(R.string.studio_quote_remove))
-            click(app.getString(R.string.studio_quote_remove))
-            assertFalse(current().any { it.matches(app.getString(R.string.studio_quote_remove)) })
+            find(labels.getString(R.string.studio_message_copy))
+            click(labels.getString(R.string.studio_message_quote))
+            find(removeQuote)
+            click(removeQuote)
+            assertFalse(current().any { it.matches(removeQuote) })
         }
     }
 }
