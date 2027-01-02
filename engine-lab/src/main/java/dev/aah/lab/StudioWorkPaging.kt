@@ -2,6 +2,34 @@ package dev.aah.lab
 
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/** View-local order for already-requested head reads. An earlier, slow cache read cannot
+ * acquire a newer version than a navigation read that observed the source after it. */
+internal class StudioWorkDisplaySource(private val readPage: StudioWorkPageReader) {
+    private val gate = Mutex()
+    private var sequence = 0L
+
+    suspend fun readHead(): StudioWorkDisplayHead = gate.withLock {
+        val page = readPage(null)
+        StudioWorkDisplayHead(page, ++sequence)
+    }
+
+    suspend fun navigate(move: suspend (StudioWorkPageReader) -> StudioWorkPaging): StudioWorkPaging {
+        var head: StudioWorkDisplayHead? = null
+        val result = move { cursor ->
+            if (cursor != null) readPage(cursor) else requireNotNull(readHead().also { head = it }.page)
+        }
+        return head?.let(result::atHead) ?: result
+    }
+}
+
+internal data class StudioWorkDisplayHead(
+    val page: StudioPublicWorkPage? = null,
+    val sequence: Long = 0L,
+    val unavailable: Boolean = false,
+)
 
 /** A null page normally follows the live head. Navigation holds only the visible page and return cursors. */
 internal class StudioWorkPaging private constructor(
@@ -9,9 +37,11 @@ internal class StudioWorkPaging private constructor(
     private val newer: Link?,
     val recoveredHead: StudioPublicWorkPage? = null,
     private val retryFrom: Retry? = null,
+    private val pin: HeadPin? = null,
 ) {
     constructor() : this(null, null)
 
+    private class HeadPin(val sequence: Long, val wholeWindow: Boolean)
     private class Link(val cursor: StudioPublicWorkCursor, val next: Link?)
     // Retry the same hop, not another page. Never retain the previous hop's own retry snapshot.
     private class Retry(val origin: StudioWorkPaging, val earlierHead: StudioPublicWorkPage?)
@@ -20,8 +50,23 @@ internal class StudioWorkPaging private constructor(
 
     fun visible(cached: StudioPublicWorkPage?): StudioPublicWorkPage? = page ?: recoveredHead ?: cached
 
-    fun canRelease(cached: StudioPublicWorkPage?): Boolean =
-        !incomplete && recoveredHead != null && recoveredHead.sameWindow(cached)
+    internal fun atHead(head: StudioWorkDisplayHead): StudioWorkPaging {
+        val shown = recoveredHead ?: return this
+        if (incomplete) return this
+        val whole = shown.samePositions(head.page)
+        // A trimmed suffix has a source order too, but is not a full-window metadata sample.
+        return StudioWorkPaging(null, null, recoveredHead = if (whole) head.page else shown,
+            pin = HeadPin(head.sequence, whole))
+    }
+
+    fun canRelease(cached: StudioPublicWorkPage?, sequence: Long = 0L): Boolean {
+        val shown = recoveredHead ?: return false
+        if (incomplete) return false
+        val stamp = pin ?: return shown.sameWindow(cached)
+        if (sequence < stamp.sequence) return false
+        return shown.sameWindow(cached) ||
+            (stamp.wholeWindow && sequence > stamp.sequence && shown.samePositions(cached))
+    }
 
     // A pinned tip may be only the unread suffix of the cached window. An older or overlapping
     // cache is not evidence of another page; wait until its last recorded row actually advances.
@@ -59,15 +104,19 @@ internal class StudioWorkPaging private constructor(
         val boundary = (page ?: recoveredHead)?.last ?: return this
         var link = newer
         var missingLink = false
+        var checkedThrough: StudioPublicWorkCursor? = null
         while (link != null) {
             val next = readPage.bounded(link.cursor)
             if (next.attempts.isNotEmpty() && next.last > boundary) {
-                val reached = next.endsAt(link.cursor)
-                val result = StudioWorkPaging(next.after(boundary), if (reached) link.next else link)
-                return if (!missingLink && reached && !next.missingOverlap(boundary)) result else result.canRetry(this)
+                // A saved endpoint may now yield a later first row: intermediate rows that
+                // were missing on the way out became readable. Never step across that seam.
+                val seam = next.unreadSeam(boundary, link, checkedThrough)
+                if (seam != null) return bridge(boundary, link, seam, next, missingLink, readPage)
+                return saved(next, boundary, link, missingLink)
             }
             // Every row in this saved hop may be missing. Keep walking to the next readable hop.
             missingLink = true
+            checkedThrough = link.cursor
             link = link.next
         }
 
@@ -85,6 +134,50 @@ internal class StudioWorkPaging private constructor(
         if (!result.followsLive) return if (missingLink) result.canRetry(this) else result
         if (missingLink) return StudioWorkPaging(null, null, recoveredHead = head).canRetry(this)
         return if (head.sameWindow(latest())) result else StudioWorkPaging(null, null, recoveredHead = head)
+    }
+
+    private fun saved(
+        next: StudioPublicWorkPage, boundary: StudioPublicWorkCursor, link: Link, missing: Boolean,
+    ): StudioWorkPaging {
+        val reached = next.endsAt(link.cursor)
+        val result = StudioWorkPaging(next.after(boundary), if (reached) link.next else link)
+        return if (!missing && reached && !next.missingOverlap(boundary)) result else result.canRetry(this)
+    }
+
+    // Resolve one predecessor inside the saved window per tap; never scan arbitrarily far.
+    // For a wider remaining seam, retain the visible page and a retry that advances the seek.
+    private suspend fun bridge(
+        boundary: StudioPublicWorkCursor, link: Link, seam: StudioPublicWorkCursor,
+        next: StudioPublicWorkPage, missing: Boolean, readPage: StudioWorkPageReader,
+    ): StudioWorkPaging {
+        val prefix = readPage.bounded(seam)
+        if (prefix.attempts.isEmpty() || prefix.last <= boundary) {
+            // An attempt-end cursor is inclusive but its row ID is not known until read.
+            val adjacent = prefix.attempts.isNotEmpty() && prefix.last == boundary && prefix.endsAt(seam)
+            return saved(next, boundary, link, missing || !adjacent)
+        }
+        val pending = Link(seam, link)
+        val rest = prefix.unreadSeam(boundary, pending, null)
+        if (rest != null) {
+            val closer = StudioWorkPaging(page, Link(rest, pending), recoveredHead)
+            return closer.canRetry(closer)
+        }
+        val reached = prefix.endsAt(seam)
+        val result = StudioWorkPaging(prefix.after(boundary), if (reached) link else pending)
+        return if (missing || !reached || prefix.missingOverlap(boundary)) result.canRetry(this) else result
+    }
+
+    private fun StudioPublicWorkPage.unreadSeam(
+        boundary: StudioPublicWorkCursor, link: Link, checkedThrough: StudioPublicWorkCursor?,
+    ): StudioPublicWorkCursor? {
+        if (first <= boundary) return null
+        val end = before ?: return null
+        // At a cross-attempt seam an inclusive attempt-end cursor can include rows after
+        // the visible boundary even though it does not carry a row ID itself.
+        val beyond = end > boundary || (end.rowId == null && end.attempt == boundary.attempt)
+        if (!beyond || checkedThrough?.let { end.atOrBeforeEnd(it) } == true ||
+            link.cursor.atOrBeforeEnd(end)) return null
+        return end
     }
 
     private suspend fun adjacent(
@@ -140,6 +233,18 @@ private suspend fun StudioWorkPageReader.bounded(cursor: StudioPublicWorkCursor?
 
 private fun StudioPublicWorkPage.sameWindow(other: StudioPublicWorkPage?): Boolean =
     other != null && before == other.before && attempts == other.attempts
+
+// Head reads are ordered per card, not by assumed monotonicity of display labels or outcomes.
+private fun StudioPublicWorkPage.samePositions(other: StudioPublicWorkPage?): Boolean =
+    other != null && before == other.before && attempts.size == other.attempts.size &&
+        attempts.indices.all { i ->
+            val a = attempts[i]
+            val b = other.attempts[i]
+            a.number == b.number && a.steps.size == b.steps.size && a.steps.indices.all { a.steps[it].id == b.steps[it].id }
+        }
+
+private fun StudioPublicWorkCursor.atOrBeforeEnd(other: StudioPublicWorkCursor): Boolean =
+    attempt < other.attempt || (attempt == other.attempt && (other.rowId == null || (rowId != null && rowId <= other.rowId)))
 
 private fun StudioPublicWorkPage.endsAt(cursor: StudioPublicWorkCursor): Boolean =
     last.attempt == cursor.attempt && (cursor.rowId == null || cursor.rowId == last.rowId)

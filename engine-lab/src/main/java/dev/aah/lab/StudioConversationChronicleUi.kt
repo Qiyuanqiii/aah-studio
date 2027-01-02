@@ -232,18 +232,18 @@ internal fun StudioReadWorkHead(
     changeId: String,
     actualAttempt: Int?,
     preview: StudioPublicWorkAttempt?,
-    readPage: StudioWorkPageReader,
-): StudioArchiveLoad<StudioPublicWorkPage> {
+    source: StudioWorkDisplaySource,
+): StudioWorkDisplayHead {
     val newestPreview by rememberUpdatedState(preview)
-    val request by key(changeId, actualAttempt, readPage) {
-        produceState(StudioArchiveLoad<StudioPublicWorkPage>()) {
+    val request by key(changeId, actualAttempt, source) {
+        produceState(StudioWorkDisplayHead()) {
             snapshotFlow { newestPreview }.conflate().collect {
                 value = try {
-                    StudioArchiveLoad(page = readPage(null))
+                    source.readHead()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    StudioArchiveLoad(unavailable = true)
+                    StudioWorkDisplayHead(unavailable = true)
                 }
                 delay(120)
             }
@@ -256,10 +256,10 @@ internal fun StudioReadWorkHead(
 internal fun StudioInlineWorkHistory(
     changeId: String,
     preview: List<StudioPublicWorkAttempt>,
-    readPage: StudioWorkPageReader,
+    source: StudioWorkDisplaySource,
     actualAttempt: Int?,
-    head: StudioArchiveLoad<StudioPublicWorkPage>,
-) = key(changeId, readPage, actualAttempt) {
+    head: StudioWorkDisplayHead,
+) = key(changeId, source, actualAttempt) {
     val scope = rememberCoroutineScope()
     var paging by remember { mutableStateOf(StudioWorkPaging()) }
     var loading by remember { mutableStateOf(false) }
@@ -267,9 +267,9 @@ internal fun StudioInlineWorkHistory(
     val latest by rememberUpdatedState(head.page)
     val page = paging.visible(head.page)
     val live = paging.followsLive
-    // Only release a freshly read page once the displayed head actually matches it. A different
-    // non-null cached page could be older, or could already have moved beyond an unread range.
-    if (paging.canRelease(head.page)) {
+    // A newer read of the complete same row window may refresh its titles/status without
+    // appending rows. A stale read or merely overlapping window must not replace a pinned tip.
+    if (paging.canRelease(head.page, head.sequence)) {
         val observed = paging
         SideEffect { if (paging === observed) paging = StudioWorkPaging() }
     }
@@ -280,10 +280,12 @@ internal fun StudioInlineWorkHistory(
         failed = false
         scope.launch {
             try {
-                paging = when {
-                    retry -> paging.retry({ latest }, readPage)
-                    earlier -> paging.earlier(page, readPage)
-                    else -> paging.later({ latest }, readPage)
+                paging = source.navigate { readPage ->
+                    when {
+                        retry -> paging.retry({ latest }, readPage)
+                        earlier -> paging.earlier(page, readPage)
+                        else -> paging.later({ latest }, readPage)
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
