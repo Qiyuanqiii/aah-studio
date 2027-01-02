@@ -316,10 +316,10 @@ internal class StudioTaskStore @JvmOverloads constructor(
 
     fun conversationPage(
         scope: StudioTaskScope, sessionId: String, excludeChangeId: String? = null,
-        before: String? = null, limit: Int = 8,
+        before: String? = null, limit: Int = 8, preserveSearchHead: Boolean = false,
     ): StudioConversationPage = withDisplayLedger {
         if (recoverDisplayScope(sessionId)?.permits(scope) == false) return@withDisplayLedger StudioConversationPage(emptyList(), null)
-        displayLedger.conversationPage(scope, sessionId, excludeChangeId, before, limit)
+        displayLedger.conversationPage(scope, sessionId, excludeChangeId, before, limit, preserveSearchHead)
     }
 
     fun publicWorkPage(
