@@ -234,12 +234,19 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
     val step = run?.step?.takeUnless { it.isBlank() || it == note || it.startsWith("Codex 进程已退出") }
     val plan = run?.fact("plan")
     val criteria = run?.fact("criteria")
-    val linked by produceState<Result<Boolean>?>(null, id, item.phase, run?.fact("version"), run?.fact("files")) {
-        value = try {
-            Result.success(withContext(Dispatchers.IO) { queue.library.list().any { it.change == id } })
-        } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { Result.failure(e) }
+    val library = queue.library
+    val revision = library.revision.collectAsState().value
+    // Reset the displayed result as well as the loading coroutine when the task or library changes.
+    val archives by key(library, id, item.phase, revision) {
+        produceState<Result<List<StudioVersion>>?>(null) {
+            value = try {
+                Result.success(withContext(Dispatchers.IO) { library.list().filter { it.change == id } })
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { Result.failure(e) }
+        }
     }
+    // Re-presenting an existing file archive changes the task pointer without changing the library.
+    val links = archives?.getOrNull()?.let { taskVersions(item, it) }.orEmpty()
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 12.dp, horizontal = 4.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -292,14 +299,34 @@ private fun TaskDetail(item: StudioTaskRecord, queue: StudioQueue, version: (Str
                 } else if (item.status == StudioTaskStatus.FAILED && !item.hasTurnAttachments && run.pending.isEmpty())
                     StudioButton(onClick = { queue.retry(item)?.let(select) }) { Text("重试") }
             }
-            if (linked?.getOrNull() == true) StudioButton(onClick = { version(id) }) { Text("查看作品版本") }
+            for (link in links) {
+                val target = link.versionId ?: continue
+                StudioButton(onClick = { if (library.revision.value == revision) version(target) }) {
+                    Text(when {
+                        link.kind == StudioTaskVersionKind.HISTORY && link.root != null ->
+                            stringResource(R.string.studio_task_version_history_project, link.root.studioTaskLabel())
+                        link.kind == StudioTaskVersionKind.HISTORY -> stringResource(R.string.studio_task_version_history)
+                        link.root != null -> stringResource(R.string.studio_task_version_open_project, link.root.studioTaskLabel())
+                        links.size == 1 -> stringResource(R.string.studio_task_version_open)
+                        link.kind == StudioTaskVersionKind.FILES -> stringResource(R.string.studio_task_version_open_files)
+                        else -> stringResource(R.string.studio_task_version_open_apk)
+                    })
+                }
+            }
             if (missingAttachments) StudioButton(onClick = { open(item) }) { Text("回到对话") }
             else OutlinedButton(onClick = { open(item) }) { Text("回到对话") }
             if (item.status == StudioTaskStatus.RUNNING && run != null)
                 TextButton(onClick = { viewer = "取消任务" }) { Text("取消任务", color = colors.error) }
         }
         if (run != null) key(id) { StudioCalendarResults(run) }
-        if (linked?.isFailure == true) Text("无法读取关联作品", color = colors.error)
+        if (archives?.isFailure == true) Text(stringResource(R.string.studio_task_version_read_error), color = colors.error)
+        for (link in links) if (link.versionId == null) {
+            Text(when {
+                link.root != null -> stringResource(R.string.studio_task_version_missing_project, link.root.studioTaskLabel())
+                link.kind == StudioTaskVersionKind.FILES -> stringResource(R.string.studio_task_version_missing_files)
+                else -> stringResource(R.string.studio_task_version_missing_apk)
+            }, color = colors.error)
+        }
         if (reason.isNotBlank() && item.phase.ended) SelectionContainer { Text(calendarStatusText(LocalResources.current, reason)) }
         if (!item.phase.ended) step?.let { Text(calendarStatusText(LocalResources.current, it), style = MaterialTheme.typography.bodyMedium) }
         if (clipped || plan != null || criteria != null) {
