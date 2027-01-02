@@ -2,6 +2,12 @@ package dev.aah.lab
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.colorspace.ColorSpaces
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.DrawStyle
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -14,6 +20,40 @@ class StudioPhotoCropTest {
         assertEquals(Rect(0f, .25f, 1f, .75f), original.bounds(1f, 2f))
         assertEquals(Rect(.25f, 0f, .75f, 1f), original.bounds(2f, 1f))
         assertEquals(Rect(0f, 0f, 1f, 1f), original.bounds(1f, 1f))
+    }
+
+    private class Photo(override val width: Int, override val height: Int) : ImageBitmap {
+        override val config = ImageBitmapConfig.Argb8888
+        override val colorSpace = ColorSpaces.Srgb
+        override val hasAlpha = false
+        override fun prepareToDraw() = Unit
+        override fun readPixels(buffer: IntArray, startX: Int, startY: Int, width: Int, height: Int,
+            bufferOffset: Int, stride: Int) = error("Only the image dimensions are needed")
+    }
+
+    @Test fun roundedBlurCopyDrawsTheSameRightEdgeCropAsTheOriginal() {
+        val photo = StudioPhotoFrame(Photo(2048, 170), StudioPhotoEffects(blur = 20), StudioPhotoCrop(x = 1f, zoom = 4f))
+        val blurred = Photo(512, 43)
+        val matrix = Matrix()
+        var drawn: ImageBitmap? = null
+        val scope = object : DrawScope by CanvasDrawScope() {
+            override fun drawImage(image: ImageBitmap, topLeft: Offset, alpha: Float, style: DrawStyle,
+                colorFilter: ColorFilter?, blendMode: BlendMode) { drawn = image }
+        }
+        val context = scope.drawContext
+        context.size = Size(1920f, 960f)
+        context.canvas = object : Canvas by context.canvas {
+            override fun save() = Unit
+            override fun restore() = Unit
+            override fun translate(dx: Float, dy: Float) = matrix.translate(dx, dy)
+            override fun scale(sx: Float, sy: Float) = matrix.scale(sx, sy)
+        }
+        scope.drawPhotoBackground(photo, blurred, 1f)
+        assertSame(blurred, drawn)
+        // The rightmost 85 original pixels fill the frame, even after rounding 42.5 to 43.
+        assertEquals(0f, matrix.map(Offset(1963f / 4, 0f)).x, .01f)
+        assertEquals(1920f, matrix.map(Offset(512f, 0f)).x, .01f)
+        assertEquals(480f, matrix.map(Offset(0f, 21.5f)).y, .01f)
     }
 
     @Test fun draggingFollowsThePhotoAndReversesImmediatelyAtAnEdge() {
