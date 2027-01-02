@@ -100,8 +100,9 @@ internal fun StudioPublicWorkRecordCard(
     val latest = attempts.currentWorkAttempt(actualAttempt)
     if (latest == null && !knownSavedWork && attempts.isEmpty()) return
     // Archived turns stay lazy when folded. Current cards share a read with expanded history.
-    val head = if (readPage != null && (actualAttempt != null || expanded))
-        StudioReadWorkHead(changeId, actualAttempt, latest, readPage) else StudioArchiveLoad<StudioPublicWorkPage>()
+    val displaySource = remember(changeId, actualAttempt, readPage) { readPage?.let(::StudioWorkDisplaySource) }
+    val head = if (displaySource != null && (actualAttempt != null || expanded))
+        StudioReadWorkHead(changeId, actualAttempt, latest, displaySource) else StudioWorkDisplayHead()
     val device = currentDeviceReceipt(attempts, actualAttempt, head.page, expectsDurablePage = readPage != null)
     val recent = latest?.steps?.lastOrNull()?.takeUnless { it.kind.isDeviceAction }
     val summaryAttempt = latest ?: head.page?.attempts?.currentWorkAttempt(actualAttempt)
@@ -136,8 +137,8 @@ internal fun StudioPublicWorkRecordCard(
                 // Use the enclosing conversation's scroll; this bounded inline list never takes focus.
                 Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
                     .testTag("studio-task-inline-work"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (readPage != null) {
-                        StudioInlineWorkHistory(changeId, attempts, readPage, actualAttempt, head)
+                    if (displaySource != null) {
+                        StudioInlineWorkHistory(changeId, attempts, displaySource, actualAttempt, head)
                     } else if (attempts.isNotEmpty()) {
                         val visible = latest ?: attempts.last()
                         StudioWorkAttemptHeading(visible)
