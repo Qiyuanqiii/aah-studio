@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="studio_transfer_entry">Import &amp; export</string>
+    <string name="studio_transfer_title">Import &amp; export prompts</string>
+    <string name="studio_transfer_preview">Preview import</string>
+    <string name="studio_transfer_hint">Select prompts to export or import a JSON file.</string>
+    <string name="studio_transfer_summary">%1$d ready to import. %2$s. Existing prompts will stay unchanged.</string>
+    <string name="studio_transfer_open">Import from file</string>
+    <string name="studio_transfer_reopen">Choose another file</string>
+    <string name="studio_transfer_empty">No prompts to export.</string>
+    <string name="studio_transfer_duplicates">All prompts are already saved.</string>
+    <string name="studio_transfer_plaintext">JSON files are plain text. Check for sensitive information before exporting.</string>
+    <string name="studio_transfer_review">Review the prompts before importing. Importing sends no messages.</string>
+    <string name="studio_transfer_deselect">Deselect all</string>
+    <string name="studio_transfer_select_exportable">Select all eligible</string>
+    <string name="studio_transfer_selected">%1$d / %2$d</string>
+    <string name="studio_transfer_export">Export JSON</string>
+    <string name="studio_transfer_import">Import selected</string>
+    <string name="studio_transfer_starred">Starred</string>
+    <string name="studio_transfer_expand">Show full text · %1$s</string>
+    <string name="studio_transfer_collapse">Collapse · %1$s</string>
+    <string name="studio_transfer_title_hint">You can save locally. To export, shorten the title to %1$d UTF-16 units or fewer.</string>
+    <string name="studio_transfer_category_hint">You can save locally. To export, shorten the category to %1$d UTF-16 units or fewer.</string>
+    <string name="studio_transfer_invalid_title">The title cannot be blank or exceed %1$d UTF-16 units.</string>
+    <string name="studio_transfer_invalid_category">The category cannot exceed %1$d UTF-16 units.</string>
+    <string name="studio_transfer_invalid_body">The prompt text cannot be blank or exceed %1$d UTF-16 units.</string>
+    <string name="studio_transfer_invalid_encoding">This prompt contains an invalid character. Edit it before exporting.</string>
+    <string name="studio_transfer_count_limit">Each file must contain 1 to %1$d prompts. Split larger selections into batches.</string>
+    <string name="studio_transfer_size_limit">The file exceeds 2 MiB. Split it into smaller batches.</string>
+    <string name="studio_transfer_format_error">Choose a prompt JSON file exported by AAH.</string>
+    <string name="studio_transfer_read_error">Could not read this file. Choose a valid AAH prompt JSON file.</string>
+    <string name="studio_transfer_picker_error">Could not open the file picker.</string>
+    <string name="studio_transfer_save_error">Could not save the file. Check storage or choose a different location.</string>
+    <string name="studio_transfer_export_error">Could not export. Try again or check the file picker.</string>
+    <string name="studio_transfer_interrupted">Export interrupted. Select your prompts again.</string>
+    <plurals name="studio_transfer_skipped">
+        <item quantity="one">%1$d duplicate skipped</item>
+        <item quantity="other">%1$d duplicates skipped</item>
+    </plurals>
+    <plurals name="studio_transfer_blocked">
+        <item quantity="one">%1$d prompt cannot be exported. See the reason below.</item>
+        <item quantity="other">%1$d prompts cannot be exported. See the reasons below.</item>
+    </plurals>
+    <plurals name="studio_transfer_exported">
+        <item quantity="one">Exported %1$d prompt</item>
+        <item quantity="other">Exported %1$d prompts</item>
+    </plurals>
+</resources>

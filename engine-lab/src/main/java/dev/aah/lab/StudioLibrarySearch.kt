@@ -1,5 +1,11 @@
 package dev.aah.lab
 
+/** A project's newest archive may be a backup or a different version from the search hit. */
+internal fun matchingLibraryVersions(histories: Collection<List<StudioVersion>>, search: String): List<StudioVersion> {
+    val query = search.trim()
+    return histories.mapNotNull { matchingLibraryVersion(it, query) }.sortedWith(libraryVersionOrder)
+}
+
 /** Return the exact version to open, using the library's existing newest-first order. */
 internal fun matchingLibraryVersion(history: List<StudioVersion>, query: String): StudioVersion? {
     val latestDelivery = history.firstOrNull { it.files.isNotEmpty() }

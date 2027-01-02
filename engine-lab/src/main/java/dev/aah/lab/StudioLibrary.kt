@@ -18,6 +18,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.*
 
+internal val libraryVersionOrder = compareByDescending<StudioVersion> { it.archiveOrder }
+    .thenByDescending { it.date }.thenBy { it.id }
+
 internal data class StudioVersion(
     val id: String,
     val project: String,
@@ -43,15 +46,6 @@ internal data class StudioVersion(
     val restorable get() = source.isNotEmpty() && omitted.isEmpty()
     val apkPath get() = files.keys.firstOrNull { packageName.isNotBlank() && it.endsWith(".apk") }
     val fingerprint get() = sourceFingerprint(source)
-    fun difference(other: StudioVersion): List<String> = (source.keys + other.source.keys).sorted().mapNotNull {
-        when {
-            it !in source -> "−  $it"
-            it !in other.source -> "+  $it"
-            source[it] != other.source[it] -> "修改  $it"
-            else -> null
-        }
-    }
-
     fun json() = buildJsonObject {
         put("id", id)
         put("project", project)
@@ -209,7 +203,7 @@ internal class StudioLibrary(private val root: File) {
                 unreadable++
                 null
             }
-        }.sortedWith(compareByDescending<StudioVersion> { it.archiveOrder }.thenByDescending { it.date }.thenBy { it.id })
+        }.sortedWith(libraryVersionOrder)
         LibraryBrowseResult(versions, unreadable)
     }
 

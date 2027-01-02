@@ -111,6 +111,24 @@ class DocumentTextReaderTest {
         assertThrows(DocumentReadException::class.java) { document.findText("\uD800") }
     }
 
+    @Test fun searchExcerptsDistinguishLiteralEscapesFromControlCharacters() {
+        // Give both ERROR hits the same surrounding context. Only the second starts a line.
+        val gap = " ".repeat(80)
+        val text = listOf("alice\nbob\\nERROR", "alice\\nbob\nERROR", "TAB\t\\t CRLF\r\n\\r\\n FF\u000C\\f")
+            .joinToString(gap, prefix = gap)
+        val document = reader(text.toByteArray())
+        fun excerpts(query: String) = document.findText(query).lines().drop(1)
+            .map { it.removePrefix("Page 1: ").trim(' ') }
+
+        val sameLine = """alice\nbob\\nERROR"""
+        val newLine = """alice\\nbob\nERROR"""
+        assertEquals(listOf(sameLine, newLine), excerpts("ERROR"))
+        assertEquals(listOf(sameLine), excerpts("\\nERROR"))
+        assertEquals(listOf(newLine), excerpts("\nERROR"))
+        assertEquals(listOf("""TAB\t\\t CRLF\r\n\\r\\n FF\f\\f"""), excerpts("TAB"))
+        assertEquals("Page 1 of 1\n$text", document.readPage(1))
+    }
+
     @Test fun reportsCappedMatchesWithoutClaimingATotalAndBoundsTheOutput() {
         val query = "🙂".repeat(128)
         val result = reader((query.repeat(20) + "end").toByteArray()).findText(query)

@@ -93,6 +93,34 @@ class StudioMessageActionTest {
         assertFalse(source.asQuote().isSelection)
     }
 
+    @Test fun wholeQuoteKeepsTheSameIndentationAndLineEndingsAsSelectingAll() {
+        val source = StudioMessage("    if ready:\r\n\t显示('🍊')  \r\n    完成()\r\n", false, sourceTurn = "turn-1")
+        val quote = source.asQuote()
+        assertEquals(source, quote)
+        assertEquals(quote.copy(isSelection = true), source.selectedQuote(source.text))
+        val draft = StudioDraft("解释", quote)
+        assertEquals(draft, StudioDraft.decode(draft.encode()))
+        assertTrue(studioInstruction(draft.text, quote).endsWith(">     if ready:\n> \t显示('🍊')  \n>     完成()\n> "))
+    }
+
+    @Test fun whitespaceOnlyMessageStillProducesAnEmptyQuote() {
+        assertEquals("", StudioMessage(" \t\r\n ", false).asQuote().text)
+    }
+
+    @Test fun wholeQuoteCountsLeadingWhitespaceBeforeCuttingAtTheEmojiBoundary() {
+        val prefix = "\t" + "a".repeat(2045)
+        val full = prefix + "🍊"
+        val exact = StudioMessage(full, false).asQuote()
+        assertFalse(exact.isExcerpt)
+        assertEquals(full, exact.text)
+
+        val marker = "\n…（仅引用前段）"
+        val over = StudioMessage(full + "尾", false).asQuote()
+        assertTrue(over.isExcerpt)
+        assertEquals(full + marker, over.text)
+        assertEquals(prefix + "a" + marker, StudioMessage(prefix + "a🍊", false).asQuote().text)
+    }
+
     @Test fun credentialFilteringAndHardSelectionLimitDoNotReplaceSelectionWithAnImplicitWholeQuote() {
         val source = StudioMessage("x".repeat(30_000), fromUser = false)
         assertNull(source.selectedQuote(""))

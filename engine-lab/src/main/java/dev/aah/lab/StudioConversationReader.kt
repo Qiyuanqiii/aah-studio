@@ -56,7 +56,8 @@ internal class StudioConversationReader(
         jump = row.mark
         if (cursors != row.cursors) {
             historyReady = false
-            cursors = row.cursors
+            // Dialog rows share prefix views; only the selected page path should outlive the dialog.
+            cursors = row.cursors.toList()
         }
     }
 

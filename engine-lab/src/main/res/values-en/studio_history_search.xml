@@ -1,0 +1,4 @@
+<resources>
+    <string name="studio_history_search_incomplete">Some conversations could not be fully read. Search results may be incomplete.</string>
+    <string name="studio_history_reload">Reload</string>
+</resources>

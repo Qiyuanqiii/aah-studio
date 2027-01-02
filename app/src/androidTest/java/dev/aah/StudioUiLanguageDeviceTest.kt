@@ -53,10 +53,15 @@ class StudioUiLanguageDeviceTest : StudioUiFixture() {
         val draft = "草稿 / unsent: language smoke check"
         try {
             // Android resource matching itself must agree, including the unsupported-device fallback.
-            for ((tags, title) in mapOf("zh-TW,en-US" to "设置", "ja-JP,zh-CN,en-US" to "设置",
-                    "en-GB,zh-CN" to "Settings", "ja-JP,ar" to "Settings")) {
+            for ((tags, chinese) in mapOf("zh-TW,en-US" to true, "ja-JP,zh-CN,en-US" to true,
+                    "en-GB,zh-CN" to false, "ja-JP,ar" to false)) {
                 val res = StudioUiLocaleFixture.follow(app, tags)
-                assertEquals(tags, title, res.getString(R.string.studio_settings_title))
+                assertEquals(tags, if (chinese) "设置" else "Settings", res.getString(R.string.studio_settings_title))
+                assertEquals(tags, if (chinese) "全屏查看代码" else "View code in full screen",
+                    res.getString(R.string.studio_reply_code_fullscreen))
+                val lines = R.plurals.studio_reply_code_lines
+                assertEquals(tags, if (chinese) "1 行" else "1 line", res.getQuantityString(lines, 1, 1))
+                assertEquals(tags, if (chinese) "2 行" else "2 lines", res.getQuantityString(lines, 2, 2))
                 assertEquals(app.resources.configuration.screenWidthDp, res.configuration.screenWidthDp)
             }
             val composerLabel = if (followsChinese) "任务指令" else "Task instructions"
