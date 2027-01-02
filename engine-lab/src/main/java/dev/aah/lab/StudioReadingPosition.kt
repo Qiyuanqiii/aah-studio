@@ -102,7 +102,9 @@ internal suspend fun StudioReadingPosition.restoreCursors(
         currentCoroutineContext().ensureActive()
         if (anchor == null || page.turns.any { it.changeId == anchor }) return StudioHistoryPage(path, page)
         if (page.incomplete) return StudioHistoryPage(emptyList(), first, needsRetry = true)
-        val before = page.before ?: return StudioHistoryPage(emptyList(), first)
+        // A gap newer than the first readable page does not invalidate a positive hit above.
+        // However, exhausting this older chain cannot prove that the saved turn was removed.
+        val before = page.before ?: return StudioHistoryPage(emptyList(), first, needsRetry = first.usedOlderHead)
         if (!visited.add(before)) return StudioHistoryPage(emptyList(), first, needsRetry = true)
         path.add(before)
         page = try {

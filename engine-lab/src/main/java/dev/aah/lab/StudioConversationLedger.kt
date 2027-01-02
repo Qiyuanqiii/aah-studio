@@ -29,6 +29,8 @@ internal data class StudioConversationPage(
     val turns: List<StudioConversationTurn>,
     val before: String?,
     val incomplete: Boolean = false,
+    // The older rows are usable, but a missing indexed head can hide newer turns.
+    val usedOlderHead: Boolean = false,
 )
 internal data class StudioPublicWorkCursor(val attempt: Int, val rowId: Long?)
 internal data class StudioDeviceWorkHead(val attempt: Int, val step: StudioPublicWorkStep?)
@@ -228,20 +230,21 @@ internal class StudioConversationLedger(private val root: File) {
         val count = limit.coerceIn(1, 32)
         // An explicit continuation already supplies its starting turn; it needs no fallback scan.
         val policy = if (preserveSearchHead || before != null) TurnHeadPolicy.INDEXED else TurnHeadPolicy.READABLE
-        val latest = turnHead(session, policy)
+        val head = selectTurnHead(session, policy)
         // A known selected turn anchors the chronicle to what happened before it.
         // Its absent previous link means first turn, not "fall back to the latest".
         val anchor = if (before == null) excludeChangeId?.let { turn(session, it).readLedger() } else null
         val anchorPrevious = anchor?.ledgerText("previous")
-        if (anchor != null && (anchor.ledgerText("changeId") != excludeChangeId ||
-                ("previous" in anchor && anchorPrevious == null))) {
-            // Only the selected row itself can establish that there is no previous turn.
+        if (anchor != null && (("previous" in anchor && anchorPrevious == null) ||
+                anchor.displayTurn(excludeChangeId) { false } == null)) {
+            // An index object can have the right changeId and no previous link, just like a first
+            // turn. Only a valid display record can anchor this page; do not read its work data.
             return StudioConversationPage(emptyList(), before = null, incomplete = true)
         }
         var id = when {
             before != null -> before
             anchor != null -> anchorPrevious
-            else -> latest
+            else -> head.id
         }
         val turns = ArrayList<StudioConversationTurn>(count)
         val seen = hashSetOf<String>()
@@ -250,20 +253,26 @@ internal class StudioConversationLedger(private val root: File) {
             val changeId = id
             val item = turn(session, changeId).readLedger() ?: break
             val previous = item.ledgerText("previous")
-            if (item.ledgerText("changeId") != changeId || ("previous" in item && previous == null)) break
-            if (excludeChangeId != changeId) {
-                val status = item.ledgerText("status")?.let { safeEnum<StudioTaskStatus>(it) } ?: break
-                val task = item.ledgerText("task") ?: break
-                val reply = item.ledgerText("reply")
-                if ("reply" in item && reply == null) break
-                turns += StudioConversationTurn(changeId, task, reply, status,
-                    workHead(workDirectory(session, changeId)) != null)
-            }
+            if ("previous" in item && previous == null) break
+            val row = item.displayTurn(changeId) {
+                changeId != excludeChangeId && workHead(workDirectory(session, changeId)) != null
+            } ?: break
+            if (changeId != excludeChangeId) turns += row
             id = previous
         }
         // Browsing can show the readable suffix. Export must distinguish a broken link from the first turn.
         val incomplete = id != null && (id in seen || turns.size < count)
-        return StudioConversationPage(turns.asReversed(), if (incomplete) null else id, incomplete)
+        return StudioConversationPage(turns.asReversed(), if (incomplete) null else id, incomplete,
+            usedOlderHead = excludeChangeId != null && anchor == null && before == null && head.missingIndexed)
+    }
+
+    private inline fun JsonObject.displayTurn(expectedId: String?, hasWork: () -> Boolean): StudioConversationTurn? {
+        val id = ledgerText("changeId")?.takeIf { it == expectedId } ?: return null
+        val status = ledgerText("status")?.let { safeEnum<StudioTaskStatus>(it) } ?: return null
+        val task = ledgerText("task") ?: return null
+        val reply = ledgerText("reply")
+        if ("reply" in this && reply == null) return null
+        return StudioConversationTurn(id, task, reply, status, hasWork())
     }
 
     fun publicWorkPage(
@@ -352,11 +361,17 @@ internal class StudioConversationLedger(private val root: File) {
     // How to use a current-format index whose turn is temporarily missing.
     private enum class TurnHeadPolicy { REPAIR, INDEXED, READABLE }
 
-    private fun turnHead(directory: File, policy: TurnHeadPolicy = TurnHeadPolicy.REPAIR): String? {
+    private data class TurnHead(val id: String?, val missingIndexed: Boolean = false)
+
+    private fun turnHead(directory: File): String? = selectTurnHead(directory, TurnHeadPolicy.REPAIR).id
+
+    private fun selectTurnHead(directory: File, policy: TurnHeadPolicy): TurnHead {
         directory.replayLedger()
         val head = File(directory, "head.json")
         val indexedId = head.readLedger()?.takeIf { it.positiveInt("links") == LEDGER_LINK_VERSION }?.ledgerText("changeId")
-        if (indexedId != null && (policy == TurnHeadPolicy.INDEXED || turn(directory, indexedId).isFile)) return indexedId
+        if (indexedId != null && (policy == TurnHeadPolicy.INDEXED || turn(directory, indexedId).isFile)) {
+            return TurnHead(indexedId)
+        }
         val candidates = directory.listFiles().orEmpty().filter { it.isFile && turnName.matches(it.name) }.mapNotNull { file ->
             val body = file.readLedger() ?: return@mapNotNull null
             val id = body.ledgerText("changeId")?.takeIf { turn(directory, it).name == file.name } ?: return@mapNotNull null
@@ -364,11 +379,11 @@ internal class StudioConversationLedger(private val root: File) {
         }
         val precedents = candidates.mapNotNullTo(hashSetOf()) { it.second }
         val latest = candidates.filterNot { it.first in precedents }
-            .maxWithOrNull(compareBy({ it.third }, { it.first }))?.first ?: return null
+            .maxWithOrNull(compareBy({ it.third }, { it.first }))?.first
         // A readable older turn is a temporary display fallback, not a replacement for the indexed
         // turn. Keep the pointer for retry; missing/legacy indexes and writer repairs still persist.
-        if (indexedId == null || policy == TurnHeadPolicy.REPAIR) head.writeLedger(turnIndex(latest))
-        return latest
+        if (latest != null && (indexedId == null || policy == TurnHeadPolicy.REPAIR)) head.writeLedger(turnIndex(latest))
+        return TurnHead(latest, missingIndexed = indexedId != null && policy == TurnHeadPolicy.READABLE)
     }
 
     private fun workHead(directory: File): Int? {

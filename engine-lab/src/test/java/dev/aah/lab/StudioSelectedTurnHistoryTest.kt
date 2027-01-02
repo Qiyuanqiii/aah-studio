@@ -91,4 +91,96 @@ class StudioSelectedTurnHistoryTest {
         selected.writeText(JsonObject(row + ("previous" to JsonPrimitive("missing"))).toString())
         assertEquals(StudioConversationPage(emptyList(), null, incomplete = true), page("5"))
     }
+    @Test fun aMatchingIdDoesNotMakeAnIndexIntoAFirstTurn() = checkInvalidAnchor {
+        JsonObject(mapOf("changeId" to JsonPrimitive("5"), "links" to JsonPrimitive(1)))
+    }
+
+    @Test fun invalidDisplayFieldsCannotTurnASelectedRowIntoAHistoryRoot() {
+        for (key in listOf("task", "status")) {
+            checkInvalidAnchor { row -> JsonObject(row - "previous" - key) }
+            checkInvalidAnchor { row -> JsonObject((row - "previous") + (key to JsonPrimitive(12))) }
+        }
+        checkInvalidAnchor { row -> JsonObject((row - "previous") + ("status" to JsonPrimitive("??"))) }
+        checkInvalidAnchor { row -> JsonObject((row - "previous") + ("reply" to JsonNull)) }
+        checkInvalidAnchor { row -> JsonObject((row - "previous") + ("reply" to JsonPrimitive(false))) }
+    }
+
+    @Test fun aGenuineFirstTurnDoesNotNeedAReplyOrNonemptyTask() {
+        val ledger = ledger()
+        val first = File(selectedFile().parentFile, "${studioDigest("1")}.json")
+        val row = Json.parseToJsonElement(first.readText()).jsonObject
+        first.writeText(JsonObject((row - "reply") + ("task" to JsonPrimitive(""))).toString())
+        assertEquals(StudioConversationPage(emptyList(), null),
+            ledger.conversationPage(scope, session, "1", before = null, limit = 2))
+    }
+
+    @Test fun aReadableOlderHeadCannotProveTheMissingSavedTurnWasDeleted() = runBlocking {
+        val ledger = ledger()
+        val latest = selectedFile()
+        val dir = latest.parentFile
+        val recent = File(dir, "${studioDigest("4")}.json")
+        val originalLatest = latest.readBytes()
+        val originalRecent = recent.readBytes()
+        val index = File(dir, "head.json")
+        val originalIndex = index.readBytes()
+        val mark = StudioReadingPosition("4", 12, 38, 240, false, "3", false)
+        val current = mark.copy(turn = "5", cursors = listOf("4"))
+        fun page(before: String?) = ledger.conversationPage(scope, session, "5", before, limit = 2)
+        assertTrue(latest.delete()) // Synthetic records only; the index still identifies 5.
+        // With just the newest turn unavailable there is still positive evidence for turn 4.
+        assertTrue(mark.restoreCursors("5", ::page).archiveLoad().ready)
+        assertTrue(recent.delete())
+        for (saved in listOf(mark, current)) {
+            val reads = mutableListOf<String?>()
+            val view = saved.restoreCursors("5") { reads += it; page(it) }
+            assertEquals(listOf(null, "1"), reads)
+            assertEquals(listOf("2", "3"), view.page.turns.map { it.changeId })
+            assertTrue(view.needsRetry)
+            assertSame(saved, view.restoredPosition(saved, "5"))
+        }
+        // An actual older hit remains locatable through the exact same provisional head.
+        val found = mark.copy(turn = "1").restoreCursors("5", ::page)
+        assertTrue(found.archiveLoad().ready)
+        assertEquals(listOf("1"), found.cursors)
+        assertArrayEquals(originalIndex, index.readBytes())
+
+        latest.writeBytes(originalLatest)
+        assertTrue(mark.restoreCursors("5", ::page).needsRetry) // Only the predecessor is missing.
+        recent.writeBytes(originalRecent)
+        for (saved in listOf(mark, current)) {
+            val recovered = saved.restoreCursors("5", ::page)
+            assertTrue(recovered.archiveLoad().ready)
+            assertEquals(listOf("3", "4"), recovered.page.turns.map { it.changeId })
+            assertEquals(saved.copy(cursors = emptyList()), recovered.restoredPosition(saved, "5"))
+        }
+        assertArrayEquals(originalIndex, index.readBytes())
+    }
+
+    @Test fun notYetRecordedActiveTurnDoesNotMakeAHealthyArchiveIncomplete() = runBlocking {
+        val ledger = ledger()
+        val mark = StudioReadingPosition("absent", 0, 38, 240, false, "5", false)
+        val view = mark.restoreCursors("new") { before ->
+            ledger.conversationPage(scope, session, "new", before, limit = 2)
+        }
+        assertTrue(view.archiveLoad().ready)
+        assertEquals(listOf("4", "5"), view.page.turns.map { it.changeId })
+        assertNull(view.restoredPosition(mark, "new"))
+    }
+
+    @Test fun aMissingIndexedHeadWithoutAReadableFallbackIsNotAnEmptyHistory() = runBlocking {
+        val ledger = ledger()
+        val dir = selectedFile().parentFile
+        val index = File(dir, "head.json")
+        val unchanged = index.readBytes()
+        for (n in 1..5) assertTrue(File(dir, "${studioDigest(n.toString())}.json").delete())
+        val saved = StudioReadingPosition("2", 12, 38, 240, false, "4", false, listOf("2"))
+        val result = saved.restoreCursors("5") { before ->
+            ledger.conversationPage(scope, session, "5", before, limit = 2)
+        }
+        assertTrue(result.page.turns.isEmpty())
+        assertTrue(result.needsRetry)
+        assertSame(saved, result.restoredPosition(saved, "5"))
+        assertArrayEquals(unchanged, index.readBytes())
+    }
+
 }
