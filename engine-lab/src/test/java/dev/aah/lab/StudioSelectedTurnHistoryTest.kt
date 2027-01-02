@@ -183,4 +183,56 @@ class StudioSelectedTurnHistoryTest {
         assertArrayEquals(unchanged, index.readBytes())
     }
 
+
+    @Test fun anExcludedDisplayFieldDoesNotHideAHealthyPredecessorChain() = runBlocking {
+        val ledger = ledger()
+        fun page(before: String?) = ledger.conversationPage(scope, session, "5", before, limit = 2)
+        val selected = selectedFile()
+        val row = Json.parseToJsonElement(selected.readText()).jsonObject
+        val marks = StudioReadingPosition("2", 12, 38, 240, false, "4", false, listOf("2"), 2)
+            .let { listOf(it, it.copy(turn = "5")) }
+        val damaged = listOf(
+            row - "task", row + ("task" to JsonNull), row - "status",
+            row + ("status" to JsonPrimitive("unknown")), row + ("status" to JsonPrimitive(3)),
+            row + ("reply" to JsonNull), row + ("reply" to JsonPrimitive(4)),
+        )
+        for (fields in damaged) {
+            selected.writeText(JsonObject(fields).toString())
+            val first = page(null)
+            assertEquals(listOf("3", "4"), first.turns.map { it.changeId })
+            assertEquals("2", first.before)
+            assertFalse(first.incomplete)
+            for (mark in marks) {
+                val reads = mutableListOf<String?>()
+                val view = loadStudioHistoryPage(null, mark, "5") { reads += it; page(it) }
+                assertEquals(listOf(null, "2"), reads)
+                assertEquals(listOf("1", "2"), view.page.turns.map { it.changeId })
+                assertTrue(view.archiveLoad().ready)
+                assertEquals(mark, view.restoredPosition(mark, "5"))
+            }
+        }
+    }
+
+    @Test fun aLinkedExcludedTurnStillRequiresAnIntactIdentityLinkAndDisplayedPredecessor() {
+        val ledger = ledger()
+        fun page() = ledger.conversationPage(scope, session, "5", before = null, limit = 2)
+        val selected = selectedFile()
+        val damaged = Json.parseToJsonElement(selected.readText()).jsonObject - "reply" - "task"
+        val incomplete = StudioConversationPage(emptyList(), before = null, incomplete = true)
+        for (fields in listOf(
+            damaged + ("changeId" to JsonPrimitive("another")), damaged - "changeId",
+            damaged + ("previous" to JsonNull), damaged + ("previous" to JsonPrimitive(4)),
+            damaged + ("previous" to JsonPrimitive("missing")), damaged - "previous",
+        )) {
+            selected.writeText(JsonObject(fields).toString())
+            assertEquals(incomplete, page())
+        }
+        selected.writeText(JsonObject(damaged).toString())
+        val displayed = File(selected.parentFile, "${studioDigest("4")}.json")
+        val healthy = displayed.readText()
+        displayed.writeText(JsonObject(Json.parseToJsonElement(healthy).jsonObject - "task").toString())
+        assertEquals(incomplete, page()) // Unlike the selected turn, row 4 must actually be rendered.
+        displayed.writeText(healthy)
+        assertEquals(listOf("3", "4"), page().turns.map { it.changeId })
+    }
 }

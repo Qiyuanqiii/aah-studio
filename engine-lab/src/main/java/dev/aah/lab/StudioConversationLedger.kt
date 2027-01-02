@@ -235,11 +235,16 @@ internal class StudioConversationLedger(private val root: File) {
         // Its absent previous link means first turn, not "fall back to the latest".
         val anchor = if (before == null) excludeChangeId?.let { turn(session, it).readLedger() } else null
         val anchorPrevious = anchor?.ledgerText("previous")
-        if (anchor != null && (("previous" in anchor && anchorPrevious == null) ||
-                anchor.displayTurn(excludeChangeId) { false } == null)) {
-            // An index object can have the right changeId and no previous link, just like a first
-            // turn. Only a valid display record can anchor this page; do not read its work data.
-            return StudioConversationPage(emptyList(), before = null, incomplete = true)
+        if (anchor != null) {
+            // The selected turn is excluded: only its identity and link are needed to page older rows.
+            // With no link, verify the whole turn before treating it as the start of history.
+            val brokenAnchor = when {
+                anchor.ledgerText("changeId") != excludeChangeId -> true
+                anchorPrevious != null -> false
+                "previous" in anchor -> true
+                else -> anchor.displayTurn(excludeChangeId) { false } == null
+            }
+            if (brokenAnchor) return StudioConversationPage(emptyList(), before = null, incomplete = true)
         }
         var id = when {
             before != null -> before
