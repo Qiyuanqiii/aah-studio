@@ -39,8 +39,9 @@ class StudioVersionLineageTest {
         assertEquals(listOf(three.id, other.id, two.id, one.id), all.map { it.id })
         val parent = all.single { it.id == three.previous }
         assertEquals(two.id, parent.id)
-        assertEquals(listOf("修改  Main.kt"), three.difference(parent))
-        assertEquals(listOf("+  Guide.md", "修改  Main.kt"), three.difference(one))
+        assertEquals(listOf("Main.kt" to StudioSourceChange.MODIFIED), compareVersionSources(three, parent).changes.toList())
+        assertEquals(listOf("Guide.md" to StudioSourceChange.ADDED, "Main.kt" to StudioSourceChange.MODIFIED),
+            compareVersionSources(three, one).changes.toList())
         library.remove(two) // Interior deletion does not turn an older survivor into the head.
         assertEquals(three.id, save("p", "v4").previous)
         assertEquals(other.id, save("q", "next").previous)
