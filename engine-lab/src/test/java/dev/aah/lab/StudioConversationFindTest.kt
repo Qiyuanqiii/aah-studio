@@ -94,6 +94,40 @@ class StudioConversationFindTest {
         assertEquals(turns.first().changeId, index.groups.single().changeId)
     }
 
+    @Test fun findingAndOpeningAnOlderHitLeavesTheNewestTurnReachableOnRetry() = runBlocking {
+        val db = store()
+        for (count in listOf(2, 8, 9, 17)) {
+            val turns = db.matchingTurns(count)
+            val latest = turns.last()
+            val request = latest.request()
+            val sessions = listOf(db.recent(scope).single { it.sessionId == latest.sessionId })
+            val term = "hit ${count - 1} hit"
+            val file = turnFile(latest.changeId)
+            val head = file.resolveSibling("head.json")
+            val savedHead = head.readBytes()
+            val savedTurn = file.readBytes()
+            assertTrue(file.delete())
+
+            val missing = StudioConversationSearchResult(emptyList(), incomplete = true)
+            assertEquals(missing, db.searchConversations(scope, sessions, term))
+            val index = db.findInConversation(scope, request, "hit")
+            assertTrue(index.incomplete)
+            assertEquals(turns.dropLast(1).asReversed().map { it.changeId }, index.groups.map { it.changeId })
+            assertEquals("hit 0 hit", db.readFindMessage(scope, request, index.groups.last(), "hit")?.text)
+            val headAfterFind = head.readBytes()
+            val stillMissing = db.searchConversations(scope, sessions, term)
+
+            file.writeBytes(savedTurn)
+            val reopened = store()
+            val row = reopened.recent(scope).single { it.sessionId == latest.sessionId }
+            assertEquals("$count turns: a restored reply must be reachable after reopening",
+                StudioConversationSearchResult(listOf(row.copy(match = term))),
+                reopened.searchConversations(scope, listOf(row), term))
+            assertEquals(missing, stillMissing)
+            assertArrayEquals("Finding an older hit must not move the head", savedHead, headAfterFind)
+        }
+    }
+
     @Test fun malformedTurnKeepsEveryNewerHitNavigableWithinAndAcrossPagesUntilRepaired() = runBlocking {
         val db = store()
         val turns = db.matchingTurns(12)
