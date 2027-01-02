@@ -263,11 +263,11 @@ internal fun FileChangeDiff(change: ProjectChangeJournal.Change) = key(change) {
     val data = diff
     if (data == null) LinearProgressIndicator(Modifier.fillMaxWidth())
     else if (data.edits.isEmpty()) Text(
-        when {
-            change.before == null -> "新增空文件"
-            change.after == null -> "删除空文件"
-            else -> "文件内容相同"
-        }, Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium,
+        stringResource(when {
+            change.before == null -> R.string.studio_version_compare_added_empty
+            change.after == null -> R.string.studio_version_compare_deleted_empty
+            else -> R.string.studio_version_compare_content_equal
+        }), Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium,
     )
     else LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 12.dp)) {
         for (edit in data.edits) {
