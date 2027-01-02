@@ -155,10 +155,11 @@ internal fun StudioPromptLibraryDialog(
                             StudioIconButton(StudioSymbol.Close, "清空搜索", onClick = { query = "" })
                         }))
                     val transfer = { focus.clearFocus(); errorRes = 0; transferring = true }
+                    val transferLabel = stringResource(R.string.studio_transfer_entry)
                     if (this@BoxWithConstraints.maxWidth >= 440.dp) {
-                        StudioToolAction(StudioSymbol.Files, "导入导出", !busy, action = transfer)
+                        StudioToolAction(StudioSymbol.Files, transferLabel, !busy, action = transfer)
                     } else {
-                        StudioIconButton(StudioSymbol.Files, "导入导出", enabled = !busy, onClick = transfer)
+                        StudioIconButton(StudioSymbol.Files, transferLabel, enabled = !busy, onClick = transfer)
                     }
                     StudioButton(onClick = { errorRes = 0; fromDraft = false; editing = "" }, enabled = !busy) {
                         StudioMark(StudioSymbol.Plus, Modifier.size(17.dp))
@@ -274,12 +275,20 @@ private fun PromptEditor(
         else rememberSaveable { mutableStateOf(item?.body ?: initialBody) }
     var confirm by rememberSaveable { mutableStateOf(false) }
     val tooLong = body.length > EngineSession.MAX_TASK_TEXT
+    val savedTitle = remember(title) { title.trim() }
+    val savedCategory = remember(category) { category.trim() }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), enabled = enabled,
-            label = { Text(stringResource(R.string.studio_template_title)) }, singleLine = true)
+            label = { Text(stringResource(R.string.studio_template_title)) }, singleLine = true,
+            supportingText = if (savedTitle.length <= MAX_PROMPT_TRANSFER_TITLE) null else ({
+                Text(stringResource(R.string.studio_transfer_title_hint, MAX_PROMPT_TRANSFER_TITLE))
+            }))
         OutlinedTextField(category, { category = it }, Modifier.fillMaxWidth(), enabled = enabled,
-            label = { Text(stringResource(R.string.studio_template_category)) }, singleLine = true)
+            label = { Text(stringResource(R.string.studio_template_category)) }, singleLine = true,
+            supportingText = if (savedCategory.length <= MAX_PROMPT_TRANSFER_CATEGORY) null else ({
+                Text(stringResource(R.string.studio_transfer_category_hint, MAX_PROMPT_TRANSFER_CATEGORY))
+            }))
         if (categories.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -301,7 +310,7 @@ private fun PromptEditor(
             Spacer(Modifier.weight(1f))
             StudioButton(enabled = enabled && title.isNotBlank() && body.isNotBlank() && !tooLong,
                 onClick = {
-                    onSave(StudioSavedPrompt(item?.id ?: UUID.randomUUID().toString(), title.trim(), category.trim(),
+                    onSave(StudioSavedPrompt(item?.id ?: UUID.randomUUID().toString(), savedTitle, savedCategory,
                         body, item?.starred ?: true))
                 }) { Text(stringResource(R.string.studio_message_save)) }
         }

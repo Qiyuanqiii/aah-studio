@@ -46,15 +46,6 @@ internal data class StudioVersion(
     val restorable get() = source.isNotEmpty() && omitted.isEmpty()
     val apkPath get() = files.keys.firstOrNull { packageName.isNotBlank() && it.endsWith(".apk") }
     val fingerprint get() = sourceFingerprint(source)
-    fun difference(other: StudioVersion): List<String> = (source.keys + other.source.keys).sorted().mapNotNull {
-        when {
-            it !in source -> "−  $it"
-            it !in other.source -> "+  $it"
-            source[it] != other.source[it] -> "修改  $it"
-            else -> null
-        }
-    }
-
     fun json() = buildJsonObject {
         put("id", id)
         put("project", project)

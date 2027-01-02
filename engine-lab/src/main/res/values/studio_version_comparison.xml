@@ -1,0 +1,35 @@
+<resources>
+    <string name="studio_version_compare_title">源码与版本对比</string>
+    <string name="studio_version_compare_file">文件对比</string>
+    <string name="studio_version_compare_source">查看源码</string>
+    <string name="studio_version_compare_current">本版源码</string>
+    <string name="studio_version_compare_other">对比版本 %1$d</string>
+    <string name="studio_version_compare_added">新增</string>
+    <string name="studio_version_compare_deleted">已删除</string>
+    <string name="studio_version_compare_modified">已修改</string>
+    <string name="studio_version_compare_missing_current">本版未归档</string>
+    <string name="studio_version_compare_missing_other">对比版未归档</string>
+    <string name="studio_version_compare_show_other">本版未归档此文件，无法确认是否已删除。下方显示对比版原文。</string>
+    <string name="studio_version_compare_show_current">对比版未归档此文件，无法确认是否新增。下方显示本版原文。</string>
+    <string name="studio_version_compare_partial">源码快照不完整，仅能对比已归档的内容。</string>
+    <string name="studio_version_compare_partial_equal">已归档部分未发现差异。快照不完整，无法确认两版全部源码是否相同。</string>
+    <string name="studio_version_compare_equal">两版归档的源码相同</string>
+    <string name="studio_version_compare_empty">空文件</string>
+    <string name="studio_version_compare_read_error">无法读取源码</string>
+    <string name="studio_version_compare_browse_partial">此快照不完整，仅显示已归档的源码。</string>
+    <string name="studio_version_compare_no_content">此版本没有已归档的源码可查看。</string>
+    <string name="studio_version_compare_no_content_either">两个版本都没有已归档的源码可比较，无法判断是否相同。</string>
+    <string name="studio_version_compare_latest">与最近构建（版本 %1$d）相比</string>
+    <string name="studio_version_compare_added_empty">新增空文件</string>
+    <string name="studio_version_compare_deleted_empty">删除空文件</string>
+    <string name="studio_version_compare_content_equal">文件内容相同</string>
+    <string name="studio_version_preview_restore_title">恢复源码</string>
+    <string name="studio_version_preview_metadata">%1$s · 版本 %2$d · %3$s</string>
+    <string name="studio_version_preview_restore_description">将先备份当前工程，再恢复源码。已安装的应用保持不变。</string>
+    <string name="studio_version_preview_internal_storage">内部存储</string>
+    <string name="studio_version_preview_storage_volume">存储卷 %1$s</string>
+    <plurals name="studio_version_archived_files">
+        <item quantity="other">%1$d 个已归档文件</item>
+    </plurals>
+    <string name="studio_version_compare_omitted_detail">无法完整恢复。未归档：%1$s</string>
+</resources>

@@ -57,7 +57,7 @@ internal class StudioAttachmentTools(
                 mapOf("page" to extensionType("integer"))) { args ->
                 runInterruptible { document.readDocument(args.getValue("page").jsonPrimitive.int) }
             })
-            add(extensionTool("find_document_text", "Search the attached text file for a word or identifier.",
+            add(extensionTool("find_document_text", EngineSession.FIND_DOCUMENT_TEXT_DESCRIPTION,
                 mapOf("query" to extensionType("string"))) { args ->
                 runInterruptible { document.findDocumentText(args.getValue("query").jsonPrimitive.content) }
             })

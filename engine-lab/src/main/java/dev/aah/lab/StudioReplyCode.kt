@@ -21,6 +21,8 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextDirection
@@ -86,7 +88,8 @@ internal fun StudioReplyCode(block: ReplyBlock, allowCopy: Boolean, allowSave: B
             HorizontalDivider(color = border)
             DisableSelection {
                 TextButton(onClick = { expanded = folded }, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (folded) "展开代码" else "收起代码")
+                    Text(stringResource(if (folded) R.string.studio_reply_code_expand
+                        else R.string.studio_reply_code_collapse))
                 }
             }
         }
@@ -109,18 +112,24 @@ private fun CodeHeader(
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
+    val label = when (language) {
+        "代码" -> stringResource(R.string.studio_reply_code_generic)
+        "纯文本" -> stringResource(R.string.studio_reply_code_plain_text)
+        else -> language
+    }
+    val foldLabel = stringResource(if (folded) R.string.studio_reply_code_expand else R.string.studio_reply_code_fold)
+    val copyFailure = stringResource(if (saveBlock != null) R.string.studio_reply_code_copy_failed_save
+        else R.string.studio_reply_code_copy_failed)
     var copied by remember(text) { mutableStateOf(false) }
     if (copied) LaunchedEffect(Unit) { delay(1800); copied = false }
     val copy = {
         try {
             check(text != null && text.length <= 100_000)
             context.getSystemService(ClipboardManager::class.java)
-                .setPrimaryClip(ClipData.newPlainText(language, text))
+                .setPrimaryClip(ClipData.newPlainText(label, text))
             copied = true
         } catch (_: RuntimeException) {
-            val hint = if (saveBlock != null) "无法复制整段，可在全屏中保存代码或分段复制"
-                else "无法复制整段，请在全屏中选择文本复制"
-            Toast.makeText(context, hint, Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, copyFailure, Toast.LENGTH_SHORT).show()
         }
     }
     DisableSelection {
@@ -132,7 +141,7 @@ private fun CodeHeader(
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (toggleFold != null && !compact) {
                     StudioIconButton(if (folded) StudioSymbol.Chevron else StudioSymbol.Down,
-                        if (folded) "展开代码" else "折叠代码", onClick = toggleFold)
+                        foldLabel, onClick = toggleFold)
                 } else if (full) Spacer(Modifier.width(14.dp))
                 if (wide) {
                     StudioMark(StudioSymbol.Code, Modifier.size(20.dp), colors.primary)
@@ -143,29 +152,43 @@ private fun CodeHeader(
                 Row(Modifier.weight(1f).then(title).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (compact && toggleFold != null) StudioMark(
                         if (folded) StudioSymbol.Chevron else StudioSymbol.Down, Modifier.size(18.dp),
-                        description = if (folded) "展开代码" else "折叠代码")
-                    Text(language, style = MaterialTheme.typography.titleSmall, color = colors.onSurface,
+                        description = foldLabel)
+                    Text(label, style = MaterialTheme.typography.titleSmall, color = colors.onSurface,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    if (wide) Text("$count 行", Modifier.padding(start = 12.dp),
+                    if (wide) Text(pluralStringResource(R.plurals.studio_reply_code_lines, count, count),
+                        Modifier.padding(start = 12.dp),
                         style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                 }
                 val tint = if (wrap) colors.primary else colors.onSurfaceVariant
+                val wrapLabel = stringResource(when {
+                    wide && wrap -> R.string.studio_reply_code_unwrap_short
+                    wide -> R.string.studio_reply_code_wrap_short
+                    wrap -> R.string.studio_reply_code_unwrap
+                    else -> R.string.studio_reply_code_wrap
+                })
                 if (wide) TextButton(onClick = toggleWrap, modifier = Modifier.widthIn(min = 112.dp * scale)) {
                     StudioMark(StudioSymbol.Wrap, Modifier.size(18.dp), tint)
                     Spacer(Modifier.width(6.dp))
-                    Text(if (wrap) "取消换行" else "自动换行", color = tint)
-                } else StudioIconButton(StudioSymbol.Wrap, if (wrap) "取消自动换行" else "自动换行",
+                    Text(wrapLabel, color = tint)
+                } else StudioIconButton(StudioSymbol.Wrap, wrapLabel,
                     tint = tint, fill = if (wrap) colors.primaryContainer else Color.Transparent, onClick = toggleWrap)
                 val symbol = if (copied) StudioSymbol.Check else StudioSymbol.Copy
+                val copyLabel = stringResource(when {
+                    copied -> R.string.studio_reply_code_copied
+                    wide -> R.string.studio_reply_code_copy_short
+                    else -> R.string.studio_reply_code_copy
+                })
                 if (text != null && wide) TextButton(onClick = copy, modifier = Modifier.widthIn(min = 96.dp * scale)) {
                     StudioMark(symbol, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (copied) "已复制" else "复制")
-                } else if (text != null) StudioIconButton(symbol, if (copied) "已复制" else "复制代码", onClick = copy)
+                    Text(copyLabel)
+                } else if (text != null) StudioIconButton(symbol, copyLabel, onClick = copy)
                 if (full && saveBlock != null) StudioCodeSaveAction(saveBlock, wide)
                 if (!compact) VerticalDivider(Modifier.height(18.dp).padding(horizontal = 4.dp))
                 StudioIconButton(if (full) StudioSymbol.Close else StudioSymbol.Fullscreen,
-                    if (full) "退出全屏" else "全屏查看代码", onClick = toggleScreen)
+                    stringResource(if (full) R.string.studio_reply_code_exit_fullscreen
+                        else R.string.studio_reply_code_fullscreen),
+                    onClick = toggleScreen)
             }
         }
     }
