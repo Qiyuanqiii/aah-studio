@@ -183,6 +183,57 @@ class StudioSelectedTurnHistoryTest {
         assertArrayEquals(unchanged, index.readBytes())
     }
 
+    private fun checkMissingHome(requested: List<String>?, saved: StudioReadingPosition?) = runBlocking {
+        val ledger = ledger()
+        val dir = selectedFile().parentFile
+        val index = File(dir, "head.json")
+        val originalIndex = index.readBytes()
+        val turns = (1..5).associate { n ->
+            val file = File(dir, "${studioDigest(n.toString())}.json")
+            file to file.readBytes()
+        }
+        val reads = mutableListOf<String?>()
+        suspend fun load() = loadStudioHistoryPage(requested, saved, "5") { before ->
+            reads += before
+            ledger.conversationPage(scope, session, "5", before, limit = 2)
+        }
+
+        turns.keys.forEach { assertTrue(it.delete()) }
+        val missing = load()
+        assertEquals(listOf<String?>(null), reads)
+        assertEquals(StudioConversationPage(emptyList(), null, incomplete = true, usedOlderHead = true), missing.page)
+        assertFalse(missing.archiveLoad().ready)
+        if (saved != null) assertSame(saved, missing.restoredPosition(saved, "5"))
+        assertArrayEquals(originalIndex, index.readBytes())
+
+        turns.forEach { (file, bytes) -> file.writeBytes(bytes) }
+        reads.clear()
+        val recovered = load()
+        assertEquals(listOf<String?>(null), reads)
+        assertTrue(recovered.archiveLoad().ready)
+        assertEquals(listOf("3", "4"), recovered.page.turns.map { it.changeId })
+        assertArrayEquals(originalIndex, index.readBytes())
+    }
+
+    @Test fun freshOpenRetriesAnIndexedHeadWithoutAnyReadableTurn() = checkMissingHome(null, null)
+
+    @Test fun explicitHomeRetriesAnIndexedHeadWithoutAnyReadableTurn() = checkMissingHome(
+        emptyList(), StudioReadingPosition("2", 12, 38, 240, false, "4", false, listOf("2")),
+    )
+
+    @Test fun currentMarkWithoutACursorRetriesAnIndexedHeadWithoutAnyReadableTurn() = checkMissingHome(
+        null, StudioReadingPosition("5", 12, 38, 240, false, "5", false),
+    )
+
+    @Test fun unrecordedConversationWithoutAnIndexHasAReadyEmptyHome() = runBlocking {
+        val ledger = StudioConversationLedger(root.root)
+        val view = loadStudioHistoryPage(null, null, "new") { before ->
+            ledger.conversationPage(scope, session, "new", before, limit = 2)
+        }
+        assertEquals(StudioConversationPage(emptyList(), null), view.page)
+        assertTrue(view.archiveLoad().ready)
+        assertFalse(root.root.walkTopDown().any { it.name == "head.json" })
+    }
 
     @Test fun anExcludedDisplayFieldDoesNotHideAHealthyPredecessorChain() = runBlocking {
         val ledger = ledger()

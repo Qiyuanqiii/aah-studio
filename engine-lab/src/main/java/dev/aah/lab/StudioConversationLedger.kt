@@ -266,9 +266,10 @@ internal class StudioConversationLedger(private val root: File) {
             id = previous
         }
         // Browsing can show the readable suffix. Export must distinguish a broken link from the first turn.
-        val incomplete = id != null && (id in seen || turns.size < count)
-        return StudioConversationPage(turns.asReversed(), if (incomplete) null else id, incomplete,
-            usedOlderHead = excludeChangeId != null && anchor == null && before == null && head.missingIndexed)
+        val usedOlderHead = excludeChangeId != null && anchor == null && before == null && head.missingIndexed
+        // A valid index with no readable fallback is not evidence of an empty conversation.
+        val incomplete = (id != null && (id in seen || turns.size < count)) || (usedOlderHead && head.id == null)
+        return StudioConversationPage(turns.asReversed(), if (incomplete) null else id, incomplete, usedOlderHead)
     }
 
     private inline fun JsonObject.displayTurn(expectedId: String?, hasWork: () -> Boolean): StudioConversationTurn? {
