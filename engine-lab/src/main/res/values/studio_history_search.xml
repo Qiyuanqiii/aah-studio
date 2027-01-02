@@ -1,0 +1,4 @@
+<resources>
+    <string name="studio_history_search_incomplete">部分对话无法完整读取，搜索结果可能不全。</string>
+    <string name="studio_history_reload">重新加载</string>
+</resources>

@@ -47,7 +47,7 @@ class StudioPinnedArchiveHandoffTest {
         assertEquals("取消置顶", restored.task)
         assertEquals("first", restored.originalTitle)
         assertEquals(listOf(id), kotlinx.coroutines.runBlocking {
-            reopen().searchConversations(scope, reopen().recent(scope), "取消置顶")
+            reopen().searchConversations(scope, reopen().recent(scope), "取消置顶").rows
         }.map { it.sessionId })
         assertEquals(continued, reopen().conversationFromTask(scope, id))
         assertEquals(setOf(original.changeId, newer.changeId, continued.changeId),
@@ -93,7 +93,7 @@ class StudioPinnedArchiveHandoffTest {
         assertEquals("original", row.originalTitle)
         assertEquals(next, reopen().load(scope, id))
         assertTrue(kotlinx.coroutines.runBlocking {
-            reopen().searchConversations(scope, reopen().recent(scope), "中文别名")
+            reopen().searchConversations(scope, reopen().recent(scope), "中文别名").rows
         }.isEmpty())
     }
 }
