@@ -28,12 +28,15 @@ class StudioSelectedTurnHistoryTest {
 
     private fun selectedFile(): File = root.root.walkTopDown().single { it.name == "${studioDigest("5")}.json" }
 
-    private fun malformed(value: JsonElement) = runBlocking {
+    private fun malformed(value: JsonElement) =
+        checkInvalidAnchor { row -> JsonObject(row + ("previous" to value)) }
+
+    private fun checkInvalidAnchor(replace: (JsonObject) -> JsonObject) = runBlocking {
         val ledger = ledger()
         fun page(before: String?) = ledger.conversationPage(scope, session, "5", before, limit = 2)
         val selected = selectedFile()
         val original = selected.readText()
-        selected.writeText(JsonObject(Json.parseToJsonElement(original).jsonObject + ("previous" to value)).toString())
+        selected.writeText(replace(Json.parseToJsonElement(original).jsonObject).toString())
 
         val history = StudioReadingPosition("2", 12, 38, 240, false, "4", false, listOf("2"), 2)
         val marks = listOf(history, history.copy(turn = "5"))
@@ -63,6 +66,17 @@ class StudioSelectedTurnHistoryTest {
     @Test fun numberIsNotTheFirstTurn() = malformed(JsonPrimitive(4))
     @Test fun objectIsNotTheFirstTurn() = malformed(JsonObject(emptyMap()))
     @Test fun arrayIsNotTheFirstTurn() = malformed(JsonArray(emptyList()))
+
+    @Test fun missingSelectedIdentityCannotEstablishTheFirstTurn() = checkInvalidAnchor { JsonObject(emptyMap()) }
+
+    @Test fun anotherValidFirstTurnCannotReplaceTheSelectedTurn() = checkInvalidAnchor {
+        val first = root.root.walkTopDown().single { it.name == "${studioDigest("1")}.json" }
+        Json.parseToJsonElement(first.readText()).jsonObject
+    }
+
+    @Test fun aMismatchedTurnWithAUsablePreviousLinkIsStillIncomplete() = checkInvalidAnchor { row ->
+        JsonObject(row + ("changeId" to JsonPrimitive("4")))
+    }
 
     @Test fun absentNormalAndDanglingLinksRemainDistinct() {
         val ledger = ledger()

@@ -230,8 +230,9 @@ internal class StudioConversationLedger(private val root: File) {
         // Its absent previous link means first turn, not "fall back to the latest".
         val anchor = if (before == null) excludeChangeId?.let { turn(session, it).readLedger() } else null
         val anchorPrevious = anchor?.ledgerText("previous")
-        if (anchor != null && "previous" in anchor && anchorPrevious == null) {
-            // An explicitly malformed link is not evidence that the first turn was reached.
+        if (anchor != null && (anchor.ledgerText("changeId") != excludeChangeId ||
+                ("previous" in anchor && anchorPrevious == null))) {
+            // Only the selected row itself can establish that there is no previous turn.
             return StudioConversationPage(emptyList(), before = null, incomplete = true)
         }
         var id = when {

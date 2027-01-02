@@ -88,13 +88,14 @@ internal fun StudioHistoricalConversation(
     source: StudioConversationSource, reader: StudioConversationReader,
     actionsFor: (String?, StudioMessage) -> StudioMessageUiActions?, onReadingArchive: () -> Unit,
 ) {
+    val requestKey = reader.pageRequest
     val requested = reader.requestedCursors
     val cursors = reader.cursors
     val cursor = cursors.lastOrNull()
-    var retry by remember(source, reader, requested) { mutableIntStateOf(0) }
+    var retry by remember(source, reader, requestKey) { mutableIntStateOf(0) }
     // Keys inside produceState only restart its coroutine; they do not reset its remembered value.
     // Recreate the State itself on a new conversation/page before composing any archived text.
-    val request by key(source, reader, requested, retry) {
+    val request by key(source, reader, requestKey, retry) {
         produceState(StudioArchiveLoad<StudioConversationPage>()) {
             value = try {
                 val mark = reader.initial
@@ -118,7 +119,7 @@ internal fun StudioHistoricalConversation(
         }
     }
     SideEffect {
-        reader.historyReady = request.ready
+        reader.displayHistory(requestKey, request)
         reader.unreadTurn = unread
     }
     if (request.unavailable) {

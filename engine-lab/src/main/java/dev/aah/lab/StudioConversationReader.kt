@@ -38,6 +38,9 @@ internal class StudioConversationReader(
     // A null request restores the saved turn. Even a jump to the first page is an explicit choice.
     var requestedCursors by mutableStateOf<List<String>?>(null)
         private set
+    var pageRequest by mutableStateOf(Any())
+        private set
+    private var displayedPage by mutableStateOf<StudioConversationPage?>(null)
     var historyReady by mutableStateOf(false)
     var restoring by mutableStateOf(initial != null)
     var resumeAt by mutableIntStateOf(-1)
@@ -55,12 +58,26 @@ internal class StudioConversationReader(
     private var jumpNode by mutableStateOf<LayoutCoordinates?>(null)
 
     fun selectPage(path: List<String>, fromBookmark: Boolean = false) {
-        if (historyReady && cursors == path) return
+        if (cursors == path && (historyReady || requestedCursors == path)) return
+        if (!fromBookmark) {
+            jump = null
+            jumpNode = null
+        }
+        // A→B→A can be coalesced into one composition; equal paths are not equal requests.
+        pageRequest = Any()
+        displayedPage = null
         // Dialog rows share prefix views; neither state should retain the dialog's backing list.
         val selected = if (fromBookmark) path.toList() else path
         historyReady = false
         requestedCursors = selected
         cursors = selected
+    }
+
+    fun displayHistory(request: Any, result: StudioArchiveLoad<StudioConversationPage>) {
+        // Ignore a layout from before a page change, even after navigating away and back.
+        if (request !== pageRequest) return
+        displayedPage = result.page
+        historyReady = result.ready
     }
 
     fun acceptRestoredPage(history: StudioHistoryPage) {
@@ -76,18 +93,38 @@ internal class StudioConversationReader(
         selectPage(row.cursors, fromBookmark = true)
     }
 
-    fun trackBookmark(mark: StudioBookmark) = if (mark != jump) Modifier else
-        Modifier.onGloballyPositioned { if (mark == jump) jumpNode = it }
+    fun trackBookmark(mark: StudioBookmark): Modifier {
+        if (mark != jump) return Modifier
+        val request = pageRequest
+        return Modifier.onGloballyPositioned { recordBookmarkLayout(request, mark, it) }
+    }
+
+    fun recordBookmarkLayout(request: Any, mark: StudioBookmark, node: LayoutCoordinates) {
+        if (mark == jump && request === pageRequest) jumpNode = node
+    }
+
+    // A partial page may still contain the exact message. It must not enable position tracking.
+    fun locatedNode(mark: StudioBookmark): LayoutCoordinates? {
+        val page = displayedPage ?: return null
+        if (jump != mark || (mark.turn != latest &&
+                page.turns.none { it.changeId == mark.turn && (mark.fromUser || it.reply != null) })) return null
+        return jumpNode?.takeIf { it.isAttached }
+    }
 
     suspend fun finishJump(mark: StudioBookmark, scroll: ScrollState): Boolean {
         try {
             val node = withTimeoutOrNull(4000) {
-                snapshotFlow { if (historyReady) jumpNode else null }.first { it != null }
+                snapshotFlow { locatedNode(mark) }.first { candidate ->
+                    if (candidate == null) false else {
+                        withFrameNanos { }
+                        candidate === locatedNode(mark)
+                    }
+                }
             } ?: return false
-            withFrameNanos { }
             val root = content?.takeIf { it.isAttached && node.isAttached } ?: return false
             val y = root.localPositionOf(node, Offset.Zero).y.roundToInt()
             scroll.scrollTo((y - scroll.viewportSize / 8).coerceIn(0, scroll.maxValue))
+            if (jump != mark) return false
             highlighted = mark
             return true
         } finally {
