@@ -18,6 +18,9 @@ class StudioConversationHistoryTest {
     private fun add(title: String, reply: String = "ok") =
         store().save(StudioTaskRecord(scope, title).complete(reply, scope))
 
+    private fun displayTurn(changeId: String) = root.root.resolve("studio-conversation-display-v1")
+        .walkTopDown().single { it.name == "${studioDigest(changeId)}.json" }
+
     @Test fun preferencesSurviveReopenAndLaterTurnsWithoutEditingMessagesOrChangingSelection() {
         val original = add("first request")
         val current = add("second request")
@@ -127,12 +130,98 @@ class StudioConversationHistoryTest {
         }
         add("other")
         val rows = db.updateConversation(scope, first.sessionId, title = "新名称")
-        assertEquals(rows, db.searchConversations(scope, rows, "   "))
-        assertEquals("新名称", db.searchConversations(scope, rows, " FIRST ").single().task)
-        assertEquals("新名称", db.searchConversations(scope, rows, "名称").single().task)
-        assertEquals("the oldest Gradle reply", db.searchConversations(scope, rows, "gradle").single().match)
-        assertEquals("turn 7", db.searchConversations(scope, rows, "turn 7").single().match)
-        assertTrue(db.searchConversations(scope, rows, "missing").isEmpty())
+        assertEquals(rows, db.searchConversations(scope, rows, "   ").rows)
+        assertEquals("新名称", db.searchConversations(scope, rows, " FIRST ").rows.single().task)
+        assertEquals("新名称", db.searchConversations(scope, rows, "名称").rows.single().task)
+        assertEquals("the oldest Gradle reply", db.searchConversations(scope, rows, "gradle").rows.single().match)
+        assertEquals("turn 7", db.searchConversations(scope, rows, "turn 7").rows.single().match)
+        assertTrue(db.searchConversations(scope, rows, "missing").rows.isEmpty())
+    }
+
+    @Test fun unreadableOlderTurnKeepsOtherMatchesInOrderAndRetryReadsTheRepairedPage() = runBlocking {
+        val db = store()
+        val first = add("long conversation", "needle hidden")
+        var latest = first
+        repeat(17) { i ->
+            latest = db.save(latest.forNext("turn $i", scope, false).complete("reply $i", scope))
+        }
+        repeat(3) { add("other $it", "needle") }
+        val sessions = db.recent(scope)
+        assertEquals(4, sessions.size)
+        val affected = sessions.single { it.sessionId == first.sessionId }
+        val file = displayTurn(first.changeId)
+        val original = file.readBytes()
+        file.writeText("{")
+        // The second turn is still readable on the same page as the damaged first turn.
+        val visible = StudioConversationSearchResult(listOf(affected.copy(match = "reply 0")), incomplete = false)
+        assertEquals(visible, db.searchConversations(scope, sessions, "reply 0"))
+        for (offset in sessions.indices) {
+            val order = sessions.drop(offset) + sessions.take(offset)
+            val result = db.searchConversations(scope, order, "needle")
+            assertTrue(result.incomplete)
+            assertEquals(order.filterNot { it == affected }.map { it.copy(match = "needle") }, result.rows)
+        }
+
+        assertTrue(file.delete())
+        val missing = db.searchConversations(scope, sessions, "needle hidden")
+        assertTrue(missing.incomplete)
+        assertTrue(missing.rows.isEmpty())
+        assertEquals(visible, db.searchConversations(scope, sessions, "reply 0"))
+
+        file.writeBytes(original)
+        val retry = db.searchConversations(scope, sessions, "needle hidden")
+        assertFalse(retry.incomplete)
+        assertEquals(listOf(affected.copy(match = "needle hidden")), retry.rows)
+    }
+
+    @Test fun missingIndexedNewestTurnStaysPartialUntilItCanBeReadAgain() = runBlocking {
+        val db = store()
+        val first = add("topic", "ordinary first reply")
+        val latest = db.save(first.forNext("second turn", scope, false).complete("violet comet", scope))
+        val other = add("another topic", "violet violet")
+        val file = displayTurn(latest.changeId)
+        val headFile = file.parentFile!!.resolve("head.json")
+        val savedHead = headFile.readBytes()
+        val savedTurn = file.readBytes()
+        assertTrue(file.delete())
+
+        repeat(2) {
+            val sessions = db.recent(scope)
+            val result = db.searchConversations(scope, sessions, "violet")
+            assertTrue("Missing newest turn must not yield complete search results", result.incomplete)
+            assertEquals(listOf(other.sessionId), result.rows.map { it.sessionId })
+            assertArrayEquals("Searching must not move the head to an older turn", savedHead, headFile.readBytes())
+        }
+        file.writeBytes(savedTurn)
+        val reopened = store()
+        val sessions = reopened.recent(scope)
+        val retry = reopened.searchConversations(scope, sessions, "violet")
+        assertFalse(retry.incomplete)
+        assertEquals(sessions.map { it.sessionId }, retry.rows.map { it.sessionId })
+        assertEquals("violet comet", retry.rows.single { it.sessionId == latest.sessionId }.match)
+    }
+
+    @Test fun partialWarningSurvivesAnEarlierActionErrorAndClearsOnSuccessfulRetry() {
+        val complete = StudioConversationSearchResult(emptyList())
+        val partial = complete.copy(incomplete = true)
+        assertEquals("Partial\nAction failed", conversationHistoryNotice("Action failed", partial, "Partial"))
+        assertEquals("Partial", conversationHistoryNotice("", partial, "Partial"))
+        assertEquals("Action failed", conversationHistoryNotice("Action failed", complete, "Partial"))
+        assertEquals("Action failed", conversationHistoryNotice("Action failed", null, "Partial"))
+        assertNull(conversationHistoryNotice("", complete, "Partial"))
+    }
+
+    @Test fun brokenFirstPageKeepsNewerMatchesButDoesNotSearchPastTheGap() = runBlocking {
+        val db = store()
+        val first = add("session", "before the gap")
+        val middle = db.save(first.forNext("middle", scope, false).complete("reply", scope))
+        db.save(middle.forNext("latest", scope, false).complete("after the gap", scope))
+        val sessions = db.recent(scope)
+        displayTurn(middle.changeId).writeText("{")
+        assertEquals(StudioConversationSearchResult(listOf(sessions.single().copy(match = "after the gap"))),
+            db.searchConversations(scope, sessions, "after the gap"))
+        assertEquals(StudioConversationSearchResult(emptyList(), incomplete = true),
+            db.searchConversations(scope, sessions, "before the gap"))
     }
 
     @Test fun longQueryPreservesEarlyReturnsTitleOrderAndShortBodyMisses() = runBlocking {
@@ -142,9 +231,9 @@ class StudioConversationHistoryTest {
         val term = "a".repeat(16_384) + "Z"
         val displayHit = row.copy(task = term)
         val originalHit = row.copy(originalTitle = term.lowercase())
-        assertTrue(db.searchConversations(scope, emptyList(), term).isEmpty())
+        assertTrue(db.searchConversations(scope, emptyList(), term).rows.isEmpty())
         assertEquals(listOf(displayHit, originalHit.copy(match = originalHit.originalTitle)),
-            db.searchConversations(scope, listOf(displayHit, originalHit, row), term))
+            db.searchConversations(scope, listOf(displayHit, originalHit, row), term).rows)
         var returned = false
         launch {
             cancel()
@@ -167,11 +256,11 @@ class StudioConversationHistoryTest {
         val reopened = store()
         val rows = reopened.recent(a)
         assertEquals(first.sessionId, rows.single().sessionId)
-        assertEquals("first-visible", reopened.searchConversations(a, rows, "visible").single().match)
+        assertEquals("first-visible", reopened.searchConversations(a, rows, "visible").rows.single().match)
         for (hidden in listOf("internal-only", "model-only", "second-visible")) {
-            assertTrue(hidden, reopened.searchConversations(a, rows, hidden).isEmpty())
+            assertTrue(hidden, reopened.searchConversations(a, rows, hidden).rows.isEmpty())
         }
-        assertTrue(reopened.searchConversations(b, reopened.recent(b), "pinned-A").isEmpty())
+        assertTrue(reopened.searchConversations(b, reopened.recent(b), "pinned-A").rows.isEmpty())
         assertEquals(second, reopened.load())
     }
 
@@ -180,7 +269,7 @@ class StudioConversationHistoryTest {
         val reply = "𐐀xB" + "🧪".repeat(10) + "𐐀.B" + "z".repeat(60) + "𐐨.b"
         add("search", reply)
         val db = store()
-        val match = db.searchConversations(scope, db.recent(scope), "𐐨.b").single().match
+        val match = db.searchConversations(scope, db.recent(scope), "𐐨.b").rows.single().match
         assertEquals("…" + "🧪".repeat(9) + "𐐀.B" + "z".repeat(54) + "…", match)
     }
 
@@ -188,7 +277,7 @@ class StudioConversationHistoryTest {
         val reply = "😄" + "a".repeat(17) + "needle" + "b".repeat(53) + "😄"
         add("search", reply)
         val db = store()
-        val match = db.searchConversations(scope, db.recent(scope), "needle").single().match
+        val match = db.searchConversations(scope, db.recent(scope), "needle").rows.single().match
         assertEquals("…" + "a".repeat(17) + "needle" + "b".repeat(53) + "…", match)
     }
 

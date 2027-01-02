@@ -1198,11 +1198,15 @@ class EngineSession @JvmOverloads constructor(
             toolSpec("click_ui", "Click one uniquely labelled control from that snapshot.", listOf("snapshot", "label")),
             toolSpec("wait_ui_text", "Verify that the requested new text appeared after the click.", listOf("text")),
         )
+        internal const val FIND_DOCUMENT_TEXT_DESCRIPTION =
+            "Search the selected file locally for a case-sensitive literal. " +
+            "Returns matching excerpts and page numbers for follow-up reads. " +
+            "Excerpts double literal backslashes and show tabs, carriage returns, line feeds and form feeds " +
+            "as \\t, \\r, \\n and \\f."
         private val documentToolsSpec = listOf(
             toolSpec("read_document", "Read a numbered text page starting at 1, or pass -1 to read the tail of the file.",
                 listOf("page"), integers = setOf("page")),
-            toolSpec("find_document_text", "Search the selected file locally for a case-sensitive literal. " +
-                "Returns matching excerpts and page numbers for follow-up reads.", listOf("query")),
+            toolSpec("find_document_text", FIND_DOCUMENT_TEXT_DESCRIPTION, listOf("query")),
         )
         private val projectToolsSpec = listOf(
             toolSpec("git_status", "Inspect HEAD, the index, and the selected Git working tree. Returns short status including staged, unstaged and untracked changes. " +

@@ -87,6 +87,7 @@ internal class DocumentTextReader(
                     "Pages ${match.firstPage}–${match.lastPage}: ")
                 for (character in match.excerpt) {
                     when (character) {
+                        '\\' -> append("\\\\")
                         '\t' -> append("\\t")
                         '\r' -> append("\\r")
                         '\n' -> append("\\n")
