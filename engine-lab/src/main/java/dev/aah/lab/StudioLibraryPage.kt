@@ -73,11 +73,7 @@ internal fun StudioLibraryPage(queue: StudioQueue, selected: String, close: () -
     val entries = listing?.versions.orEmpty()
     val partial = listing?.complete == false
     val works = remember(entries) { entries.groupBy { it.project } }
-    val filtered = remember(works, search) {
-        val query = search.trim()
-        works.values.mapNotNull { history -> matchingLibraryVersion(history, query) }
-            .sortedByDescending { it.date }
-    }
+    val filtered = remember(works, search) { matchingLibraryVersions(works.values, search) }
     val version = entries.find { it.id == selected } ?: entries.find { selected.isNotEmpty() && it.change == selected }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 744.dp && entries.isNotEmpty()
