@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import java.util.Collections
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -42,31 +43,46 @@ internal data class StudioBookmarkRow(
 internal suspend fun StudioTaskStore.bookmarkRows(
     scope: StudioTaskScope, session: String, latest: String, bookmarks: Set<StudioBookmark>,
 ): List<StudioBookmarkRow> {
+    class Hit(val mark: StudioBookmark, val excerpt: String?, val depth: Int)
+
+    val context = currentCoroutineContext()
+    context.ensureActive()
     val remaining = bookmarks.toMutableSet()
-    val result = mutableListOf<StudioBookmarkRow>()
-    fun collect(turn: StudioConversationTurn, path: List<String>) {
+    val hits = mutableListOf<Hit>()
+    val path = mutableListOf<String>()
+    fun collect(turn: StudioConversationTurn) {
         for (user in listOf(true, false)) {
             val mark = StudioBookmark(turn.changeId, user)
             if (!remaining.remove(mark)) continue
             val text = if (user) turn.task else turn.reply
             val excerpt = text?.let { redactTaskText(it).trim().take(200).trimEnd(Char::isHighSurrogate) }
-            result += StudioBookmarkRow(mark, excerpt, path.toList())
+            hits += Hit(mark, excerpt, path.size)
         }
     }
     if (remaining.any { it.turn == latest }) {
         conversationPage(scope, session, before = latest, limit = 1).turns.singleOrNull()
-            ?.takeIf { it.changeId == latest }?.let { collect(it, emptyList()) }
+            ?.takeIf { it.changeId == latest }?.let(::collect)
     }
     val visited = mutableSetOf<String>()
-    val path = mutableListOf<String>()
     while (remaining.isNotEmpty()) {
-        currentCoroutineContext().ensureActive()
+        context.ensureActive()
         val page = conversationPage(scope, session, excludeChangeId = latest, before = path.lastOrNull())
-        page.turns.asReversed().forEach { collect(it, path) }
+        page.turns.asReversed().forEach(::collect)
+        if (remaining.isEmpty()) break
         val before = page.before ?: break
         if (!visited.add(before)) break
         path.add(before)
     }
-    remaining.forEach { result += StudioBookmarkRow(it, null, emptyList()) }
-    return result
+    context.ensureActive()
+    // Hits arrive in page order. Freeze only up to the last hit, even if stale bookmarks
+    // made us scan much farther, and share one read-only prefix per matching page.
+    val cursors = Collections.unmodifiableList(path.take(hits.lastOrNull()?.depth ?: 0))
+    return buildList(bookmarks.size) {
+        var prefix = emptyList<String>()
+        for (hit in hits) {
+            if (prefix.size != hit.depth) prefix = cursors.subList(0, hit.depth)
+            add(StudioBookmarkRow(hit.mark, hit.excerpt, prefix))
+        }
+        remaining.forEach { add(StudioBookmarkRow(it, null, emptyList())) }
+    }
 }
