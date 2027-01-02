@@ -55,7 +55,12 @@ internal class StudioConversationSource(
 
 internal typealias StudioWorkPageReader = suspend (StudioPublicWorkCursor?) -> StudioPublicWorkPage
 
-internal data class StudioArchiveLoad<T>(val page: T? = null, val unavailable: Boolean = false)
+internal data class StudioArchiveLoad<T>(val page: T? = null, val unavailable: Boolean = false) {
+    // An older-page read can fail while the first page remains readable for display.
+    val ready: Boolean get() = page != null && !unavailable
+}
+
+internal fun StudioHistoryPage.archiveLoad() = StudioArchiveLoad(page, unavailable = needsRetry)
 
 internal suspend fun loadStudioReply(source: StudioConversationSource): StudioArchiveLoad<String> = try {
     val body = source.completedReply()
@@ -83,14 +88,23 @@ internal fun StudioHistoricalConversation(
     source: StudioConversationSource, reader: StudioConversationReader,
     actionsFor: (String?, StudioMessage) -> StudioMessageUiActions?, onReadingArchive: () -> Unit,
 ) {
+    val requestKey = reader.pageRequest
+    val requested = reader.requestedCursors
     val cursors = reader.cursors
     val cursor = cursors.lastOrNull()
+    var retry by remember(source, reader, requestKey) { mutableIntStateOf(0) }
     // Keys inside produceState only restart its coroutine; they do not reset its remembered value.
     // Recreate the State itself on a new conversation/page before composing any archived text.
-    val request by key(source, cursor) {
+    val request by key(source, reader, requestKey, retry) {
         produceState(StudioArchiveLoad<StudioConversationPage>()) {
             value = try {
-                StudioArchiveLoad(page = source.turns(cursor))
+                val mark = reader.initial
+                val history = loadStudioHistoryPage(requested, mark, reader.latest, source::turns)
+                if (requested == null && mark != null) {
+                    reader.acceptRestoredPage(history)
+                    if (reader.requestedCursors == null && history.cursors.isNotEmpty()) onReadingArchive()
+                }
+                history.archiveLoad()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -105,11 +119,17 @@ internal fun StudioHistoricalConversation(
         }
     }
     SideEffect {
-        reader.historyReady = page != null
+        reader.displayHistory(requestKey, request)
         reader.unreadTurn = unread
     }
     if (request.unavailable) {
         Text(stringResource(R.string.studio_public_work_history_unavailable), style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { retry++ }) { Text(stringResource(R.string.studio_public_work_history_retry)) }
+    }
+    if (requested == null && page == null) {
+        if (!request.unavailable && cursors.isNotEmpty())
+            Text(stringResource(R.string.studio_public_work_loading), style = MaterialTheme.typography.bodySmall)
+        return
     }
     if (cursors.isEmpty() && page?.turns.orEmpty().isEmpty()) return
 
@@ -118,11 +138,11 @@ internal fun StudioHistoricalConversation(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         StudioChroniclePager(
-            onEarlier = page?.before?.takeIf { it != cursor }?.let { older -> {
+            onEarlier = page?.before?.takeIf { it !in cursors }?.let { older -> {
                 onReadingArchive()
-                reader.cursors = cursors + older
+                reader.selectPage(cursors + older)
             } },
-            onLater = if (cursors.isNotEmpty()) { { reader.cursors = cursors.dropLast(1) } } else null,
+            onLater = if (cursors.isNotEmpty()) { { reader.selectPage(cursors.dropLast(1)) } } else null,
             earlier = stringResource(R.string.studio_public_work_earlier_turns),
             later = stringResource(R.string.studio_public_work_later_turns),
         )

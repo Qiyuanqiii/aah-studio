@@ -1,5 +1,8 @@
 package dev.aah.lab
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.*
 import kotlin.math.roundToInt
 
@@ -55,6 +58,63 @@ internal data class StudioReadingPosition(
                 ).takeIf { it.turn.isNotBlank() && it.seen.isNotBlank() && it.height > 0 &&
                     it.width > 0 && it.offset in 0..it.height && it.section >= 0 }
             }.getOrNull()
+        }
+    }
+}
+
+internal data class StudioHistoryPage(
+    val cursors: List<String>,
+    val page: StudioConversationPage,
+    // A readable suffix can contain the anchor without confirming all rows on its page.
+    val needsRetry: Boolean = page.incomplete,
+) {
+    fun restoredPosition(mark: StudioReadingPosition, latest: String): StudioReadingPosition? = when {
+        needsRetry -> mark // The visible fallback is not a new reading position.
+        mark.turn == latest || page.turns.any { it.changeId == mark.turn } -> mark.copy(cursors = cursors)
+        else -> null
+    }
+}
+
+// An explicit page (even the empty path) takes precedence over restoring the saved anchor.
+internal suspend fun loadStudioHistoryPage(
+    requested: List<String>?, mark: StudioReadingPosition?, latest: String,
+    read: suspend (String?) -> StudioConversationPage,
+): StudioHistoryPage {
+    if (requested == null && mark != null) return mark.restoreCursors(latest, read)
+    val path = requested.orEmpty()
+    return StudioHistoryPage(path, read(path.lastOrNull()))
+}
+
+// Appending a turn shifts every page boundary, including the one before the first saved cursor.
+// Follow the current history from its head and reuse the page that contains the saved turn.
+internal suspend fun StudioReadingPosition.restoreCursors(
+    latest: String, read: suspend (String?) -> StudioConversationPage,
+): StudioHistoryPage {
+    // The active turn is rendered outside the pager and is present beside *every* archive page.
+    // If it owns the scroll anchor, the last saved inclusive cursor identifies the selected page.
+    val anchor = if (turn == latest) cursors.lastOrNull() else turn
+    val path = mutableListOf<String>()
+    val visited = mutableSetOf<String>()
+    currentCoroutineContext().ensureActive()
+    val first = read(null)
+    var page = first
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        if (anchor == null || page.turns.any { it.changeId == anchor }) return StudioHistoryPage(path, page)
+        if (page.incomplete) return StudioHistoryPage(emptyList(), first, needsRetry = true)
+        // A gap newer than the first readable page does not invalidate a positive hit above.
+        // However, exhausting this older chain cannot prove that the saved turn was removed.
+        val before = page.before ?: return StudioHistoryPage(emptyList(), first, needsRetry = first.usedOlderHead)
+        if (!visited.add(before)) return StudioHistoryPage(emptyList(), first, needsRetry = true)
+        path.add(before)
+        page = try {
+            read(before)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A failed older link must not hide the readable first page.
+            currentCoroutineContext().ensureActive()
+            return StudioHistoryPage(emptyList(), first, needsRetry = true)
         }
     }
 }
